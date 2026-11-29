@@ -125,6 +125,36 @@ import Testing
         #expect(alert.buttons.map(\.title) == ["Quit", "Cancel"])
     }
 
+    /// Pressing the real "Quit" button must quit: the alert runs the action before it dismisses.
+    @Test func pressingQuitInTheAlertQuits() async throws {
+        let (rig, model, _) = busyRig(2)
+        let window = try TestWindow(size: Size(width: Pixels(1200), height: Pixels(800))) { launcherRoot(model: model, center: testCenter(for: model)) }
+        window.tick()
+        rig.workspace.busyTerminalCount = { 2 }
+        var replies: [Bool] = []
+        _ = model.shutdownRequested { replies.append($0) }
+        window.tick(); window.tick()
+        try window.respondToAlert(button: "Quit")
+        await settled(replies.count)
+        #expect(replies == [true])
+        #expect(model.quitPrompt == nil)
+        #expect(rig.workspace.isShuttingDown)
+    }
+
+    @Test func pressingCancelInTheAlertRefuses() async throws {
+        let (rig, model, _) = busyRig(2)
+        let window = try TestWindow(size: Size(width: Pixels(1200), height: Pixels(800))) { launcherRoot(model: model, center: testCenter(for: model)) }
+        window.tick()
+        rig.workspace.busyTerminalCount = { 2 }
+        var replies: [Bool] = []
+        _ = model.shutdownRequested { replies.append($0) }
+        window.tick(); window.tick()
+        try window.respondToAlert(button: "Cancel")
+        #expect(replies == [false])
+        #expect(model.quitPrompt == nil)
+        #expect(!rig.workspace.isShuttingDown)
+    }
+
     @Test func rebuiltRootKeepsTheBusyHook() throws {
         let (rig, model, _) = busyRig(1)
         let window = try TestWindow(size: Size(width: Pixels(1200), height: Pixels(800))) { launcherRoot(model: model, center: testCenter(for: model)) }

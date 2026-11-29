@@ -159,4 +159,26 @@ import Testing
         #expect(alert.message == "Your changes will be lost if you don't save them.")
         #expect(alert.buttons.map(\.title) == ["Save\u{2026}", "Don't Save", "Cancel"])
     }
+
+    /// Pressing the real "Save…" button must save: the alert runs the action before it dismisses.
+    @Test func pressingSaveInTheAlertAsksForALocation() async throws {
+        let rig = await rig()
+        let ws = rig.workspace
+        let key = try typed(rig)
+        let model = LauncherModel(workspace: ws)
+        let center = testCenter(for: model)
+        var asked = 0
+        center.chooseSaveURL = { _, _ in asked += 1; return nil }
+        let window = try TestWindow(size: Size(width: Pixels(1200), height: Pixels(800))) { launcherRoot(model: model, center: center) }
+        window.tick()
+        ws.requestClose(key, in: ws.defaultPane)
+        _ = try await waitForPrompt(ws)
+        for _ in 0..<10 { window.tick(); await Task.yield() }
+        window.tick()
+        try window.respondToAlert(button: "Save\u{2026}")
+        await settle { asked == 1 }
+        await ws.settle()
+        #expect(asked == 1, "Save… was answered as Cancel")
+        #expect(ws.untitledPrompt == nil)
+    }
 }
