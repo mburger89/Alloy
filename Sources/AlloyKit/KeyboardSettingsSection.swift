@@ -50,7 +50,6 @@ struct KeyboardSettingsSection: Component {
         let pendingState = $pending
         let prompt = pending
         VStack(alignment: .leading, spacing: Pixels(8)) {
-            Text("Keyboard").font(size: 12).foregroundColor(.mutedInk).accessibilityIdentifier("settings-keyboard-heading")
             HStack(spacing: Pixels(8)) {
                 TextField("Filter shortcuts", text: $filter).accessibilityIdentifier("keyboard-filter")
                 Button("Reset all") { resetAll() }.accessibilityIdentifier("keyboard-reset-all")

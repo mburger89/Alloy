@@ -98,7 +98,6 @@ struct UpdatesSection: Component {
     var content: some ElementGroup {
         let model = model
         VStack(alignment: .leading, spacing: Pixels(8)) {
-            Text("Updates").font(size: 12).foregroundColor(.mutedInk)
             Toggle(isOn: Binding(get: { model.automaticChecks }, set: { model.setAutomaticChecks($0) })) {
                 Text("Check for updates automatically").font(size: 13)
             }

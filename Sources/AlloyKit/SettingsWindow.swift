@@ -89,7 +89,7 @@ public final class SettingsWindowController {
     public typealias Opener = @MainActor (_ title: String, _ size: Size<Pixels>, _ minSize: Size<Pixels>,
                                           _ root: SettingsWindowRoot) throws -> Window
 
-    public static let windowSize = Size(width: Pixels(560), height: Pixels(820))
+    public static let windowSize = Size(width: Pixels(720), height: Pixels(820))
     public static let minimumSize = Size(width: Pixels(420), height: Pixels(360))
 
     private let opener: Opener

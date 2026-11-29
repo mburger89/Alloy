@@ -19,7 +19,6 @@ struct PluginsSection: Component {
         let rows = coordinator.status.rows
         let coordinator = coordinator, workspace = workspace
         VStack(alignment: .leading, spacing: Pixels(8)) {
-            Text("Plugins").font(size: 12).foregroundColor(.mutedInk)
             if rows.isEmpty {
                 Text("No plugins installed. Install a folder that holds an alloy-plugin.json.").font(size: 11).foregroundColor(.mutedInk)
                     .accessibilityIdentifier("settings.plugins.empty")

@@ -20,95 +20,42 @@ struct SettingsView: Component {
     @State var saved = false
     @State var showDetected = false
     @FocusState var focused: Bool
+    /// The section at the top of the scroller, written by the scroller as the user scrolls (the index's highlight).
+    @State var active: SettingsSection?
+    /// The entry the user clicked: shown as active until the next wheel event, so a jump that clamps at the page's end
+    /// (the last sections cannot reach the top) keeps the clicked entry lit instead of the spy's pick.
+    @State var clicked: SettingsSection?
+    /// Whether the window is wide enough for the index.
+    @State var wide = true
+    /// The index column's width, and the window width below which it is hidden.
+    static let indexWidth: Float = 150
+    static let indexMinimumWidth = 600.0
+
+    /// The sections present now, in order: the conditional ones (theme, updates, language servers, plugins, keyboard)
+    /// are left out when their model is missing, and so out of the index.
+    var sections: [SettingsSection] {
+        SettingsSection.present(themes: themes != nil, updates: updates != nil,
+                                languageServers: workspace.languageServices is LSPCoordinator,
+                                plugins: center?.plugins != nil, keyboard: center != nil)
+    }
 
     var content: some ElementGroup {
         let workspace = workspace
+        let sections = sections
+        let activeState = $active
+        let clickedState = $clicked
+        let shown = clicked ?? active ?? sections.first
+        let wideState = $wide
+        ScrollViewReader { proxy in
+        HStack(alignment: .top, spacing: 0) {
         ScrollView {
         VStack(alignment: .leading, spacing: Pixels(14)) {
-            if let themes {
-                ThemeSection(themes: themes, workspace: workspace, close: close)
-                Divider()
-                AppearanceSection(themes: themes, workspace: workspace)
-                Divider()
-            }
-            if let updates {
-                UpdatesSection(model: updates)
-                Divider()
-            }
-            VStack(alignment: .leading, spacing: Pixels(8)) {
-                Text("Path to claude").font(size: 12).foregroundColor(.mutedInk)
-                TextField(workspace.detectedClaudePath ?? "Auto-detect", text: pathBinding)
-                    .onSubmit { savePath() }
-                    .accessibilityIdentifier("settings-claude-path")
-                if let env = Self.envOverride {
-                    Text("Overridden by ALLOY_CLAUDE_PATH: \(env)").font(size: 11).foregroundColor(.mutedInk)
-                        .accessibilityIdentifier("settings-env-hint")
+            ForEach(sections, id: \.self) { section in
+                // The divider closes the section it follows, so a jump lands the next header itself at the top.
+                VStack(alignment: .leading, spacing: Pixels(14)) {
+                    sectionBody(section)
+                    if section != sections.last { Divider() }
                 }
-                if showDetected {
-                    Text("Detected: \(workspace.detectedClaudePath ?? "not found")").font(size: 11).foregroundColor(.mutedInk)
-                        .accessibilityIdentifier("settings-detected")
-                }
-                HStack(spacing: Pixels(8)) {
-                    Button("Detect") {
-                        path = ""; saved = false; failure = nil; showDetected = true
-                        Task { await workspace.detectClaude() }
-                    }.accessibilityIdentifier("settings-detect")
-                    Button("Save") { savePath() }.accessibilityIdentifier("settings-save")
-                }
-            }
-            Divider()
-            VStack(alignment: .leading, spacing: Pixels(8)) {
-                Text("Editor").font(size: 12).foregroundColor(.mutedInk)
-                Toggle(isOn: flag(\.followEdits)) { Text("Follow edits").font(size: 13) }
-                    .accessibilityIdentifier("settings-follow-edits")
-                Text("Show a session's edits in the right pane as they happen.").font(size: 11).foregroundColor(.mutedInk)
-                Toggle(isOn: flag(\.paletteShowsDisabled)) { Text("Show unavailable commands in the command palette").font(size: 13) }
-                    .accessibilityIdentifier("settings-palette-show-disabled")
-                Toggle(isOn: ownTintBinding) { Text("Tint my own edits").font(size: 13) }
-                    .accessibilityIdentifier("settings-own-tint")
-                Text("Colours what you've changed since your last save, in the editor and in tables.")
-                    .font(size: 11).foregroundColor(.mutedInk)
-                if workspace.settings.ownEditTint.enabled {
-                    ColorPicker("Tint colour", selection: ownTintColor, supportsOpacity: false)
-                        .accessibilityIdentifier("settings-own-tint-color")
-                    if workspace.settings.ownEditTint.colorHex != nil {
-                        Button("Reset to theme colour") { resetOwnTintColor() }
-                            .accessibilityIdentifier("settings-own-tint-reset")
-                    }
-                }
-            }
-            Divider()
-            VStack(alignment: .leading, spacing: Pixels(8)) {
-                Text("Shared knowledge").font(size: 12).foregroundColor(.mutedInk)
-                Toggle(isOn: flag(\.shareKnowledge)) { Text("Share knowledge between sessions").font(size: 13) }
-                    .accessibilityIdentifier("settings-share-knowledge")
-                Toggle(isOn: flag(\.shareAcrossProjects)) { Text("Share with other projects").font(size: 13) }
-                    .disabled(!workspace.settings.shareKnowledge)
-                    .accessibilityIdentifier("settings-share-other-projects")
-                Toggle(isOn: flag(\.askBeforeSharedNotes)) { Text("Ask before sessions use Alloy's tools").font(size: 13) }
-                    .accessibilityIdentifier("settings-ask-shared-notes")
-                Text("Running sessions pick up a change when they are next idle.").font(size: 11).foregroundColor(.mutedInk)
-                Button("Back to defaults") { resetKnowledge() }.accessibilityIdentifier("settings-reset")
-            }
-            Divider()
-            SearchSettingsSection(workspace: workspace)
-            if let coordinator = workspace.languageServices as? LSPCoordinator {
-                Divider()
-                LanguageServersSection(workspace: workspace, builtIn: coordinator.builtIn, locator: coordinator.locator)
-            }
-            if let plugins = center?.plugins {
-                Divider()
-                PluginsSection(workspace: workspace, coordinator: plugins)
-            }
-            Divider()
-            AgentsSettingsSection(workspace: workspace)
-            Divider()
-            TerminalSettingsSection(workspace: workspace)
-            Divider()
-            GitSettingsSection(workspace: workspace)
-            if let center {
-                Divider()
-                KeyboardSettingsSection(workspace: workspace, center: center)
             }
             if saved {
                 Text("Saved").font(size: 12).foregroundColor(.mutedInk).accessibilityIdentifier("settings-saved")
@@ -118,10 +65,31 @@ struct SettingsView: Component {
                     .accessibilityIdentifier("settings-error")
             }
         }
+        // A wheel hands the highlight back to the spy; the handler declines, so the scroller still scrolls.
+        .onScrollWheel { _ in
+            if clickedState.wrappedValue != nil { clickedState.wrappedValue = nil }
+            return false
+        }
+        .scrollTargetLayout()
         .padding(Pixels(20))
         .frame(maxWidth: .infinity, alignment: .topLeading)
         // The text buttons are pills; the theme rows set `.plain` themselves.
         .buttonStyle(PillButtonStyle(style: themes?.style ?? .defaults))
+        }
+        .scrollPosition(id: activeState)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        if wide {
+            SettingsIndex(sections: sections, active: shown) { section in
+                clickedState.wrappedValue = section
+                proxy.scrollTo(section, anchor: .top)
+            }
+            .frame(width: Pixels(Self.indexWidth))
+        }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onGeometryChange(for: Bool.self, of: { Double($0.size.width.value) >= Self.indexMinimumWidth }) { new in
+            if wideState.wrappedValue != new { wideState.wrappedValue = new }
+        }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .focusable()
@@ -134,6 +102,111 @@ struct SettingsView: Component {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Settings")
         .accessibilityIdentifier("settings-view")
+    }
+
+    /// One section: its header, then its controls.
+    @ElementBuilder
+    private func sectionBody(_ section: SettingsSection) -> some ElementGroup {
+        let workspace = workspace
+        VStack(alignment: .leading, spacing: Pixels(8)) {
+            SettingsSectionHeader(section: section)
+            switch section {
+            case .theme:
+                if let themes { ThemeSection(themes: themes, workspace: workspace, close: close) }
+            case .appearance:
+                if let themes { AppearanceSection(themes: themes, workspace: workspace) }
+            case .updates:
+                if let updates { UpdatesSection(model: updates) }
+            case .claude:
+                claudeBlock
+            case .editor:
+                editorBlock
+            case .sharedKnowledge:
+                knowledgeBlock
+            case .search:
+                SearchSettingsSection(workspace: workspace)
+            case .languageServers:
+                if let coordinator = workspace.languageServices as? LSPCoordinator {
+                    LanguageServersSection(workspace: workspace, builtIn: coordinator.builtIn, locator: coordinator.locator)
+                }
+            case .plugins:
+                if let plugins = center?.plugins { PluginsSection(workspace: workspace, coordinator: plugins) }
+            case .agents:
+                AgentsSettingsSection(workspace: workspace)
+            case .terminal:
+                TerminalSettingsSection(workspace: workspace)
+            case .git:
+                GitSettingsSection(workspace: workspace)
+            case .keyboard:
+                if let center { KeyboardSettingsSection(workspace: workspace, center: center) }
+            }
+        }
+    }
+
+    @ElementBuilder
+    private var claudeBlock: some ElementGroup {
+        let workspace = workspace
+        VStack(alignment: .leading, spacing: Pixels(8)) {
+            Text("Path to claude").font(size: 11).foregroundColor(.mutedInk)
+            TextField(workspace.detectedClaudePath ?? "Auto-detect", text: pathBinding)
+                .onSubmit { savePath() }
+                .accessibilityIdentifier("settings-claude-path")
+            if let env = Self.envOverride {
+                Text("Overridden by ALLOY_CLAUDE_PATH: \(env)").font(size: 11).foregroundColor(.mutedInk)
+                    .accessibilityIdentifier("settings-env-hint")
+            }
+            if showDetected {
+                Text("Detected: \(workspace.detectedClaudePath ?? "not found")").font(size: 11).foregroundColor(.mutedInk)
+                    .accessibilityIdentifier("settings-detected")
+            }
+            HStack(spacing: Pixels(8)) {
+                Button("Detect") {
+                    path = ""; saved = false; failure = nil; showDetected = true
+                    Task { await workspace.detectClaude() }
+                }.accessibilityIdentifier("settings-detect")
+                Button("Save") { savePath() }.accessibilityIdentifier("settings-save")
+            }
+        }
+    }
+
+    @ElementBuilder
+    private var editorBlock: some ElementGroup {
+        let workspace = workspace
+        VStack(alignment: .leading, spacing: Pixels(8)) {
+            Toggle(isOn: flag(\.followEdits)) { Text("Follow edits").font(size: 13) }
+                .accessibilityIdentifier("settings-follow-edits")
+            Text("Show a session's edits in the right pane as they happen.").font(size: 11).foregroundColor(.mutedInk)
+            Toggle(isOn: flag(\.paletteShowsDisabled)) { Text("Show unavailable commands in the command palette").font(size: 13) }
+                .accessibilityIdentifier("settings-palette-show-disabled")
+            Toggle(isOn: ownTintBinding) { Text("Tint my own edits").font(size: 13) }
+                .accessibilityIdentifier("settings-own-tint")
+            Text("Colours what you've changed since your last save, in the editor and in tables.")
+                .font(size: 11).foregroundColor(.mutedInk)
+            if workspace.settings.ownEditTint.enabled {
+                ColorPicker("Tint colour", selection: ownTintColor, supportsOpacity: false)
+                    .accessibilityIdentifier("settings-own-tint-color")
+                if workspace.settings.ownEditTint.colorHex != nil {
+                    Button("Reset to theme colour") { resetOwnTintColor() }
+                        .accessibilityIdentifier("settings-own-tint-reset")
+                }
+            }
+        }
+    }
+
+    @ElementBuilder
+    private var knowledgeBlock: some ElementGroup {
+        let workspace = workspace
+        VStack(alignment: .leading, spacing: Pixels(8)) {
+            Toggle(isOn: flag(\.shareKnowledge)) { Text("Share knowledge between sessions").font(size: 13) }
+                .accessibilityIdentifier("settings-share-knowledge")
+            Toggle(isOn: flag(\.shareAcrossProjects)) { Text("Share with other projects").font(size: 13) }
+                .disabled(!workspace.settings.shareKnowledge)
+                .accessibilityIdentifier("settings-share-other-projects")
+            Toggle(isOn: flag(\.askBeforeSharedNotes)) { Text("Ask before sessions use Alloy's tools").font(size: 13) }
+                .accessibilityIdentifier("settings-ask-shared-notes")
+            Text("Running sessions pick up a change when they are next idle.").font(size: 11).foregroundColor(.mutedInk)
+            Button("Back to defaults") { resetKnowledge() }.accessibilityIdentifier("settings-reset")
+        }
     }
 
     /// Editing the path takes back "Saved" and any save error.
@@ -220,7 +293,6 @@ struct SearchSettingsSection: Component {
     var content: some ElementGroup {
         let workspace = workspace
         VStack(alignment: .leading, spacing: Pixels(8)) {
-            Text("Search").font(size: 12).foregroundColor(.mutedInk)
             Stepper("Most results: \(workspace.settings.searchMaxResults)", value: maxResults, in: AlloySettings.searchResultRange, step: 1_000)
             .accessibilityIdentifier("settings-search-max-results")
             Text("Never search these (one glob per line)").font(size: 11).foregroundColor(.mutedInk)
@@ -279,7 +351,6 @@ struct LanguageServersSection: Component {
         let linters = all.filter { $0.role == .linter }
         let choices = Self.formatterChoices(all)
         VStack(alignment: .leading, spacing: Pixels(8)) {
-            Text("Language servers").font(size: 12).foregroundColor(.mutedInk)
             ForEach(servers, id: \.id) { server in
                 serverRow(server, prefix: "settings-lsp")
                 if server.id == "rust-analyzer" {
@@ -434,7 +505,6 @@ struct ThemeSection: Component {
         let settings = themes.currentSettings
         let library = themes.library
         VStack(alignment: .leading, spacing: Pixels(8)) {
-            Text("Theme").font(size: 12).foregroundColor(.mutedInk)
             Picker("Theme mode", selection: modeBinding) {
                 Text("One theme").tag(ThemeMode.single)
                 Text("Match system").tag(ThemeMode.matchSystem)
@@ -649,7 +719,6 @@ struct AppearanceSection: Component {
     var content: some ElementGroup {
         let style = themes.style
         VStack(alignment: .leading, spacing: Pixels(8)) {
-            Text("Appearance").font(size: 12).foregroundColor(.mutedInk)
             Toggle(isOn: glassBinding) { Text("Glass").font(size: 13) }
                 .accessibilityIdentifier("settings-appearance-glass")
             Text("Off draws solid controls and an opaque window. Lighter on battery and GPU.").font(size: 11).foregroundColor(.mutedInk)
@@ -766,5 +835,94 @@ struct AppearanceSection: Component {
         var s = workspace.settings
         change(&s.appearance)
         do { try workspace.updateSettings(s, persist: persist); failure = nil } catch { failure = "Could not save: \(error.localizedDescription)" }
+    }
+}
+
+/// The sections of the Settings page, in page order. The raw value is the title shown in the section's header and in the
+/// index.
+enum SettingsSection: String, CaseIterable, Hashable {
+    case theme = "Theme"
+    case appearance = "Appearance"
+    case updates = "Updates"
+    case claude = "Claude"
+    case editor = "Editor"
+    case sharedKnowledge = "Shared knowledge"
+    case search = "Search"
+    case languageServers = "Language servers"
+    case plugins = "Plugins"
+    case agents = "Agents"
+    case terminal = "Terminal"
+    case git = "Git"
+    case keyboard = "Keyboard"
+
+    var title: String { rawValue }
+
+    /// The identifier the section's header and its index entry carry (`settings-<id>-heading`, `settings-index-<id>`).
+    var slug: String {
+        switch self {
+        case .sharedKnowledge: "shared-knowledge"
+        case .languageServers: "language-servers"
+        default: rawValue.lowercased()
+        }
+    }
+
+    /// The sections shown, in order, given which optional parts are present.
+    static func present(themes: Bool, updates: Bool, languageServers: Bool, plugins: Bool, keyboard: Bool) -> [SettingsSection] {
+        allCases.filter { section in
+            switch section {
+            case .theme, .appearance: themes
+            case .updates: updates
+            case .languageServers: languageServers
+            case .plugins: plugins
+            case .keyboard: keyboard
+            default: true
+            }
+        }
+    }
+}
+
+/// The one header style every section shares.
+struct SettingsSectionHeader: Component, Equatable {
+    let section: SettingsSection
+
+    var content: some ElementGroup {
+        Text(section.title).font(size: 12).foregroundColor(.mutedInk)
+            .accessibilityIdentifier(Self.identifier(section))
+    }
+
+    /// Kept as the headings the sections drew themselves, where they had one.
+    static func identifier(_ section: SettingsSection) -> String {
+        switch section {
+        case .agents, .terminal, .keyboard: "settings-\(section.slug)-heading"
+        default: "settings-heading-\(section.slug)"
+        }
+    }
+}
+
+/// The index on the right of the Settings page: one entry per present section; a click scrolls the section to the top,
+/// and the entry of the section at the top is drawn in the accent colour.
+struct SettingsIndex: Component {
+    let sections: [SettingsSection]
+    let active: SettingsSection?
+    let jump: @MainActor (SettingsSection) -> Void
+
+    var content: some ElementGroup {
+        let jump = jump
+        VStack(alignment: .leading, spacing: Pixels(2)) {
+            ForEach(sections, id: \.self) { section in
+                Button { jump(section) } label: {
+                    Text(section.title).font(size: 12)
+                        .foregroundColor(section == active ? .accent : .mutedInk)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(section == active ? .isSelected : [])
+                .accessibilityIdentifier("settings-index-\(section.slug)")
+            }
+        }
+        .padding(Pixels(12))
+        .frame(maxHeight: .infinity, alignment: .topLeading)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("settings-index")
     }
 }

@@ -14,7 +14,6 @@ struct TerminalSettingsSection: Component {
 
     var content: some ElementGroup {
         VStack(alignment: .leading, spacing: Pixels(8)) {
-            Text("Terminal").font(size: 12).foregroundColor(.mutedInk).accessibilityIdentifier("settings-terminal-heading")
             TextField("Login shell", text: $shell)
                 .onSubmit { commitShell() }
                 .accessibilityIdentifier("settings-terminal-shell")

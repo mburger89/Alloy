@@ -12,7 +12,6 @@ struct GitSettingsSection: Component {
     var content: some ElementGroup {
         let workspace = workspace
         VStack(alignment: .leading, spacing: Pixels(8)) {
-            Text("Git").font(size: 12).foregroundColor(.mutedInk)
             Toggle(isOn: flag(\.gutterMarks)) { Text("Change marks in the gutter").font(size: 13) }
                 .accessibilityIdentifier("settings-git-gutter-marks")
             Toggle(isOn: flag(\.statusColours)) { Text("Status colours in the file tree").font(size: 13) }

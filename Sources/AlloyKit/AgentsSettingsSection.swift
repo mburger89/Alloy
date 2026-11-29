@@ -48,7 +48,6 @@ struct AgentsSettingsSection: Component {
         let defs = workspace.agentDefinitions()
         let choices = [Choice(id: "", name: "Claude")] + workspace.installedAgents.map { Choice(id: $0.id, name: $0.name) }
         VStack(alignment: .leading, spacing: Pixels(8)) {
-            Text("Agents").font(size: 12).foregroundColor(.mutedInk).accessibilityIdentifier("settings-agents-heading")
             VStack(alignment: .leading, spacing: Pixels(6)) {
                 ForEach(defs, id: \.id) { def in
                     AgentRow(def: def, status: workspace.detectedAgents[def.id], onEdit: { edit(def) }, onRemove: { remove(def) })
