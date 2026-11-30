@@ -76,7 +76,7 @@ struct SettingsView: Component {
         // The text buttons are pills; the theme rows set `.plain` themselves.
         .buttonStyle(PillButtonStyle(style: themes?.style ?? .defaults))
         }
-        .scrollPosition(id: activeState)
+        .scrollPosition(id: activeState, anchor: .top)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         if wide {
             SettingsIndex(sections: sections, active: shown) { section in

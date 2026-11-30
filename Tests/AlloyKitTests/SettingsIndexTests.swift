@@ -79,10 +79,17 @@ import Testing
         let viewTop = try window.element(identifier: "settings-view").frame.minY
         try window.scroll(window.element(identifier: "settings-view"), byDeltaX: 0, deltaY: -700)
         for _ in 0..<4 { window.tick() }
-        // The section holding the page's top edge: the last whose header is at or above it.
+        // MetalUI's rule with a `.top` anchor: the section whose header top is nearest the page's top edge
+        // (distance |top - viewTop|; the first, i.e. the earlier section, on a tie).
         let tops = try headingTops(window)
-        let expected = SettingsSection.present(themes: false, updates: false, languageServers: false, plugins: false, keyboard: false)
-            .last { (tops[$0.title] ?? .infinity) <= viewTop + 1 }
+        let present = SettingsSection.present(themes: false, updates: false, languageServers: false, plugins: false, keyboard: false)
+        var expected: SettingsSection?
+        var best = Float.infinity
+        for section in present {
+            guard let top = tops[section.title] else { continue }
+            let distance = abs(top.value - viewTop.value)
+            if distance < best { expected = section; best = distance }
+        }
         let name = try #require(expected)
         #expect(name != .claude, "the wheel moved the page")
         #expect(try highlighted(window) == name.slug)
