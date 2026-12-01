@@ -22,7 +22,7 @@ struct SettingsView: Component {
     @FocusState var focused: Bool
     /// The section at the top of the scroller, written by the scroller as the user scrolls (the index's highlight).
     @State var active: SettingsSection?
-    /// The entry the user clicked: shown as active until the next wheel event, so a jump that clamps at the page's end
+    /// The entry the user clicked: shown as active until the user next scrolls, so a jump that clamps at the page's end
     /// (the last sections cannot reach the top) keeps the clicked entry lit instead of the spy's pick.
     @State var clicked: SettingsSection?
     /// Whether the window is wide enough for the index.
@@ -65,11 +65,6 @@ struct SettingsView: Component {
                     .accessibilityIdentifier("settings-error")
             }
         }
-        // A wheel hands the highlight back to the spy; the handler declines, so the scroller still scrolls.
-        .onScrollWheel { _ in
-            if clickedState.wrappedValue != nil { clickedState.wrappedValue = nil }
-            return false
-        }
         .scrollTargetLayout()
         .padding(Pixels(20))
         .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -77,6 +72,13 @@ struct SettingsView: Component {
         .buttonStyle(PillButtonStyle(style: themes?.style ?? .defaults))
         }
         .scrollPosition(id: activeState, anchor: .top)
+        // The user scrolling (wheel, trackpad and its momentum, thumb, track) hands the highlight back to the spy. The click's own
+        // scroll goes through `scrollPosition`: `.animating` at most, never a user phase, so it keeps the pin.
+        .onScrollPhaseChange { _, new in
+            if (new == .interacting || new == .decelerating), clickedState.wrappedValue != nil {
+                clickedState.wrappedValue = nil
+            }
+        }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         if wide {
             SettingsIndex(sections: sections, active: shown) { section in

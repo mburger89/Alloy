@@ -106,6 +106,93 @@ import Testing
         }
     }
 
+    /// The section whose header top is nearest the page's top edge (MetalUI's rule with a `.top` anchor).
+    private func sectionAtTop(_ window: TestWindow) throws -> SettingsSection {
+        let viewTop = try window.element(identifier: "settings-view").frame.minY
+        let tops = try headingTops(window)
+        let present = SettingsSection.present(themes: false, updates: false, languageServers: false, plugins: false, keyboard: false)
+        var expected: SettingsSection?
+        var best = Float.infinity
+        for section in present {
+            guard let top = tops[section.title] else { continue }
+            let distance = abs(top.value - viewTop.value)
+            if distance < best { expected = section; best = distance }
+        }
+        return try #require(expected)
+    }
+
+    /// The scroller's geometry: how far it scrolls at most, from a page sent to the end.
+    private func maxOffset(height: Float) throws -> Float {
+        let rig = Rig()
+        let window = try page(height: height, rig)
+        let before = try #require(try headingTops(window)["Claude"])
+        try window.scroll(window.element(identifier: "settings-view"), byDeltaX: 0, deltaY: -100_000)
+        for _ in 0..<4 { window.tick() }
+        let after = try #require(try headingTops(window)["Claude"])
+        return (before - after).value
+    }
+
+    /// A click pins the entry; dragging the scrollbar thumb afterwards hands the highlight back to the section at the top.
+    @Test func draggingTheThumbAfterAClickReleasesTheClickedEntry() async throws {
+        let height: Float = 500
+        let maxScroll = try maxOffset(height: height)
+        let rig = Rig()
+        let window = try page(height: height, rig)
+        let view = try window.element(identifier: "settings-view").frame
+        let top = Float(view.minY.value)
+        let before = try #require(try headingTops(window)["Agents"])
+        // A zero wheel is no notch but lights the scrollbar (a press only finds a shown thumb); do it before the click, which pins.
+        try window.scroll(window.element(identifier: "settings-view"), byDeltaX: 0, deltaY: 0)
+        try window.click(window.element(identifier: "settings-index-agents"))
+        for _ in 0..<6 { window.tick() }
+        #expect(try highlighted(window) == "agents")
+        let offset = (before - (try #require(try headingTops(window)["Agents"]))).value
+        // The thumb: its length is the viewport's share of the content, its top the offset's share of the track.
+        let viewport = Float(view.maxY.value) - top
+        let content = maxScroll + viewport
+        let thumbTop = top + offset / content * viewport
+        let thumbMid = thumbTop + viewport * viewport / content / 2
+        let x = Float(view.maxX.value) - SettingsView.indexWidth - 3
+        window.drag(from: Point(x: Pixels(x), y: Pixels(thumbMid)), to: Point(x: Pixels(x), y: Pixels(top + 2)))
+        for _ in 0..<4 { window.tick() }
+        let name = try sectionAtTop(window)
+        #expect(name != .agents, "the drag moved the page")
+        #expect(try highlighted(window) == name.slug)
+    }
+
+    /// A press on the scrollbar track pages the scroller: the highlight follows the section at the top, not the clicked entry.
+    @Test func pressingTheTrackAfterAClickReleasesTheClickedEntry() async throws {
+        let rig = Rig()
+        let window = try page(height: 500, rig)
+        let view = try window.element(identifier: "settings-view").frame
+        // A zero wheel is no notch but lights the scrollbar (a press only finds a shown thumb); do it before the click, which pins.
+        try window.scroll(window.element(identifier: "settings-view"), byDeltaX: 0, deltaY: 0)
+        try window.click(window.element(identifier: "settings-index-agents"))
+        for _ in 0..<6 { window.tick() }
+        #expect(try highlighted(window) == "agents")
+        let x = Float(view.maxX.value) - SettingsView.indexWidth - 3
+        // The thumb sits mid-track; the very top of the track is above it.
+        window.click(at: Point(x: Pixels(x), y: Pixels(Float(view.minY.value) + 2)))
+        for _ in 0..<4 { window.tick() }
+        let name = try sectionAtTop(window)
+        #expect(name != .agents, "the press paged the scroller")
+        #expect(try highlighted(window) == name.slug)
+    }
+
+    /// The wheel hands the highlight back too (a notch is a user phase).
+    @Test func wheelAfterAClickReleasesTheClickedEntry() async throws {
+        let rig = Rig()
+        let window = try page(height: 500, rig)
+        try window.click(window.element(identifier: "settings-index-agents"))
+        for _ in 0..<6 { window.tick() }
+        #expect(try highlighted(window) == "agents")
+        try window.scroll(window.element(identifier: "settings-view"), byDeltaX: 0, deltaY: 300)
+        for _ in 0..<4 { window.tick() }
+        let name = try sectionAtTop(window)
+        #expect(name != .agents, "the wheel moved the page")
+        #expect(try highlighted(window) == name.slug)
+    }
+
     @Test func pathToClaudeKeepsItsCaption() throws {
         let rig = Rig()
         let window = try page(rig)
