@@ -388,6 +388,58 @@ extension Workspace {
         if changed { persistNotes() }
     }
 
+    /// Drops notes that went stale, were not used for `unusedExpiry`, or exceed their project's byte limit, and sends
+    /// the deletions to the pool. Walks the whole store: runs at pool open and in `flushServedNotes`, never per lookup.
+    @discardableResult
+    func expireNotes() -> Bool {
+        noteStoreWalks += 1
+        applyServedMarks()
+        let at = now()
+        var changed = notes.expire(before: at.addingTimeInterval(-NotesStore.staleExpiry))
+        if notes.expireUnused(before: at.addingTimeInterval(-NotesStore.unusedExpiry)) { changed = true }
+        if notes.enforceProjectLimit(defaultProject: knowledgeScope.ownRoot) { changed = true }
+        if changed { persistNotes() }
+        return changed
+    }
+
+    /// Of `list`, the notes not yet past `unusedExpiry`: an expired note is neither shown nor marked used, so a lookup
+    /// can never extend its life (the flush sweeps it). O(list), never the whole store.
+    private func live(_ list: [Note]) -> [Note] {
+        let cutoff = now().addingTimeInterval(-NotesStore.unusedExpiry)
+        return list.filter { (servedMarks[$0.id] ?? $0.lastUse) >= cutoff }
+    }
+
+    /// Notes just served to a session are used now. The lookup only records the ids; they reach `notes` (one pass) and
+    /// the pool (one write) when the debounce fires (`servedFlushDelay` after the first serve of a burst), so a lookup
+    /// never waits for the disk and never copies the notes.
+    private func markServed(_ served: [Note]) {
+        guard !served.isEmpty else { return }
+        let at = now()
+        for n in served { servedMarks[n.id] = at }
+        guard servedFlush == nil else { return }
+        let delay = servedFlushDelay
+        servedFlush = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled else { return }
+            self?.flushServedNotes()
+        }
+    }
+
+    /// Moves the recorded use marks into `notes`.
+    func applyServedMarks() {
+        guard !servedMarks.isEmpty else { return }
+        noteStoreWalks += 1
+        notes.markUsed(servedMarks)
+        servedMarks = [:]
+    }
+
+    /// Applies the pending use marks, sweeps expired and over-cap notes, and writes everything unsent to the pool.
+    func flushServedNotes() {
+        servedFlush?.cancel()
+        servedFlush = nil
+        if !expireNotes() { persistNotes() }
+    }
+
     /// A file changed (watcher, ledger, session edit or save): start the expiry clock on its notes. The stamp is read off main.
     func noteFileChanged(_ path: String) {
         guard !notes.paths.isEmpty else { return }
@@ -444,7 +496,7 @@ extension Workspace {
         refreshKnowledge()
         reconcileNotes(key, stamp: stamp)
         let readers = readIndex.readers(path: key)
-        let notes = self.notes.notes(for: .file(key))
+        let notes = live(self.notes.notes(for: .file(key)))
         var lines = ["Shared knowledge about \(AlreadyRead.oneLine(knowledgeScope.display(path))):"]
         if readers.isEmpty { lines.append("Read by: nobody yet.") } else {
             lines.append("Read by:")
@@ -475,13 +527,14 @@ extension Workspace {
         }
         // Only what is still true answers anything: a reader of the file as it is now, or a note that is not stale.
         if !current.isEmpty || notes.contains(where: { self.notes.isCurrent($0, stamp: stamp) }) { notesServed += 1 }
+        markServed(Array(notes.suffix(20)))
         return lines.joined(separator: "\n")
     }
 
     func lookupTopic(_ topic: String) -> String? {
         guard !isShuttingDown else { return nil }
         refreshKnowledge()
-        let found = notes.notes(for: .topic(topic))
+        let found = live(notes.notes(for: .topic(topic)))
         if found.isEmpty { return "No notes on the topic \"\(topic)\"." }
         notesServed += 1
         var lines = ["Notes on the topic \"\(topic)\":"]
@@ -490,6 +543,7 @@ extension Workspace {
             if let p = n.project, p != knowledgeScope.ownRoot { line += " (from \(AlreadyRead.oneLine(knowledgeScope.label(ofRoot: p))))" }
             lines.append(line)
         }
+        markServed(Array(found.suffix(20)))
         return lines.joined(separator: "\n")
     }
 
@@ -500,6 +554,7 @@ extension Workspace {
         if case .file(let path) = subject { notes.reconcile(path: path, stamp: stamp, at: now()) }
         notes.add(Note(author: author, subject: subject, text: text, stamp: stamp, date: now(),
                        authorName: session(author)?.name, project: knowledgeScope.ownRoot))
+        notes.enforceProjectLimit(defaultProject: knowledgeScope.ownRoot)
         persistNotes()
         return true
     }

@@ -239,6 +239,14 @@ public final class Workspace {
     public internal(set) var notes = NotesStore()
     /// Lookups that found something plus reads the notes served: answers the notes gave instead of a file read.
     public internal(set) var notesServed = 0
+    /// How long served notes wait before their use is written (one pool write per burst).
+    @ObservationIgnored var servedFlushDelay: TimeInterval = 5
+    /// The pending debounced write of use marks; nil when none is scheduled.
+    @ObservationIgnored var servedFlush: Task<Void, Never>?
+    /// Whole-store passes made by expiry and use marks (tests assert a lookup makes none).
+    @ObservationIgnored var noteStoreWalks = 0
+    /// Notes served since the last flush (id to time); applied to `notes` by `applyServedMarks()`.
+    @ObservationIgnored var servedMarks: [UUID: Date] = [:]
     /// The three shared-notes tools the local server offers.
     @ObservationIgnored public private(set) var notesTools: [MCPTool] = []
     /// The shared knowledge pool (notes and reads across projects); nil until the first load, and for good when it
@@ -1722,6 +1730,7 @@ public final class Workspace {
     /// SIGKILL, bounded at about 3 s) concurrently, and this returns only once they have exited.
     public func stopAll() async {
         isShuttingDown = true
+        if servedFlush != nil { flushServedNotes(); pool?.flush() }
         for id in Set(acpFsApprovals.values.map(\.session)) { cancelACPFsApprovals(session: id) }
         search.shutdown()
         await flushUIState()

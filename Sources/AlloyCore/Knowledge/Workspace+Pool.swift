@@ -37,7 +37,8 @@ extension Workspace {
         pool.pruneReads(olderThan: now().addingTimeInterval(-NotesStore.staleExpiry))
         poolVersion = pool.dataVersion()
         reloadView(from: pool)
-        if notes.expire(before: now().addingTimeInterval(-NotesStore.staleExpiry)) { persistNotes() }
+        expireNotes()
+        pool.convertToIncrementalVacuum()
     }
 
     /// A pool failure after it opened: the window hears of it once per run, the first message kept.
@@ -66,7 +67,7 @@ extension Workspace {
                 if let id = UUID(uuidString: k), compactionGeneration[id] == nil { compactionGeneration[id] = v }
             }
         }
-        if notes.expire(before: now().addingTimeInterval(-NotesStore.staleExpiry)) { persistNotes() }
+        expireNotes()
     }
 
     /// Moves `notes.json` and `reads.json` into the pool, once per project. The files are renamed and the project is
@@ -224,6 +225,7 @@ extension Workspace {
         for id in pool.takeFailedInserts() { syncedNotes[id] = nil }
         var upserts: [Note] = [], updates: [Note] = [], deletes: [UUID] = [], groups: [ReadGroupWrite] = []
         if syncNotes {
+            applyServedMarks()
             var current: [UUID: Note] = [:]
             for n in self.notes.all {
                 let p = poolForm(n)

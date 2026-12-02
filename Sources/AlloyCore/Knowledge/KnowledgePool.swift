@@ -20,6 +20,9 @@ public final class KnowledgePool: @unchecked Sendable {
     private var failures = 0
     private var failedInserts: Set<UUID> = []
     private var failedDeletes: Set<UUID> = []
+    private var applies = 0
+    /// Set on the queue by a write that deleted rows; the write's commit then shrinks the file.
+    private var deletedRows = false
     /// Reports a failure to the owner and counts it.
     private func onError(_ message: String) {
         failureLock.withLock { failures += 1 }
@@ -68,6 +71,9 @@ public final class KnowledgePool: @unchecked Sendable {
         }
         do {
             try exec(handle, "PRAGMA busy_timeout=\(busyTimeoutMS)")
+            // A new file starts in incremental auto-vacuum mode (deletes give pages back); an old one is converted
+            // later by `convertToIncrementalVacuum()`.
+            if pragmaInt(handle, "page_count") == 0 { _ = try? exec(handle, "PRAGMA auto_vacuum = INCREMENTAL") }
             try exec(handle, "PRAGMA journal_mode=WAL")
             try exec(handle, """
                 CREATE TABLE IF NOT EXISTS notes(id TEXT PRIMARY KEY, key TEXT NOT NULL, project TEXT, body BLOB NOT NULL);
@@ -281,7 +287,12 @@ public final class KnowledgePool: @unchecked Sendable {
         queue.async { [self] in
             do {
                 try run("BEGIN IMMEDIATE")
-                do { try body(); try run("COMMIT") } catch { try? run("ROLLBACK"); throw error }
+                do {
+                    try body()
+                    if deletedRows { shrinkFile() }
+                    deletedRows = false
+                    try run("COMMIT")
+                } catch { deletedRows = false; try? run("ROLLBACK"); throw error }
             } catch {
                 onError("knowledge pool \(what) failed: \(error)")
             }
@@ -290,6 +301,38 @@ public final class KnowledgePool: @unchecked Sendable {
 
     /// Waits for queued writes.
     public func flush() { queue.sync {} }
+
+    /// Batches `apply` queued (for tests).
+    var applyCount: Int { failureLock.withLock { applies } }
+
+    /// A numeric `PRAGMA` value (for tests).
+    func pragma(_ name: String) -> Int64? {
+        queue.sync { Self.pragmaInt(db, name) }
+    }
+
+    /// Converts an existing file to incremental auto-vacuum (one VACUUM) on the pool queue, so a large old pool never
+    /// stalls the window that opens it. A file another window holds (SQLITE_BUSY) is left alone and tried again at
+    /// the next open; failure is never reported. Until it ran, `shrinkFile` is a no-op.
+    public func convertToIncrementalVacuum() {
+        queue.async { [self] in
+            guard Self.pragmaInt(db, "auto_vacuum") != 2 else { return }
+            _ = try? Self.exec(db, "PRAGMA auto_vacuum = INCREMENTAL")
+            _ = try? Self.exec(db, "VACUUM")
+        }
+    }
+
+    private static func pragmaInt(_ handle: OpaquePointer, _ name: String) -> Int64? {
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(handle, "PRAGMA \(name)", -1, &stmt, nil) == SQLITE_OK, sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+        return sqlite3_column_int64(stmt, 0)
+    }
+
+    /// Hands the pages freed by deleted rows back to the file. Only meaningful in incremental auto-vacuum mode;
+    /// another connection holding the file just makes it a no-op until the next prune.
+    private func shrinkFile() {
+        _ = try? Self.exec(db, "PRAGMA incremental_vacuum")
+    }
 
     // MARK: Registry
 
@@ -437,6 +480,7 @@ public final class KnowledgePool: @unchecked Sendable {
             for (session, path) in stale {
                 try run("DELETE FROM reads WHERE session = ? AND path = ?") { bind($0, 1, session); bind($0, 2, path) }
             }
+            if !stale.isEmpty { deletedRows = true }
         }
     }
 
@@ -478,6 +522,7 @@ public final class KnowledgePool: @unchecked Sendable {
         }
         guard !inserts.isEmpty || !edits.isEmpty || !deletes.isEmpty || !groups.isEmpty else { return }
         let insertBatch = inserts, editBatch = edits, readBatch = groups
+        failureLock.withLock { applies += 1 }
         queue.async { [self] in
             var failed: Set<UUID> = []
             func attempt(_ what: String, _ body: () throws -> Void) {
@@ -503,6 +548,7 @@ public final class KnowledgePool: @unchecked Sendable {
                 }
             }
             for id in deletes { attempt("delete") { try run("DELETE FROM notes WHERE id = ?") { bind($0, 1, id.uuidString) } } }
+            var deleted = !deletes.isEmpty
             for (session, path, project, data) in readBatch {
                 attempt("replaceReads") {
                     if let data {
@@ -513,9 +559,11 @@ public final class KnowledgePool: @unchecked Sendable {
                         try run("DELETE FROM reads WHERE session = ? AND path = ?") {
                             bind($0, 1, session.uuidString); bind($0, 2, path)
                         }
+                        deleted = true
                     }
                 }
             }
+            if deleted { shrinkFile() }   // in the same transaction: no second commit
             do { try run("COMMIT") } catch {
                 try? run("ROLLBACK")
                 onError("knowledge pool apply failed: \(error)")

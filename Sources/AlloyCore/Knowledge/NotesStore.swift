@@ -21,12 +21,17 @@ public struct Note: Codable, Sendable, Equatable {
     public var authorName: String?
     /// The writer's real project root; nil for notes written before the pool existed.
     public var project: String?
+    /// When a session was last served this note; nil until then (old rows decode as nil). See `lastUse`.
+    public var lastUsed: Date?
+
+    /// When the note was last used: the time it was last served, else the time it was written.
+    public var lastUse: Date { lastUsed ?? date }
 
     public init(id: UUID = UUID(), author: UUID, subject: NoteSubject, text: String, stamp: FileStamp?, date: Date,
-                staleSince: Date? = nil, authorName: String? = nil, project: String? = nil) {
+                staleSince: Date? = nil, authorName: String? = nil, project: String? = nil, lastUsed: Date? = nil) {
         self.id = id; self.author = author; self.subject = subject; self.text = text
         self.stamp = stamp; self.date = date; self.staleSince = staleSince
-        self.authorName = authorName; self.project = project
+        self.authorName = authorName; self.project = project; self.lastUsed = lastUsed
     }
 }
 
@@ -36,6 +41,10 @@ public struct NotesStore: Codable, Sendable, Equatable {
     public static let noteLimit = 2_000
     /// How long a stale note is kept.
     public static let staleExpiry: TimeInterval = 7 * 24 * 60 * 60
+    /// How long a note may go without being served to a session before it is dropped.
+    public static let unusedExpiry: TimeInterval = 30 * 24 * 60 * 60
+    /// Most note text, in UTF-8 bytes, kept per project.
+    public static let projectByteLimit = 2 * 1024 * 1024
     /// Most notes kept per subject; adding more drops the oldest.
     public static let perSubjectLimit = 20
     /// Most topics kept (file notes are bounded by the project's files and go stale on their own); adding a note on a
@@ -104,6 +113,49 @@ public struct NotesStore: Codable, Sendable, Equatable {
         let n = all.count
         all.removeAll { ($0.staleSince ?? .distantFuture) < date }
         return all.count != n
+    }
+
+    /// Drops notes last used before `date`.
+    @discardableResult
+    public mutating func expireUnused(before date: Date) -> Bool {
+        guard all.indices.contains(where: { all[$0].lastUse < date }) else { return false }
+        all.removeAll { $0.lastUse < date }
+        return true
+    }
+
+    /// Drops least-recently-used notes of each project until its text fits `projectByteLimit`. A note without a
+    /// project counts under `defaultProject`. Order: last use, then write date, then id, so the result is the same
+    /// everywhere. A project under its limit is never touched. Approximate across windows by design: a window's view
+    /// of last use can lag another's by a few seconds, so two windows may pick slightly different victims; the cap is
+    /// a size guard, not an exact LRU.
+    @discardableResult
+    public mutating func enforceProjectLimit(defaultProject: String) -> Bool {
+        var totals: [(project: String, bytes: Int)] = []
+        for i in all.indices {
+            let size = all[i].text.utf8.count
+            if let t = totals.indices.first(where: { totals[$0].project == (all[i].project ?? defaultProject) }) {
+                totals[t].bytes += size
+            } else {
+                totals.append((all[i].project ?? defaultProject, size))
+            }
+        }
+        let over = totals.filter { $0.bytes > Self.projectByteLimit }.map { ($0.project, $0.bytes) }
+        guard !over.isEmpty else { return false }
+        var drop: Set<UUID> = []
+        for (project, total) in over {
+            var excess = total - Self.projectByteLimit
+            let candidates = all.filter { ($0.project ?? defaultProject) == project }.sorted {
+                ($0.lastUse, $0.date, $0.id.uuidString) < ($1.lastUse, $1.date, $1.id.uuidString)
+            }
+            for n in candidates where excess > 0 { drop.insert(n.id); excess -= n.text.utf8.count }
+        }
+        all.removeAll { drop.contains($0.id) }
+        return true
+    }
+
+    /// Sets `lastUsed` of each note in `marks` (id to time it was served).
+    mutating func markUsed(_ marks: [UUID: Date]) {
+        for i in all.indices { if let at = marks[all[i].id] { all[i].lastUsed = at } }
     }
 
     var paths: Set<String> {
