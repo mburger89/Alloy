@@ -8,11 +8,14 @@ import Testing
             let d = AgentPresets.preset(id: id)!
             return ([d.command] + d.args).joined(separator: " ")
         }
-        #expect(AgentPresets.all.map(\.id) == ["codex", "gemini", "opencode", "goose"])
+        #expect(AgentPresets.all.map(\.id) == ["codex", "gemini", "opencode", "goose", "hermes"])
         #expect(line("codex") == "codex-acp")
         #expect(line("gemini") == "gemini --acp")
         #expect(line("opencode") == "opencode acp")
         #expect(line("goose") == "goose acp")
+        #expect(line("hermes") == "hermes acp")
+        #expect(AgentPresets.preset(id: "hermes")?.name == "Hermes Agent")
+        #expect(AgentPresets.preset(id: "hermes")?.installHint == "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash")
         #expect(AgentPresets.preset(id: "codex")?.installHint == "npm install -g @agentclientprotocol/codex-acp")
         #expect(AgentPresets.geminiFallbackArgs == ["--experimental-acp"])
         #expect(AgentPresets.all.allSatisfy { $0.isPreset && (try? $0.validate()) != nil })

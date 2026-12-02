@@ -27,6 +27,8 @@ import Testing
         #expect(AgentDetector(helpRunner: { _ in nil }).launchArgs(for: gemini, executable: url) == ["--acp"])
         let goose = AgentPresets.preset(id: "goose")!
         #expect(AgentDetector(helpRunner: { _ in "x" }).launchArgs(for: goose, executable: url) == ["acp"])
+        let hermes = AgentPresets.preset(id: "hermes")!
+        #expect(AgentDetector(helpRunner: { _ in "x" }).launchArgs(for: hermes, executable: url) == ["acp"])
     }
 
     @Test func loginShellOutputParsesAndAsksOnce() {

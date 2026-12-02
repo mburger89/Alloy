@@ -11,6 +11,8 @@ public enum AgentPresets {
                         installHint: "brew install opencode", isPreset: true),
         AgentDefinition(id: "goose", name: "Goose", command: "goose", args: ["acp"],
                         installHint: "brew install block-goose-cli", isPreset: true),
+        AgentDefinition(id: "hermes", name: "Hermes Agent", command: "hermes", args: ["acp"],
+                        installHint: "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash", isPreset: true),
     ]
 
     /// Older Gemini CLI releases only know this flag.

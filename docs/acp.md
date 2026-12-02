@@ -20,6 +20,7 @@ cards, file ledger, overlap warnings and shared notes.
 | Gemini CLI | `gemini --acp` | `npm install -g @google/gemini-cli` |
 | OpenCode | `opencode acp` | `brew install opencode` |
 | Goose | `goose acp` | `brew install block-goose-cli` |
+| Hermes Agent | `hermes acp` | `curl -fsSL https://hermes-agent.nousresearch.com/install.sh \| bash` |
 
 Alloy looks for each command on your login shell's PATH (so tools installed by Homebrew, npm or nvm are found even
 though the app was not started from a terminal). A missing agent is greyed out in Settings, Agents with its install
@@ -43,11 +44,27 @@ A plain environment variable whose name looks like a credential (`..._KEY`, `...
 is refused with "Add this under Secrets; Alloy keeps it in your Keychain." If the Keychain is unavailable or denies
 access, the agent still starts without the secret and the chat names the missing variable.
 
+## Your own model server
+
+Agents that accept a custom OpenAI-compatible endpoint can drive your own server (vLLM, SGLang, LM Studio). For
+Hermes, run `hermes model` and choose "Custom endpoint", or put this in `~/.hermes/config.yaml`:
+
+```yaml
+model:
+  provider: custom
+  default: <model name the server serves>
+  base_url: http://<server>:8000/v1
+  key_env: MY_SERVER_API_KEY   # optional; store the value under Secrets for Hermes Agent
+```
+
+Hermes needs a model with at least 64K context. vLLM only returns tool calls when started with
+`--enable-auto-tool-choice --tool-call-parser <parser for your model>`.
+
 ## What the agent may do
 
 - Files: `fs/read_text_file` and `fs/write_text_file` are served inside the project root only (symlinks resolved).
   Writes outside the root are refused. Writes to protected paths (`.git/`, `.env`, `.env.*`, `opencode.json`,
-  `.claude/`, `.codex/`, `.goose/`, `.gemini/`, `.vscode/`, git hooks, MCP config files) always ask you first.
+  `.claude/`, `.codex/`, `.goose/`, `.gemini/`, `.hermes/`, `.vscode/`, git hooks, MCP config files) always ask you first.
 - Attribution: the file ledger records what an agent changed from its `fs` writes and from the diffs in its tool
   calls, so overlap warnings and revert work as for Claude. Agents that edit files with their own tools (Codex and
   OpenCode do) are attributed from their reported diffs and the file's state on disk.

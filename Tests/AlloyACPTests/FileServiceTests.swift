@@ -54,7 +54,7 @@ import Testing
     @Test func protectedPaths() {
         let p = policy()
         for rel in [".git/config", ".git/hooks/pre-commit", ".env", ".env.local", "apps/web/.env", "opencode.json",
-                    ".claude/x", ".claude/settings.json", ".codex/x", ".goose/x", ".gemini/x", ".vscode/tasks.json",
+                    ".claude/x", ".claude/settings.json", ".codex/x", ".goose/x", ".gemini/x", ".hermes/x", ".vscode/tasks.json",
                     ".mcp.json", "OPENCODE.JSON", ".Git/config"] {
             #expect(p.isProtected(root.appendingPathComponent(rel)), "\(rel) should be protected")
         }
