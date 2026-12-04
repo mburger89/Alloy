@@ -31,15 +31,18 @@ public enum ThemeSkillTarget: String, CaseIterable, Sendable {
 public struct ThemeSkillInstaller: Sendable {
     public let directory: URL
     public let target: ThemeSkillTarget
+    public let skillName: String
 
     public init(home: URL, target: ThemeSkillTarget = .claudeCode, skillName: String = "alloy-theme") {
         self.target = target
+        self.skillName = skillName
         directory = home.appendingPathComponent(target == .claudeCode ? ".claude" : ".agents", isDirectory: true)
             .appendingPathComponent("skills", isDirectory: true)
             .appendingPathComponent(skillName, isDirectory: true)
     }
 
     public func status(files: [String: String]) -> ThemeSkillStatus {
+        guard Self.isValidSkillName(skillName) else { return .different }
         let manager = FileManager.default
         var found = 0
         var same = true
@@ -69,11 +72,12 @@ public struct ThemeSkillInstaller: Sendable {
     /// Writes every file atomically inside the skill directory. Files the user added there stay.
     public func install(files: [String: String]) throws {
         for path in files.keys { try Self.check(path) }
+        try checkSkillName()
         let manager = FileManager.default
-        try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+        try prepareDirectory(directory)
         for (path, text) in files {
             let url = directory.appendingPathComponent(path)
-            try manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try prepareDirectory(url.deletingLastPathComponent())
             try Data(text.utf8).write(to: url, options: .atomic)
         }
     }
@@ -82,6 +86,7 @@ public struct ThemeSkillInstaller: Sendable {
 
     /// Compares every regular file under `sourceFolder` (bytes and the owner-execute bit) with the installed copy.
     public func status(sourceFolder: URL) -> ThemeSkillStatus {
+        guard Self.isValidSkillName(skillName) else { return .different }
         let manager = FileManager.default
         var found = 0
         var same = true
@@ -112,17 +117,53 @@ public struct ThemeSkillInstaller: Sendable {
     /// Copies every regular file (not `.DS_Store`, not symlinks) and applies the source's POSIX permissions.
     /// Files the user added to the installed folder stay.
     public func install(sourceFolder: URL) throws {
+        try checkSkillName()
         let manager = FileManager.default
-        try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+        try prepareDirectory(directory)
         for (path, url) in Self.regularFiles(under: sourceFolder) {
             try Self.check(path)
             let destination = directory.appendingPathComponent(path)
-            try manager.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let permissions = (try manager.attributesOfItem(atPath: url.path))[.posixPermissions]
-            try (manager.contents(atPath: url.path) ?? Data()).write(to: destination, options: .atomic)
-            if let permissions {
-                try manager.setAttributes([.posixPermissions: permissions], ofItemAtPath: destination.path)
+            try prepareDirectory(destination.deletingLastPathComponent())
+            if let existing = try? destination.resourceValues(forKeys: [.isSymbolicLinkKey]), existing.isSymbolicLink == true {
+                throw ThemeSkillInstallError.unsafePath(path)
             }
+            try (manager.contents(atPath: url.path) ?? Data()).write(to: destination, options: .atomic)
+            // Only the owner-execute bit travels; setuid, setgid and group/world write never do.
+            let mode = Self.isOwnerExecutable(url) ? 0o755 : 0o644
+            try manager.setAttributes([.posixPermissions: mode], ofItemAtPath: destination.path)
+        }
+    }
+
+    private func checkSkillName() throws {
+        guard Self.isValidSkillName(skillName) else { throw ThemeSkillInstallError.unsafePath(skillName) }
+    }
+
+    static func isValidSkillName(_ name: String) -> Bool {
+        name != "." && name != ".." && name.wholeMatch(of: /[a-z0-9][a-z0-9._-]{0,63}/) != nil
+    }
+
+    /// Creates `folder` (inside `directory`) after refusing symlinks at or below `directory`. Folders above it may be
+    /// symlinks (dotfile setups). Afterwards the resolved folder must still lie inside the resolved `directory`.
+    private func prepareDirectory(_ folder: URL) throws {
+        let manager = FileManager.default
+        let root = directory.standardizedFileURL.path
+        var current = directory.standardizedFileURL
+        let relative = folder.standardizedFileURL.path.dropFirst(root.count).split(separator: "/")
+        func refuseIfSymlink(_ url: URL) throws {
+            if let values = try? url.resourceValues(forKeys: [.isSymbolicLinkKey]), values.isSymbolicLink == true {
+                throw ThemeSkillInstallError.unsafePath(url.path)
+            }
+        }
+        try refuseIfSymlink(current)
+        for part in relative {
+            current = current.appendingPathComponent(String(part))
+            try refuseIfSymlink(current)
+        }
+        try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+        let resolvedRoot = directory.resolvingSymlinksInPath().path
+        let resolved = folder.resolvingSymlinksInPath().path
+        guard resolved == resolvedRoot || resolved.hasPrefix(resolvedRoot + "/") else {
+            throw ThemeSkillInstallError.unsafePath(folder.path)
         }
     }
 
