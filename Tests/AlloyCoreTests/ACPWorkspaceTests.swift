@@ -370,4 +370,121 @@ private func msg(_ text: String, _ id: UUID) -> OutgoingMessage {
         #expect(rig.configs[1].acpSessionID == "ses_3" && rig.configs[1].resume == .resume)
         _ = s
     }
+
+    // MARK: plugin agents
+
+    private func pluginDef(env: [EnvVar] = []) -> AgentDefinition {
+        AgentDefinition(id: "dev.x.y/local", name: "Local", command: "/abs/local-agent", env: env,
+                        pluginID: "dev.x.y", pluginName: "X")
+    }
+
+    private func startPlugin(_ ws: Workspace, _ rig: WRig, id: String = "pses_1") async -> (Session, ScriptedTransport) {
+        let s = await ws.newSession(name: "P", backend: .acp(agentID: "dev.x.y/local"))
+        let t = rig.transports[rig.transports.count - 1]
+        await t.emit(.systemInit(SystemInit(model: "", permissionMode: "", sessionID: id, tools: [], slashCommands: [])))
+        await waitUntil("idle") { s.status == .idle }
+        return (s, t)
+    }
+
+    @Test func pluginAgentsComeAfterCustomAndAreLabelled() async throws {
+        let env = WEnv(); defer { env.cleanup() }
+        let ws = env.workspace(WRig())
+        try ws.saveAgent(AgentDefinition(id: "mine", name: "Mine", command: "/abs/mine"))
+        ws.setPluginAgents([pluginDef()])
+        #expect(ws.agentDefinitions().map(\.id) == ["fake", "mine", "dev.x.y/local"])
+        await waitUntil("detected") { ws.installedAgents.count == 3 }
+        #expect(ws.installedAgents.last?.name == "Local (X)")
+    }
+
+    @Test func pluginAgentEnvIsNotFilteredAndSecretsComeFromTheClosure() async throws {
+        let env = WEnv(); defer { env.cleanup() }
+        let rig = WRig()
+        let ws = env.workspace(rig)
+        ws.pluginAgentSecrets = { _ in ["MY_KEY": "s3cret"] }
+        ws.setPluginAgents([pluginDef(env: [EnvVar(name: "MAX_TOKENS", value: "9")])])
+        _ = await startPlugin(ws, rig)
+        #expect(rig.configs[0].env["MAX_TOKENS"] == "9")
+        #expect(rig.configs[0].env["MY_KEY"] == "s3cret")
+        let needle = Data("s3cret".utf8)
+        let walker = FileManager.default.enumerator(at: env.base, includingPropertiesForKeys: [.isRegularFileKey])
+        while let url = walker?.nextObject() as? URL {
+            guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+                  let data = try? Data(contentsOf: url) else { continue }
+            #expect(data.range(of: needle) == nil, "secret found in \(url.lastPathComponent)")
+        }
+        await ws.stopAll()
+    }
+
+    @Test func removedPluginAgentFailsWithNotice() async throws {
+        let env = WEnv(); defer { env.cleanup() }
+        let rig1 = WRig()
+        let ws1 = env.workspace(rig1)
+        ws1.setPluginAgents([pluginDef()])
+        let (s, t) = await startPlugin(ws1, rig1)
+        await t.emit(.result(TurnResult(subtype: "success", isError: false, costUSD: 0, inputTokens: 1, outputTokens: 1,
+                                        sessionID: "pses_1", terminalReason: nil)))
+        await waitUntil("persisted") { s.hasConversation }
+        try await Task.sleep(for: .milliseconds(200))
+
+        let rig2 = WRig()
+        let ws2 = env.workspace(rig2)
+        await ws2.restore()
+        let restored = try #require(ws2.sessions.first)
+        #expect(restored.backend == .acp(agentID: "dev.x.y/local"))
+        await ws2.send("hello", to: restored.id)
+        #expect(rig2.configs.isEmpty)
+        #expect(restored.transcript.blocks.contains {
+            if case .notice(_, _, let text) = $0 { text.contains("is no longer available: its plugin is off or removed.") } else { false }
+        })
+        await ws2.loadHistory(restored.id)
+        #expect(restored.transcript.blocks.count > 1)
+    }
+
+    @Test func defaultFallsBackToClaudeWhenPluginAgentGone() async throws {
+        let env = WEnv(); defer { env.cleanup() }
+        let ws = env.workspace(WRig())
+        ws.setPluginAgents([pluginDef()])
+        try ws.setDefaultAgent("dev.x.y/local")
+        #expect(ws.defaultBackend == .acp(agentID: "dev.x.y/local"))
+        ws.setPluginAgents([])
+        #expect(ws.defaultBackend == .claude)
+        #expect(ws.settings.defaultAgentID == "dev.x.y/local")
+    }
+
+    @Test func changedPluginAgentRelaunchesLiveSessionWhenIdle() async throws {
+        let env = WEnv(); defer { env.cleanup() }
+        let rig = WRig()
+        let ws = env.workspace(rig)
+        ws.setPluginAgents([pluginDef(env: [EnvVar(name: "MODE", value: "a")])])
+        let (s, _) = await startPlugin(ws, rig)
+        #expect(rig.configs.count == 1)
+        ws.setPluginAgents([pluginDef(env: [EnvVar(name: "MODE", value: "b")])])
+        await waitUntil("relaunched") { rig.configs.count == 2 }
+        #expect(rig.configs[1].env["MODE"] == "b" && rig.configs[1].resume == .resume)
+        // An unchanged list leaves the session alone.
+        let t2 = rig.transports[1]
+        await t2.emit(.systemInit(SystemInit(model: "", permissionMode: "", sessionID: "pses_1", tools: [], slashCommands: [])))
+        await waitUntil("idle") { s.status == .idle }
+        ws.setPluginAgents([pluginDef(env: [EnvVar(name: "MODE", value: "b")])])
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(rig.configs.count == 2)
+        await ws.stopAll()
+    }
+
+    @Test func secretPickerExcludesPluginAgents() async throws {
+        let env = WEnv(); defer { env.cleanup() }
+        let ws = env.workspace(WRig())
+        ws.setPluginAgents([pluginDef()])
+        #expect(!ws.secretAgentDefinitions().isEmpty)
+        #expect(!ws.secretAgentDefinitions().contains { $0.id.contains("/") })
+    }
+
+    @Test func customAgentIDWithSlashIsRefused() async throws {
+        let env = WEnv(); defer { env.cleanup() }
+        let ws = env.workspace(WRig())
+        #expect(throws: AgentIDInvalidError.self) {
+            try ws.saveAgent(AgentDefinition(id: "a/b", name: "AB", command: "/abs/ab"))
+        }
+        #expect(AgentIDInvalidError().errorDescription == "Agent ids can't contain \"/\".")
+    }
 }

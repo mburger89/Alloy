@@ -506,6 +506,11 @@ public final class Workspace {
     public private(set) var detectedClaudePath: String?
     /// What `detectAgents()` found per agent id; empty until it has run.
     public internal(set) var detectedAgents: [String: AgentStatus] = [:]
+    /// The agents enabled plugins contribute, in plugin order; set through ``setPluginAgents(_:)``.
+    public private(set) var pluginAgents: [AgentDefinition] = []
+    /// The secret values of a plugin agent, read inside the detached launch preparation (off the main actor) and
+    /// merged over its environment. Set by the plugin coordinator.
+    @ObservationIgnored public var pluginAgentSecrets: @Sendable (AgentDefinition) -> [String: String] = { _ in [:] }
     /// Set by the app: "Add agent..." in the New Session menu opens Settings with it.
     @ObservationIgnored public var onAddAgent: (@MainActor () -> Void)?
     @ObservationIgnored private let locate: @Sendable (String?) throws -> URL
@@ -851,6 +856,21 @@ public final class Workspace {
                 if case .acp(let id) = session.backend, changedAgents.contains(id) { relaunchWhenIdle(session.id) }
             }
         }
+    }
+
+    /// Replaces the plugin agents. Added or changed ones are looked up again, live sessions of a changed one relaunch at
+    /// their next idle point (like a changed custom agent), and detection runs for what is new.
+    public func setPluginAgents(_ defs: [AgentDefinition]) {
+        let old = pluginAgents
+        let changed = Set(defs.filter { n in old.first { $0.id == n.id } != n }.map(\.id))
+        pluginAgents = defs
+        for id in changed { detectedAgents[id] = nil }
+        for session in sessions where live[session.id] != nil || session.status == .starting {
+            if case .acp(let id) = session.backend, changed.contains(id), old.contains(where: { $0.id == id }) {
+                relaunchWhenIdle(session.id)
+            }
+        }
+        track { [weak self] in await self?.detectAgents() }
     }
 
     /// How many times the settings were written to disk; tests count drag saves with it.
