@@ -918,7 +918,9 @@ public final class Workspace {
                 relaunchWhenIdle(session.id)
             }
         }
-        track { [weak self] in await self?.detectAgents() }
+        // Only for what is new: with nothing changed (an empty first scan) detection would write `detectedAgents` later
+        // for no reason, and re-evaluate the views that read it.
+        if !changed.isEmpty { track { [weak self] in await self?.detectAgents() } }
     }
 
     /// How many times the settings were written to disk; tests count drag saves with it.
