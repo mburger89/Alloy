@@ -118,6 +118,11 @@ public final class PluginCoordinator {
     private let probe: any PluginProcessProbe
     /// Where plugin secrets live (Keychain service `dev.alloy.plugin-secret`); a value is read only by the host at spawn.
     public let secrets: any AgentSecretStore
+    /// Installs the plugin-authoring skill from Settings › Plugins. Empty (the default) or a nil `skillSource` hides the
+    /// button, so nothing writes to a home directory unless the app, or a test with a temporary home, supplies them.
+    public var skillInstallers: [ThemeSkillTarget: ThemeSkillInstaller] = [:]
+    /// The bundled skill folder (`SKILL.md` and its templates) the installers copy from.
+    public var skillSource: URL?
     let limits: PluginLimits
     private var hostPump: HostPump?
     /// The previous host's wind-down; the next host waits for it so two hosts never own one plugin's processes.

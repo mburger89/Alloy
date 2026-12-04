@@ -29,6 +29,7 @@ struct PluginsSection: Component {
             HStack(spacing: Pixels(8)) {
                 Button("Install\u{2026}") { install() }.accessibilityIdentifier("settings.plugins.install")
             }
+            PluginSkillControls(coordinator: coordinator)
             HStack(spacing: Pixels(8)) {
                 TextField("Git URL", text: $gitURL).accessibilityIdentifier("settings.plugins.install-git-url")
                 TextField("Tag", text: $gitTag).accessibilityIdentifier("settings.plugins.install-git-tag")
