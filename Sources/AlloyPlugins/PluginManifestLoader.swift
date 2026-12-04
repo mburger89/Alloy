@@ -155,10 +155,8 @@ public enum PluginManifestLoader {
         let lexical = folder.appendingPathComponent(command).standardizedFileURL
         guard lexical.path.hasPrefix(base + "/") else { throw PluginManifestError.mainOutsideFolder }
         guard fm.fileExists(atPath: lexical.path) else { throw PluginManifestError.mainMissing }
-        let resolved = lexical.resolvingSymlinksInPath().path
-        let resolvedBase = folder.resolvingSymlinksInPath().standardizedFileURL.path
-        guard resolved.hasPrefix(resolvedBase + "/") else { throw PluginManifestError.mainOutsideFolder }
-        guard fm.isExecutableFile(atPath: resolved) else { throw PluginManifestError.mainNotExecutable }
+        guard !escapesFolder(lexical, folder: folder) else { throw PluginManifestError.mainOutsideFolder }
+        guard fm.isExecutableFile(atPath: lexical.resolvingSymlinksInPath().path) else { throw PluginManifestError.mainNotExecutable }
         return PluginMain(command: command, args: args)
     }
 
@@ -359,7 +357,7 @@ public enum PluginManifestLoader {
     private static func checkAgentCommand(_ command: String, folder: URL, field: String) throws {
         guard !command.isEmpty else { throw PluginManifestError.invalidField(field, "empty") }
         guard command.contains("/") else {
-            guard command.range(of: #"^[A-Za-z0-9._-]+$"#, options: .regularExpression) != nil else {
+            guard command.range(of: #"^[A-Za-z0-9._-]+$"#, options: .regularExpression) != nil, !command.allSatisfy({ $0 == "." }) else {
                 throw PluginManifestError.invalidField(field, command)
             }
             return
@@ -369,12 +367,28 @@ public enum PluginManifestLoader {
         guard lexical.path.hasPrefix(folder.standardizedFileURL.path + "/") else {
             throw PluginManifestError.invalidField(field, "a path inside the plugin folder")
         }
-        if FileManager.default.fileExists(atPath: lexical.path) {
-            let resolved = lexical.resolvingSymlinksInPath().path
-            guard resolved.hasPrefix(folder.resolvingSymlinksInPath().standardizedFileURL.path + "/") else {
-                throw PluginManifestError.symlinkEscape(command)
-            }
+        guard !escapesFolder(lexical, folder: folder) else { throw PluginManifestError.symlinkEscape(command) }
+    }
+
+    /// Whether `lexical` (a standardized path under `folder`) leaves the folder once symlinks are followed. Every
+    /// component from the folder down is checked, so a link whose target does not exist yet (and may later) counts too.
+    private static func escapesFolder(_ lexical: URL, folder: URL) -> Bool {
+        let fm = FileManager.default
+        let base = folder.standardizedFileURL
+        let resolvedBase = folder.resolvingSymlinksInPath().standardizedFileURL.path
+        let relative = lexical.path.dropFirst(base.path.count).split(separator: "/").map(String.init)
+        var current = base
+        for part in relative {
+            current = current.appendingPathComponent(part)
+            guard let target = try? fm.destinationOfSymbolicLink(atPath: current.path) else { continue }
+            let url = target.hasPrefix("/") ? URL(fileURLWithPath: target)
+                : current.deletingLastPathComponent().appendingPathComponent(target)
+            let resolved = url.standardizedFileURL.resolvingSymlinksInPath().path
+            // A target that does not exist is not resolved by the system, so the folder's unresolved path counts too.
+            if !resolved.hasPrefix(resolvedBase + "/"), !resolved.hasPrefix(base.path + "/") { return true }
         }
+        let final = lexical.resolvingSymlinksInPath().path
+        return !final.hasPrefix(resolvedBase + "/")
     }
 
     // MARK: Helpers

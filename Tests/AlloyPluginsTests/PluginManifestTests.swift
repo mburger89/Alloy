@@ -259,6 +259,24 @@ struct PluginManifestTests {
         #expect(failure(r) != nil)
     }
 
+    @Test func danglingAgentSymlinkIsCheckedToo() {
+        let item = #"{"id":"a","name":"A","command":"bin/x"}"#
+        var n = 0
+        func load(link: (URL) -> String) -> Result<PluginManifest, PluginManifestError> {
+            n += 1   // a fresh plugin folder per call, so each link is its own
+            return self.load(#""permissions":["process.spawn"],"contributes":{"agents":[\#(item)]}"#, id: "dev.example.link\(n)") { dir in
+                try? FileManager.default.createDirectory(at: dir.appendingPathComponent("bin"), withIntermediateDirectories: true)
+                try? FileManager.default.createSymbolicLink(atPath: dir.appendingPathComponent("bin/x").path, withDestinationPath: link(dir))
+            }
+        }
+        #expect(failure(load { _ in "/nonexistent-outside/missing" }) == .symlinkEscape("bin/x"))
+        #expect(failure(load { _ in "../../outside-missing" }) == .symlinkEscape("bin/x"))
+        #expect(failure(load { $0.appendingPathComponent("later").path }) == nil)
+        #expect(failure(load { _ in "../later" }) == nil)
+        #expect(failure(agents(#"{"id":"a","name":"A","command":".."}"#)) != nil)
+        #expect(failure(agents(#"{"id":"a","name":"A","command":"."}"#)) != nil)
+    }
+
     private func agentsWithLink(_ item: String) -> Result<PluginManifest, PluginManifestError> {
         load(#""permissions":["process.spawn"],"contributes":{"agents":[\#(item)]}"#) { dir in
             try? FileManager.default.createDirectory(at: dir.appendingPathComponent("bin"), withIntermediateDirectories: true)
