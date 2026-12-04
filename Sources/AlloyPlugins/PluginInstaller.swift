@@ -36,19 +36,37 @@ public struct PluginInstaller: Sendable {
         let source = chosen.resolvingSymlinksInPath()
         let job = paths.staging.appendingPathComponent(UUID().uuidString)
         defer { try? fm.removeItem(at: job) }
-        let copy = job.appendingPathComponent(source.lastPathComponent)
+        let staged = job.appendingPathComponent(source.lastPathComponent)
         do {
             try fm.createDirectory(at: job, withIntermediateDirectories: true)
-            try Self.copyTree(from: source, to: copy)
+            try Self.copyTree(from: source, to: staged)
         } catch {
             throw .io(error.localizedDescription)
         }
+        let copy = Self.namedAfterItsID(staged)
         let manifest = try validate(copy)
         if let existing = installed[manifest.id], !Self.sameSource(existing.source, chosen) {
             throw .alreadyInstalled(from: existing.source)
         }
         try place(copy, as: manifest)
         return manifest
+    }
+
+    /// A manifest's id must equal its folder's name, so the folder is renamed to the id its manifest declares (an unusable
+    /// id leaves the name alone and fails validation).
+    static func namedAfterItsID(_ folder: URL) -> URL {
+        guard let id = rawID(in: folder) else { return folder }
+        let renamed = folder.deletingLastPathComponent().appendingPathComponent(id)
+        guard (try? FileManager.default.moveItem(at: folder, to: renamed)) != nil else { return folder }
+        return renamed
+    }
+
+    /// The `id` a folder's manifest declares, when it is usable as a folder name (not yet checked as a plugin id).
+    static func rawID(in folder: URL) -> String? {
+        guard let data = try? Data(contentsOf: folder.appendingPathComponent("alloy-plugin.json")),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let id = object["id"] as? String,
+              !id.isEmpty, !id.contains("/"), !id.hasPrefix("."), !id.contains("..") else { return nil }
+        return id
     }
 
     /// Refuses a link that resolves outside `copy`, then loads and validates its manifest.
@@ -113,7 +131,7 @@ public struct PluginInstaller: Sendable {
     }
 
     /// The relative path of the first symbolic link in `root` whose target resolves outside `root`.
-    private static func firstEscapingLink(in root: URL) -> String? {
+    static func firstEscapingLink(in root: URL) -> String? {
         let fm = FileManager.default
         let base = root.resolvingSymlinksInPath().path
         func walk(_ dir: URL, _ prefix: String) -> String? {

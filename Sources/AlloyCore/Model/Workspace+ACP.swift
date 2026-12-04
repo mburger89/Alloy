@@ -9,6 +9,12 @@ extension Workspace {
         return agentDefinitions().first { $0.id == id }?.name ?? id
     }
 
+    /// The name a restored session shows: its definition's when loaded, else the name saved with the record, else the id.
+    func restoredAgentName(for r: SessionRecord) -> String {
+        guard case .acp(let id) = r.backend else { return "Claude" }
+        return agentDefinitions().first { $0.id == id }?.name ?? r.agentName ?? id
+    }
+
     /// The name of the default agent ("Claude" when none is set or its definition is gone).
     public var defaultAgentName: String { agentDisplayName(for: defaultBackend) }
 
@@ -16,8 +22,14 @@ extension Workspace {
     /// in `launch`; this path resolves the agent command, its environment and secrets, and hands over to the injected
     /// transport factory.
     func launchACP(_ s: Session, agentID: String) async {
+        // A plugin agent may just not be loaded yet (the first plugin scan is pending): hold, then look again.
+        if agentID.contains("/"), !agentDefinitions().contains(where: { $0.id == agentID }) { await waitForPluginAgents() }
         guard let definition = agentDefinitions().first(where: { $0.id == agentID }) else {
-            failLaunch(s, "Unknown agent \"\(agentID)\".")
+            if agentID.contains("/") {
+                failLaunch(s, "\(s.agentName) is no longer available: its plugin is off or removed.")
+            } else {
+                failLaunch(s, "Unknown agent \"\(agentID)\".")
+            }
             return
         }
         guard let factory = makeACPTransport else {
@@ -25,12 +37,14 @@ extension Workspace {
             return
         }
         if stoppedDuringLaunch.contains(s.id) || isShuttingDown { markStopped(s); return }
-        let detector = agentDetector, secrets = agentSecrets, loginPATH = self.loginPATH
+        let detector = agentDetector, secrets = agentSecrets, loginPATH = self.loginPATH, pluginSecrets = pluginAgentSecrets
         // Off the main actor: the login-shell lookup and the Keychain can each take a while.
         let prepared = await Task.detached { () -> (URL, [String], [String: String], [String], String?)? in
             guard case .installed(let url) = detector.detect([definition])[0] else { return nil }
             let resolved = definition.resolveEnvironment(store: secrets)
-            return (url, detector.launchArgs(for: definition, executable: url), resolved.env, resolved.missing, loginPATH())
+            var env = resolved.env
+            if definition.pluginID != nil { env.merge(pluginSecrets(definition)) { _, new in new } }
+            return (url, detector.launchArgs(for: definition, executable: url), env, resolved.missing, loginPATH())
         }.value
         guard let (executable, args, env, missing, login) = prepared else {
             let hint = definition.installHint.map { " Install it with: \($0)" } ?? ""
@@ -167,7 +181,7 @@ extension Workspace {
     /// The agents whose command was found on the login PATH, in definition order. Empty until `detectAgents()` ran.
     public var installedAgents: [AgentMenuEntry] {
         agentDefinitions().compactMap { def in
-            if case .installed = detectedAgents[def.id] { AgentMenuEntry(id: def.id, name: def.name, installHint: nil) } else { nil }
+            if case .installed = detectedAgents[def.id] { AgentMenuEntry(id: def.id, name: def.pluginName.map { "\(def.name) (\($0))" } ?? def.name, installHint: nil) } else { nil }
         }
     }
 
@@ -189,8 +203,16 @@ extension Workspace {
         detectedAgents = found
     }
 
-    /// The presets and the injected base list, then the user's custom agents from settings (a custom id never shadows one).
+    /// The presets and the injected base list, then the user's custom agents from settings (a custom id never shadows
+    /// one), then the plugin agents (an id already present is skipped).
     public func agentDefinitions() -> [AgentDefinition] {
+        var out = secretAgentDefinitions()
+        for def in pluginAgents where !out.contains(where: { $0.id == def.id }) { out.append(def) }
+        return out
+    }
+
+    /// The agents whose secrets the user manages here: `agentDefinitions()` without the plugin agents.
+    public func secretAgentDefinitions() -> [AgentDefinition] {
         var out = baseAgentDefinitions()
         for def in settings.agents where !out.contains(where: { $0.id == def.id }) { out.append(def) }
         return out
@@ -202,7 +224,7 @@ extension Workspace {
     /// The stored secret names (never values) of every agent, as (agent id, variable).
     public func storedAgentSecrets() -> [(agent: String, name: String)] {
         guard agentSecrets.isAvailable else { return [] }
-        return agentDefinitions().flatMap { def in
+        return secretAgentDefinitions().flatMap { def in
             ((try? agentSecrets.names(agent: def.id)) ?? []).map { (agent: def.id, name: $0) }
         }
     }
@@ -210,11 +232,13 @@ extension Workspace {
     /// Adds or replaces a custom agent. Refuses a secret-looking plain variable (`AgentDefinitionError`) and an id
     /// that belongs to a preset.
     public func saveAgent(_ def: AgentDefinition) throws {
+        guard !def.id.contains("/") else { throw AgentIDInvalidError() }
         try def.validate()
         guard !baseAgentDefinitions().contains(where: { $0.id == def.id }) else { throw AgentIDTakenError(id: def.id) }
         var s = settings
         var custom = def
         custom.isPreset = false
+        custom.pluginID = nil; custom.pluginName = nil
         if let i = s.agents.firstIndex(where: { $0.id == def.id }) { s.agents[i] = custom } else { s.agents.append(custom) }
         try updateSettings(s)
         detectedAgents[def.id] = nil
@@ -258,7 +282,11 @@ extension Workspace {
 
     /// The backend ⌘N starts: the default agent when one is set and still defined, else Claude.
     public var defaultBackend: SessionBackend {
-        if let id = settings.defaultAgentID, agentDefinitions().contains(where: { $0.id == id }) { return .acp(agentID: id) }
+        if let id = settings.defaultAgentID {
+            if agentDefinitions().contains(where: { $0.id == id }) { return .acp(agentID: id) }
+            // A plugin agent not loaded yet: the launch waits for it instead of opening Claude.
+            if id.contains("/"), !pluginAgentsReady { return .acp(agentID: id) }
+        }
         return .claude
     }
 }
@@ -267,4 +295,10 @@ extension Workspace {
 public struct AgentIDTakenError: Error, LocalizedError, Equatable {
     public var id: String
     public var errorDescription: String? { "\"\(id)\" is a built-in agent id; pick another name." }
+}
+
+/// A custom agent id may not contain "/" (that separator marks plugin agents).
+public struct AgentIDInvalidError: Error, LocalizedError, Equatable {
+    public init() {}
+    public var errorDescription: String? { "Agent ids can't contain \"/\"." }
 }

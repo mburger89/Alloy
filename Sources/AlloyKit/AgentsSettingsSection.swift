@@ -50,7 +50,7 @@ struct AgentsSettingsSection: Component {
         VStack(alignment: .leading, spacing: Pixels(8)) {
             VStack(alignment: .leading, spacing: Pixels(6)) {
                 ForEach(defs, id: \.id) { def in
-                    AgentRow(def: def, status: workspace.detectedAgents[def.id], onEdit: { edit(def) }, onRemove: { remove(def) })
+                    AgentRow(def: def, source: def.pluginName.map { "from \($0)" }, status: workspace.detectedAgents[def.id], onEdit: { edit(def) }, onRemove: { remove(def) })
                 }
             }
             .accessibilityElement(children: .contain)
@@ -150,7 +150,7 @@ struct AgentsSettingsSection: Component {
         .accessibilityIdentifier("agents-secrets")
     }
 
-    private var secretAgents: [AgentDefinition] { workspace.agentDefinitions() }
+    private var secretAgents: [AgentDefinition] { workspace.secretAgentDefinitions() }
 
     private func secretForm(_ draft: SecretDraft) -> some ElementGroup {
         let agents = secretAgents
@@ -298,6 +298,8 @@ struct AgentsSettingsSection: Component {
 /// and Edit / Remove for a custom one.
 struct AgentRow: Component {
     let def: AgentDefinition
+    /// Where a plugin agent comes from (`from <plugin name>`); nil for presets and custom agents.
+    let source: String?
     let status: AgentStatus?
     let onEdit: () -> Void
     let onRemove: () -> Void
@@ -313,7 +315,11 @@ struct AgentRow: Component {
                     .accessibilityIdentifier("agents-name-\(def.id)")
                 Text(installed ? "Installed" : (status == nil ? "Checking\u{2026}" : "Not installed")).font(size: 11).foregroundColor(.mutedInk)
                     .accessibilityIdentifier("agents-status-\(def.id)")
-                if !def.isPreset {
+                if let source {
+                    Text(verbatim: source).font(size: 11).foregroundColor(.mutedInk)
+                        .accessibilityIdentifier("agents-source-\(def.id)")
+                }
+                if !def.isPreset && def.pluginID == nil {
                     Button("Edit") { onEdit() }.accessibilityIdentifier("agents-edit-\(def.id)")
                     Button("Remove") { onRemove() }.accessibilityIdentifier("agents-remove-\(def.id)")
                 }

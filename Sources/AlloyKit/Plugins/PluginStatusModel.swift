@@ -66,6 +66,9 @@ public struct PluginRowState: Equatable {
     public var isScripted: Bool
     /// The exact commands Alloy would launch for this plugin (servers and tasks), listed in the enable prompt.
     public var commandsToRun: [String]
+    /// The agents the plugin contributes, one line each (command, arguments and the variables they get), listed in the enable prompt.
+    public var agentsToRun: [String] = []
+    public var runsAgents: Bool { !agentsToRun.isEmpty }
     /// The update check's answer; only for plugins installed from git.
     public var update: PluginRowUpdate?
 }

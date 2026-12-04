@@ -29,6 +29,16 @@ import Testing
         #expect(((try? FileManager.default.contentsOfDirectory(atPath: paths().staging.path)) ?? []).isEmpty)
     }
 
+    @Test func folderNamedDifferentlyInstallsUnderItsID() throws {
+        let dir = tmp.plugin("src/my-work-copy", manifest: #"{"id":"dev.example.tool","name":"Tool","version":"1.0.0","contributes":{"themes":[{"path":"themes/a.json"}]}}"#)
+        tmp.file("themes/a.json", in: dir, contents: theme)
+        let manifest = try installer().installFolder(dir, installed: [:])
+        #expect(manifest.id == "dev.example.tool")
+        let plugins = paths().plugins
+        #expect(FileManager.default.fileExists(atPath: plugins.appendingPathComponent("dev.example.tool/alloy-plugin.json").path))
+        #expect(!FileManager.default.fileExists(atPath: plugins.appendingPathComponent("my-work-copy").path))
+    }
+
     @Test func badManifestLeavesNothingInstalled() throws {
         let dir = tmp.plugin("src/dev.example.bad", manifest: #"{"id":"dev.example.bad","name":"Bad","version":"1.2"}"#)
         #expect(throws: PluginInstallError.self) { try installer().installFolder(dir, installed: [:]) }

@@ -3,7 +3,7 @@
 Alloy is a native macOS code editor built around AI coding sessions. It runs several sessions on a project folder at
 the same time, shows every change each session makes as a live diff attributed to that session, and lets the sessions
 share what they have already read. [Claude Code](https://claude.com/claude-code) is supported directly. Codex, Gemini
-CLI, OpenCode, Goose and custom agents work too.
+CLI, OpenCode, Goose, Hermes Agent and custom agents work too.
 
 You are not limited to one repository at a time: each Alloy window holds one project, and you can run several windows
 side by side, one per repository, each with its own sessions, diffs and history.
@@ -154,11 +154,13 @@ app, and a bar above the chat offers Keep and Discard. `/theme` is available in 
 
 ## Other agents
 
-Claude Code is first-class. Codex, Gemini CLI, OpenCode, Goose and custom agents run over the Agent Client Protocol.
+Claude Code is first-class. Codex, Gemini CLI, OpenCode, Goose, Hermes Agent and custom agents run over the Agent Client Protocol.
 Pick the agent from the New Session menu. Alloy finds installed agents on your login PATH and shows the install
 command for the rest; it never installs anything. Chat, permissions, the edit ledger, overlap warnings and shared
 notes work as for Claude Code, and agent secrets, which you can enter in Settings > Agents, live only in the Keychain. `/theme` is Claude Code only. See
-[docs/acp.md](docs/acp.md).
+[docs/acp.md](docs/acp.md). A plugin can add agents too; you approve the exact commands first. See [docs/plugins.md](docs/plugins.md#agents).
+
+To build a plugin with your agents, press Install plugin skill in Settings > Plugins; see [docs/plugins.md](docs/plugins.md#building-a-plugin).
 
 ## Privacy
 

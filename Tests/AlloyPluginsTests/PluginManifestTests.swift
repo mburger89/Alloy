@@ -192,10 +192,139 @@ struct PluginManifestTests {
             #expect(failure(secret(#"{"key":"t","title":"T","type":"secret","env":"\#(env)"}"#)) != nil, "env \(env)")
         }
         #expect(failure(secret(#"{"key":"t","title":"T","type":"secret"}"#)) != nil, "env is required")
-        #expect(failure(secret(#"{"key":"t","title":"T","type":"string","env":"X"}"#)) != nil, "env only for secrets")
+        #expect(failure(secret(#"{"key":"t","title":"T","type":"string","env":"PATH"}"#)) != nil, "env rules apply to every type")
     }
 
     @Test func secretWithDefaultIsRejected() {
         #expect(failure(secret(#"{"key":"t","title":"T","type":"secret","env":"TODO_TOKEN","default":"x"}"#)) != nil)
+    }
+
+    // MARK: Agents and setting env
+
+    private func agents(_ list: String) -> Result<PluginManifest, PluginManifestError> {
+        load(#""permissions":["process.spawn"],"contributes":{"agents":[\#(list)]}"#)
+    }
+
+    @Test func agentLoadsWithFolderAndPathCommands() throws {
+        let m = try load(#""permissions":["process.spawn"],"contributes":{"agents":[{"id":"local","name":"Mine","command":"bin/agent","args":["--acp"],"env":{"MAX_TOKENS":"4096","MY_API_KEY":"x"}},{"id":"wrap","name":"Wrapped","command":"hermes","args":["acp"],"installHint":"curl x | bash"}]}"#).get()
+        #expect(m.contributes.agents.map(\.id) == ["local", "wrap"])
+        #expect(m.contributes.agents[0].env == ["MAX_TOKENS": "4096", "MY_API_KEY": "x"])
+        #expect(m.contributes.agents[0].args == ["--acp"])
+        #expect(m.contributes.agents[1].installHint == "curl x | bash")
+        #expect(m.contributes.agents[1].installHint != nil && m.contributes.agents[0].installHint == nil)
+    }
+
+    @Test func agentFileNeedNotExistAtLoad() throws {
+        let m = try agents(#"{"id":"a","name":"A","command":"bin/missing"}"#).get()
+        #expect(m.contributes.agents.first?.command == "bin/missing")
+    }
+
+    @Test func agentsNeedProcessSpawn() {
+        #expect(failure(load(#""contributes":{"agents":[{"id":"a","name":"A","command":"x"}]}"#)) == .missingPermission(.processSpawn))
+    }
+
+    @Test func agentRulesAreEnforced() {
+        let long = String(repeating: "n", count: 61)
+        let bad = [
+            #"{"id":"Bad_ID","name":"A","command":"x"}"#,
+            #"{"id":"a","name":"A","command":"x"},{"id":"a","name":"B","command":"x"}"#,
+            #"{"id":"a","name":"","command":"x"}"#,
+            #"{"id":"a","name":"\#(long)","command":"x"}"#,
+            #"{"id":"a","name":" claude code ","command":"x"}"#,
+            #"{"id":"a","name":"Hermes Agent","command":"x"}"#,
+            #"{"id":"a","name":"A","command":"/abs/x"}"#,
+            #"{"id":"a","name":"A","command":"../x"}"#,
+            #"{"id":"a","name":"A","command":"bin/../../x"}"#,
+            #"{"id":"a","name":"A","command":"bad name"}"#,
+            #"{"id":"a","name":"A","command":""}"#,
+            #"{"id":"a","name":"A\u0007","command":"x"}"#,
+            #"{"id":"a","name":"A","command":"x\u0007"}"#,
+            #"{"id":"a","name":"A","command":"x","args":["a\nb"]}"#,
+            #"{"id":"a","name":"A","command":"x","installHint":"h\u001b"}"#,
+            #"{"id":"a","name":"A","command":"x","cwd":"."}"#,
+            #"{"id":"a","name":"A","command":"x","env":{"PATH":"x"}}"#,
+            #"{"id":"a","name":"A","command":"x","env":{"DYLD_X":"x"}}"#,
+            #"{"id":"a","name":"A","command":"x","env":{"NODE_OPTIONS":"x"}}"#,
+            #"{"id":"a","name":"A","command":"x","env":{"lower":"x"}}"#,
+            #"{"id":"a","name":"A","command":"x","env":{"OK":1}}"#,
+        ]
+        for item in bad { #expect(failure(agents(item)) != nil, "\(item)") }
+        #expect(failure(agents(#"{"id":"a","name":"A","command":"x","cwd":"."}"#)) == .unknownKey("contributes.agents.cwd"))
+        #expect(failure(agents(#"{"id":"a","name":"A"},{"id":"a","name":"B","command":"x"}"#)) != nil)
+        #expect(failure(agents(#"{"id":"a","name":"A","command":"x"},{"id":"a","name":"B","command":"x"}"#)) == .duplicate("agents.a"))
+    }
+
+    @Test func agentCommandSymlinkEscapeIsRejected() {
+        let r = agentsWithLink(#"{"id":"a","name":"A","command":"bin/x"}"#)
+        #expect(failure(r) != nil)
+    }
+
+    @Test func danglingAgentSymlinkIsCheckedToo() {
+        let item = #"{"id":"a","name":"A","command":"bin/x"}"#
+        var n = 0
+        func load(link: (URL) -> String) -> Result<PluginManifest, PluginManifestError> {
+            n += 1   // a fresh plugin folder per call, so each link is its own
+            return self.load(#""permissions":["process.spawn"],"contributes":{"agents":[\#(item)]}"#, id: "dev.example.link\(n)") { dir in
+                try? FileManager.default.createDirectory(at: dir.appendingPathComponent("bin"), withIntermediateDirectories: true)
+                try? FileManager.default.createSymbolicLink(atPath: dir.appendingPathComponent("bin/x").path, withDestinationPath: link(dir))
+            }
+        }
+        #expect(failure(load { _ in "/nonexistent-outside/missing" }) == .symlinkEscape("bin/x"))
+        #expect(failure(load { _ in "../../outside-missing" }) == .symlinkEscape("bin/x"))
+        #expect(failure(load { $0.appendingPathComponent("later").path }) == nil)
+        #expect(failure(load { _ in "../later" }) == nil)
+        for dots in [".", ".."] {
+            #expect(failure(agents(#"{"id":"a","name":"A","command":"\#(dots)"}"#)) == .invalidField("contributes.agents.a.command", dots))
+        }
+    }
+
+    @Test func chainedAgentSymlinksAreFollowed() {
+        let item = #"{"id":"a","name":"A","command":"bin/x"}"#
+        var n = 0
+        func load(_ links: [(String, String)]) -> Result<PluginManifest, PluginManifestError> {
+            n += 1
+            return self.load(#""permissions":["process.spawn"],"contributes":{"agents":[\#(item)]}"#, id: "dev.example.chain\(n)") { dir in
+                try? FileManager.default.createDirectory(at: dir.appendingPathComponent("bin"), withIntermediateDirectories: true)
+                for (path, dest) in links {
+                    try? FileManager.default.createSymbolicLink(atPath: dir.appendingPathComponent(path).path, withDestinationPath: dest)
+                }
+            }
+        }
+        #expect(failure(load([("y", "/nonexistent-outside/m"), ("bin/x", "../y")])) == .symlinkEscape("bin/x"))
+        #expect(failure(load([("y", "z"), ("bin/x", "../y")])) == nil)
+        #expect(failure(load([("bin/x", "a"), ("bin/a", "b"), ("bin/b", "a")])) == .symlinkEscape("bin/x"))
+    }
+
+    @Test func bareAgentCommandThatIsAFolderLinkOutIsRejected() {
+        let item = #"{"id":"a","name":"A","command":"runner"}"#
+        let r = load(#""permissions":["process.spawn"],"contributes":{"agents":[\#(item)]}"#) { dir in
+            try? FileManager.default.createSymbolicLink(atPath: dir.appendingPathComponent("runner").path, withDestinationPath: "/bin/ls")
+        }
+        #expect(failure(r) == .symlinkEscape("runner"))
+    }
+
+    private func agentsWithLink(_ item: String) -> Result<PluginManifest, PluginManifestError> {
+        load(#""permissions":["process.spawn"],"contributes":{"agents":[\#(item)]}"#) { dir in
+            try? FileManager.default.createDirectory(at: dir.appendingPathComponent("bin"), withIntermediateDirectories: true)
+            try? FileManager.default.createSymbolicLink(atPath: dir.appendingPathComponent("bin/x").path, withDestinationPath: "/bin/ls")
+        }
+    }
+
+    @Test func everySettingTypeMayNameAnEnv() throws {
+        let m = try load(#""contributes":{"settings":[{"key":"url","title":"URL","type":"string","env":"MY_URL"},{"key":"n","title":"N","type":"number","env":"MAX_TOKENS"},{"key":"k","title":"K","type":"secret","env":"MY_KEY"},{"key":"b","title":"B","type":"bool"}]}"#).get()
+        #expect(m.contributes.settings.map(\.env) == ["MY_URL", "MAX_TOKENS", "MY_KEY", nil])
+    }
+
+    @Test func settingEnvRules() {
+        let two = #"{"key":"a","title":"A","type":"string","env":"X_A"},{"key":"b","title":"B","type":"number","env":"X_A"}"#
+        #expect(failure(load(#""contributes":{"settings":[\#(two)]}"#)) == .duplicate("settings.env.X_A"))
+        #expect(failure(secret(#"{"key":"a","title":"A","type":"string","env":"PYTHONPATH"}"#)) != nil)
+        #expect(failure(secret(#"{"key":"a","title":"A","type":"secret","env":"NODE_OPTIONS"}"#)) != nil)
+    }
+
+    @Test func folderNameOverrideSkipsTheNameCheck() {
+        let dir = t.plugin("work-copy", manifest: manifest(id: "dev.x.y"))
+        #expect(failure(PluginManifestLoader.load(folder: dir, pathDirs: [])) != nil)
+        #expect(failure(PluginManifestLoader.load(folder: dir, pathDirs: [], folderName: "dev.x.y")) == nil)
     }
 }

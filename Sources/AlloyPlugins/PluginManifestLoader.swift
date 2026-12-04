@@ -13,20 +13,32 @@ public enum PluginManifestLoader {
         return !["ALLOY_", "DYLD_", "LD_"].contains { name.hasPrefix($0) }
     }
 
+    /// Names of the built-in agents, lower case: a plugin agent may not take one.
+    static let reservedAgentNames: Set<String> = ["claude", "claude code", "codex", "gemini cli", "opencode", "goose", "hermes agent"]
+
+    /// An environment variable a plugin agent or a setting may set: `isAllowedSecretEnv` minus names that make an
+    /// interpreter or shell load code from elsewhere.
+    static func isAllowedAgentEnv(_ name: String) -> Bool {
+        guard isAllowedSecretEnv(name) else { return false }
+        return !["NODE_OPTIONS", "NODE_PATH", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONHOME", "PERL5LIB", "PERL5OPT", "RUBYOPT",
+                 "RUBYLIB", "BASH_ENV", "ENV", "ZDOTDIR", "JAVA_TOOL_OPTIONS", "GIT_EXEC_PATH"].contains(name)
+    }
+
     private static let topKeys: Set<String> = ["id", "name", "version", "apiVersion", "description", "main", "permissions",
                                                "activationEvents", "contributes"]
     private static let contributionKeys: Set<String> = ["themes", "languageServers", "settings", "commands", "taskCommands",
-                                                        "panels", "mcpTools"]
+                                                        "panels", "mcpTools", "agents"]
 
-    public static func load(folder: URL, pathDirs: [String]) -> Result<PluginManifest, PluginManifestError> {
-        do { return .success(try parse(folder: folder, pathDirs: pathDirs)) }
+    /// `folderName` stands in for the folder's own name in the id check, for a folder that is not yet named after the plugin.
+    public static func load(folder: URL, pathDirs: [String], folderName: String? = nil) -> Result<PluginManifest, PluginManifestError> {
+        do { return .success(try parse(folder: folder, pathDirs: pathDirs, folderName: folderName)) }
         catch let e as PluginManifestError { return .failure(e) }
         catch { return .failure(.notJSON) }
     }
 
     // MARK: Parsing
 
-    private static func parse(folder: URL, pathDirs: [String]) throws -> PluginManifest {
+    private static func parse(folder: URL, pathDirs: [String], folderName: String?) throws -> PluginManifest {
         let file = folder.appendingPathComponent(fileName)
         guard FileManager.default.fileExists(atPath: file.path) else { throw PluginManifestError.missingManifest }
         let size = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int) ?? 0
@@ -37,7 +49,7 @@ public enum PluginManifestLoader {
         for key in top.keys.sorted() where !topKeys.contains(key) { throw PluginManifestError.unknownKey(key) }
 
         let id = try string(top["id"], "id")
-        try validateID(id, folderName: folder.lastPathComponent)
+        try validateID(id, folderName: folderName ?? folder.lastPathComponent)
         let name = try string(top["name"], "name").trimmingCharacters(in: .whitespacesAndNewlines)
         guard (1...60).contains(name.count) else { throw PluginManifestError.invalidField("name", "1 to 60 characters") }
         let version = try string(top["version"], "version")
@@ -71,7 +83,7 @@ public enum PluginManifestLoader {
             if !contributes.panels.isEmpty { throw PluginManifestError.needsMain("panels") }
             if !contributes.mcpTools.isEmpty { throw PluginManifestError.needsMain("mcpTools") }
         }
-        if (!contributes.languageServers.isEmpty || !contributes.taskCommands.isEmpty), !permissions.contains(.processSpawn) {
+        if (!contributes.languageServers.isEmpty || !contributes.taskCommands.isEmpty || !contributes.agents.isEmpty), !permissions.contains(.processSpawn) {
             throw PluginManifestError.missingPermission(.processSpawn)
         }
         if !contributes.mcpTools.isEmpty, !permissions.contains(.mcpTools) {
@@ -143,10 +155,8 @@ public enum PluginManifestLoader {
         let lexical = folder.appendingPathComponent(command).standardizedFileURL
         guard lexical.path.hasPrefix(base + "/") else { throw PluginManifestError.mainOutsideFolder }
         guard fm.fileExists(atPath: lexical.path) else { throw PluginManifestError.mainMissing }
-        let resolved = lexical.resolvingSymlinksInPath().path
-        let resolvedBase = folder.resolvingSymlinksInPath().standardizedFileURL.path
-        guard resolved.hasPrefix(resolvedBase + "/") else { throw PluginManifestError.mainOutsideFolder }
-        guard fm.isExecutableFile(atPath: resolved) else { throw PluginManifestError.mainNotExecutable }
+        guard !escapesFolder(lexical, folder: folder) else { throw PluginManifestError.mainOutsideFolder }
+        guard fm.isExecutableFile(atPath: lexical.resolvingSymlinksInPath().path) else { throw PluginManifestError.mainNotExecutable }
         return PluginMain(command: command, args: args)
     }
 
@@ -186,6 +196,7 @@ public enum PluginManifestLoader {
         }
 
         var keys: Set<String> = []
+        var envNames: Set<String> = []
         for item in try objects(obj["settings"], "contributes.settings") {
             try onlyKeys(item, ["key", "title", "type", "options", "default", "env"], "contributes.settings")
             let key = try string(item["key"], "contributes.settings.key")
@@ -196,7 +207,11 @@ public enum PluginManifestLoader {
             let title = try string(item["title"], "contributes.settings.title")
             let type: PluginSettingType
             let typeName = try string(item["type"], "contributes.settings.type")
-            if item["env"] != nil, typeName != "secret" { throw PluginManifestError.invalidField("contributes.settings.env", "only for secret settings") }
+            let env = try optionalString(item["env"], "contributes.settings.env")
+            if let env {
+                guard Self.isAllowedAgentEnv(env) else { throw PluginManifestError.invalidField("contributes.settings.env", env) }
+                guard envNames.insert(env).inserted else { throw PluginManifestError.duplicate("settings.env.\(env)") }
+            }
             switch typeName {
             case "bool": type = .bool
             case "string": type = .string
@@ -206,13 +221,12 @@ public enum PluginManifestLoader {
                 guard !options.isEmpty else { throw PluginManifestError.invalidField("contributes.settings.options", "empty") }
                 type = .enumeration(options)
             case "secret":
-                let env = try string(item["env"], "contributes.settings.env")
-                guard Self.isAllowedSecretEnv(env) else { throw PluginManifestError.invalidField("contributes.settings.env", env) }
+                guard let secretEnv = env else { throw PluginManifestError.invalidField("contributes.settings.env", "a string is required") }
                 guard item["default"] == nil else { throw PluginManifestError.invalidField("contributes.settings.default", "a secret has no default") }
-                type = .secret(env: env)
+                type = .secret(env: secretEnv)
             case let other: throw PluginManifestError.invalidField("contributes.settings.type", other)
             }
-            c.settings.append(PluginSettingSpec(key: key, title: title, type: type, defaultValue: item["default"]))
+            c.settings.append(PluginSettingSpec(key: key, title: title, type: type, defaultValue: item["default"], env: env))
         }
 
         var ids: Set<String> = []
@@ -273,6 +287,11 @@ public enum PluginManifestLoader {
         }
 
         ids = []
+        for item in try objects(obj["agents"], "contributes.agents") {
+            c.agents.append(try parseAgent(item, folder: folder, seen: &ids))
+        }
+
+        ids = []
         for item in try objects(obj["panels"], "contributes.panels") {
             try onlyKeys(item, ["id", "title"], "contributes.panels")
             let id = try identifier(item["id"], "contributes.panels.id")
@@ -296,6 +315,95 @@ public enum PluginManifestLoader {
         }
         return c
     }
+
+    // MARK: Agents
+
+    private static func parseAgent(_ item: [String: JSONValue], folder: URL, seen: inout Set<String>) throws -> PluginAgentSpec {
+        let path = "contributes.agents"
+        try onlyKeys(item, ["id", "name", "command", "args", "env", "installHint"], path)
+        let id = try string(item["id"], "\(path).id")
+        guard id.range(of: #"^[a-z0-9-]{1,40}$"#, options: .regularExpression) != nil else {
+            throw PluginManifestError.invalidField("\(path).id", id)
+        }
+        guard seen.insert(id).inserted else { throw PluginManifestError.duplicate("agents.\(id)") }
+        let field = { (name: String) in "\(path).\(id).\(name)" }
+
+        let name = try plainText(try string(item["name"], field("name")), field("name")).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (1...60).contains(name.count) else { throw PluginManifestError.invalidField(field("name"), "1 to 60 characters") }
+        guard !reservedAgentNames.contains(name.lowercased()) else {
+            throw PluginManifestError.invalidField(field("name"), "\"\(name)\" is a built-in agent")
+        }
+
+        let command = try plainText(try string(item["command"], field("command")), field("command"))
+        try checkAgentCommand(command, folder: folder, field: field("command"))
+
+        let args = try stringArray(item["args"], field("args"))
+        for arg in args { _ = try plainText(arg, field("args")) }
+
+        var env: [String: String] = [:]
+        if let e = item["env"] {
+            guard case .object(let map) = e else { throw PluginManifestError.invalidField(field("env"), "an object") }
+            for (key, value) in map.sorted(by: { $0.key < $1.key }) {
+                guard isAllowedAgentEnv(key) else { throw PluginManifestError.invalidField(field("env"), key) }
+                guard let text = value.stringValue else { throw PluginManifestError.invalidField(field("env"), "\(key) is not a string") }
+                env[key] = try plainText(text, field("env"))
+            }
+        }
+        let hint = try optionalString(item["installHint"], field("installHint")).map { try plainText($0, field("installHint")) }
+        return PluginAgentSpec(id: id, name: name, command: command, args: args, env: env, installHint: hint)
+    }
+
+    /// A command with a `/` is a path inside the plugin folder (it need not exist yet); a bare name is looked up on PATH.
+    private static func checkAgentCommand(_ command: String, folder: URL, field: String) throws {
+        guard !command.isEmpty else { throw PluginManifestError.invalidField(field, "empty") }
+        guard command.contains("/") else {
+            guard command.range(of: #"^[A-Za-z0-9._-]+$"#, options: .regularExpression) != nil, !command.allSatisfy({ $0 == "." }) else {
+                throw PluginManifestError.invalidField(field, command)
+            }
+            // A folder file of that name is what runs; it may not be a link out of the folder.
+            let inFolder = folder.appendingPathComponent(command).standardizedFileURL
+            // (attributesOfItem does not follow a final link, so a dangling one counts too.)
+            if (try? FileManager.default.attributesOfItem(atPath: inFolder.path)) != nil,
+               escapesFolder(inFolder, folder: folder) {
+                throw PluginManifestError.symlinkEscape(command)
+            }
+            return
+        }
+        guard !command.hasPrefix("/") else { throw PluginManifestError.invalidField(field, "a path inside the plugin folder") }
+        let lexical = folder.appendingPathComponent(command).standardizedFileURL
+        guard lexical.path.hasPrefix(folder.standardizedFileURL.path + "/") else {
+            throw PluginManifestError.invalidField(field, "a path inside the plugin folder")
+        }
+        guard !escapesFolder(lexical, folder: folder) else { throw PluginManifestError.symlinkEscape(command) }
+    }
+
+    /// Whether `lexical` (a standardized path under `folder`) leaves the folder once symlinks are followed. Links are
+    /// followed one hop at a time whether or not their targets exist (a missing target may appear later), and a loop or
+    /// more than `maxLinkHops` hops counts as an escape.
+    private static func escapesFolder(_ lexical: URL, folder: URL) -> Bool {
+        let fm = FileManager.default
+        let base = folder.standardizedFileURL
+        // realpath keeps /private/var, which `resolvingSymlinksInPath` drops and the walk below produces.
+        let resolvedBase = realpath(base.path, nil).map { ptr in defer { free(ptr) }; return String(cString: ptr) } ?? base.path
+        var pending = lexical.path.dropFirst(base.path.count).split(separator: "/").map(String.init)
+        var current = base
+        var hops = 0
+        while !pending.isEmpty {
+            let part = pending.removeFirst()
+            if part == "." { continue }
+            if part == ".." { current = current.deletingLastPathComponent(); continue }
+            let next = current.appendingPathComponent(part)
+            guard let target = try? fm.destinationOfSymbolicLink(atPath: next.path) else { current = next; continue }
+            hops += 1
+            if hops > maxLinkHops { return true }
+            if target.hasPrefix("/") { current = URL(fileURLWithPath: "/") }
+            pending = target.split(separator: "/").map(String.init) + pending
+        }
+        // A path that does not exist is not resolved by the system, so the folder's unresolved path counts too.
+        return !current.path.hasPrefix(resolvedBase + "/") && !current.path.hasPrefix(base.path + "/")
+    }
+
+    private static let maxLinkHops = 40
 
     // MARK: Helpers
 

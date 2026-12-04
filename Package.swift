@@ -106,7 +106,9 @@ let package = Package(
                 .product(name: "MetalUIMarkdown", package: "MetalUI"),
                 .product(name: "Sparkle", package: "Sparkle"),
                 .product(name: "MetalUITerminalUI", package: "MetalUI"),
-            ]
+            ],
+            // The `alloy-plugin` skill (SKILL.md, reference, templates), installed by Settings > Plugins.
+            resources: [.copy("Resources/alloy-plugin")]
         ),
         .executableTarget(
             name: "Alloy",
@@ -159,6 +161,8 @@ let package = Package(
                 "AlloyLSP",
                 "AlloyRPC",
                 "AlloyPlugins",
+                "AlloyACP",
+                "AlloyFakeACP",
                 "AlloyTestSupport",
                 "AlloyLSPTestSupport",
                 "AlloyFakeLSP",

@@ -1,0 +1,12 @@
+{
+  "id": "dev.example.scripted-python",
+  "name": "Example Python Plugin",
+  "version": "1.0.0",
+  "description": "A command and a sidebar panel, written in Python 3.",
+  "main": { "command": "main.py" },
+  "activationEvents": ["onCommand:hello", "onPanel:main"],
+  "contributes": {
+    "commands": [{ "id": "hello", "title": "Say Hello", "menu": "plugins" }],
+    "panels": [{ "id": "main", "title": "Example" }]
+  }
+}

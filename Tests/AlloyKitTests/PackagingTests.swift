@@ -46,6 +46,8 @@ import Testing
         try fm.createDirectory(at: bin.appendingPathComponent("MetalUI_MetalUIRender.bundle"), withIntermediateDirectories: true)
         try fm.createDirectory(at: bin.appendingPathComponent("TreeSitterRust_TreeSitterRust.bundle/Contents/Resources/queries"), withIntermediateDirectories: true)
         try Data().write(to: bin.appendingPathComponent("TreeSitterRust_TreeSitterRust.bundle/Contents/Resources/queries/highlights.scm"))
+        try fm.createDirectory(at: bin.appendingPathComponent("Alloy_AlloyKit.bundle/Contents/Resources/alloy-plugin"), withIntermediateDirectories: true)
+        try Data().write(to: bin.appendingPathComponent("Alloy_AlloyKit.bundle/Contents/Resources/alloy-plugin/SKILL.md"))
         try fm.copyItem(at: URL(fileURLWithPath: "/bin/echo"), to: bin.appendingPathComponent("Alloy"))
         let stubs = tmp.appendingPathComponent("stubs")
         try fm.createDirectory(at: stubs, withIntermediateDirectories: true)
@@ -107,6 +109,8 @@ import Testing
             try fm.createDirectory(at: bin.appendingPathComponent("MetalUI_MetalUIRender.bundle"), withIntermediateDirectories: true)
             try fm.createDirectory(at: bin.appendingPathComponent("TreeSitterRust_TreeSitterRust.bundle/Contents/Resources/queries"), withIntermediateDirectories: true)
             try Data().write(to: bin.appendingPathComponent("TreeSitterRust_TreeSitterRust.bundle/Contents/Resources/queries/highlights.scm"))
+            try fm.createDirectory(at: bin.appendingPathComponent("Alloy_AlloyKit.bundle/Contents/Resources/alloy-plugin"), withIntermediateDirectories: true)
+            try Data().write(to: bin.appendingPathComponent("Alloy_AlloyKit.bundle/Contents/Resources/alloy-plugin/SKILL.md"))
             try "x".write(to: bin.appendingPathComponent("Alloy"), atomically: true, encoding: .utf8)
             // Fake framework: main binary, helper, nested XPC service.
             let ver = bin.appendingPathComponent("Fake.framework/Versions/A")
@@ -237,6 +241,8 @@ import Testing
             try fm.createDirectory(at: bin.appendingPathComponent("MetalUI_MetalUIRender.bundle"), withIntermediateDirectories: true)
             try fm.createDirectory(at: bin.appendingPathComponent("TreeSitterRust_TreeSitterRust.bundle/Contents/Resources/queries"), withIntermediateDirectories: true)
             try Data().write(to: bin.appendingPathComponent("TreeSitterRust_TreeSitterRust.bundle/Contents/Resources/queries/highlights.scm"))
+            try fm.createDirectory(at: bin.appendingPathComponent("Alloy_AlloyKit.bundle/Contents/Resources/alloy-plugin"), withIntermediateDirectories: true)
+            try Data().write(to: bin.appendingPathComponent("Alloy_AlloyKit.bundle/Contents/Resources/alloy-plugin/SKILL.md"))
             try fm.copyItem(at: URL(fileURLWithPath: "/bin/echo"), to: bin.appendingPathComponent("Alloy"))
             if withSparkle { try fm.copyItem(at: PackagingTests.sparkleFramework!, to: bin.appendingPathComponent("Sparkle.framework")) }
             try fm.createDirectory(at: stubs, withIntermediateDirectories: true)

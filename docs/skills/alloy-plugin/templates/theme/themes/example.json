@@ -1,0 +1,10 @@
+{
+  "name": "Example Night",
+  "appearance": "dark",
+  "base": "alloy-dark",
+  "author": "You",
+  "colors": {
+    "accent": "#7AA2F7",
+    "syntax.keyword": "#BB9AF7"
+  }
+}

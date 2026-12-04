@@ -111,11 +111,20 @@ public final class PluginCoordinator {
     private var catalog: [String: PluginCatalogEntry] = [:]
     private var appliedThemes: [ThemeEntry] = []
     private var appliedServers: [String: ServerConfigOverride] = [:]
+    var appliedAgents: [AgentDefinition] = []
+    /// Whether the agents were handed to the current workspace at least once.
+    var agentsApplied = false
+    let agentManifests = PluginAgentManifests()
     private weak var appliedLSP: LSPCoordinator?
     let clock: any AutosaveClock
     private let probe: any PluginProcessProbe
     /// Where plugin secrets live (Keychain service `dev.alloy.plugin-secret`); a value is read only by the host at spawn.
     public let secrets: any AgentSecretStore
+    /// Installs the plugin-authoring skill from Settings › Plugins. Empty (the default) or a nil `skillSource` hides the
+    /// button, so nothing writes to a home directory unless the app, or a test with a temporary home, supplies them.
+    public var skillInstallers: [ThemeSkillTarget: ThemeSkillInstaller] = [:]
+    /// The bundled skill folder (`SKILL.md` and its templates) the installers copy from.
+    public var skillSource: URL?
     let limits: PluginLimits
     private var hostPump: HostPump?
     /// The previous host's wind-down; the next host waits for it so two hosts never own one plugin's processes.
@@ -199,6 +208,19 @@ public final class PluginCoordinator {
         workspace.pluginServices = self
         workspace.onPluginsChanged = { [weak self] _ in self?.recompute() }
         workspace.pluginToolScopes = { [weak self] in self?.pluginToolScopes ?? [] }
+        let store = secrets, manifests = agentManifests
+        // Only a definition this coordinator applied (same id, command, args and environment) earns its plugin's secrets;
+        // a settings.json entry that merely claims a pluginID does not.
+        workspace.pluginAgentSecrets = { def in
+            guard let pid = def.pluginID, def.id.hasPrefix(pid + "/"), let entry = manifests[pid],
+                  entry.definitions[def.id] == def else { return [:] }
+            return Self.secretEnvironment(entry.manifest, store)
+        }
+        if scanned { workspace.markPluginAgentsReady() } else { workspace.expectPluginAgents() }
+        if previous !== workspace {
+            appliedAgents = []
+            agentsApplied = false
+        }
         if let previous, previous !== workspace {
             decorations.removeAll()
             if let store = stateStore { Task { await store.flush() } }
@@ -416,6 +438,8 @@ public final class PluginCoordinator {
         appliedThemeFiles = nil  // the files on disk may have changed under the same names
         backfillCommandHashes()
         recompute()
+        // Even with no agents: a plugin agent id is only "gone" once the first scan has been applied.
+        workspace?.markPluginAgentsReady()
     }
 
     /// Settings saved before commands were hashed: an enabled plugin whose manifest still has the version recorded at its
@@ -622,7 +646,7 @@ public final class PluginCoordinator {
         try mutate(id) { $0.values[key] = value }
     }
 
-    private static func isSecret(_ spec: PluginSettingSpec) -> Bool {
+    static func isSecret(_ spec: PluginSettingSpec) -> Bool {
         if case .secret = spec.type { true } else { false }
     }
 
@@ -658,12 +682,20 @@ public final class PluginCoordinator {
         try requireSecret(key, id)
         try secrets.set(value, agent: id, variable: key)
         hostPump?.commands.yield(.stop(id))
+        relaunchAgentSessions(of: id)
     }
 
     public func clearSecret(key: String, for id: String) throws {
         try requireSecret(key, id)
         try secrets.delete(agent: id, variable: key)
         hostPump?.commands.yield(.stop(id))
+        relaunchAgentSessions(of: id)
+    }
+
+    /// A changed secret reaches live agent sessions of the plugin at their next idle point.
+    private func relaunchAgentSessions(of id: String) {
+        guard case .success(let m)? = catalog[id]?.manifest, !m.contributes.agents.isEmpty else { return }
+        workspace?.relaunchPluginAgentSessions(pluginID: id)
     }
 
     private func mutate(_ id: String, _ change: (inout PluginSetting) -> Void) throws {
@@ -711,6 +743,8 @@ public final class PluginCoordinator {
         let order = ids.sorted { (plugins[$0]?.enableOrder ?? 0, $0) < (plugins[$1]?.enableOrder ?? 0, $1) }
         var notes: [String: [String]] = [:]
         var effective: Set<String> = []
+        var agents: [AgentDefinition] = []
+        var agentPlugins: [String: PluginManifest] = [:]
         var configs: [PluginRuntimeConfig] = []
         var commandSpecs: [String: [PluginCommandSpec]] = [:]
         var taskSpecs: [String: [PluginTaskSpec]] = [:]
@@ -733,6 +767,11 @@ public final class PluginCoordinator {
             if !m.contributes.taskCommands.isEmpty { taskSpecs[id] = m.contributes.taskCommands }
             for ref in m.contributes.themes {
                 themeFiles.append((id, entry.folder.appendingPathComponent(ref.path)))
+            }
+            if !m.contributes.agents.isEmpty {
+                agents += Self.agentDefinitions(m, folder: entry.folder, values: setting.values)
+                agentPlugins[id] = m
+                notes[id, default: []] += Self.agentCommandNotes(m, folder: entry.folder)
             }
             for sid in m.contributes.languageServers.keys.sorted() {
                 if let owner = serverOwner[sid] {
@@ -766,6 +805,7 @@ public final class PluginCoordinator {
                 themes?.setPluginThemes(loaded)
             }
         }
+        applyAgents(agents, manifests: agentPlugins)
         // Servers
         effectiveServers = servers
         let lsp = workspace?.languageServices as? LSPCoordinator
@@ -851,13 +891,15 @@ public final class PluginCoordinator {
                 return ([c] + (o.arguments ?? [])).joined(separator: " ")
             }
             commands += m.contributes.taskCommands.map { typedLine(of: $0) }
+            let agentLines = m.contributes.agents.map { Self.agentLine($0, m, quoted: false) }
             var notes = notes
             if hasEntry, setting.enabled, !commandsApproved(setting, m) {
                 notes.append("The commands it runs changed. Switch it off and on to approve them.")
             }
             var row = PluginRowState(id: id, name: m.name, version: m.version, source: setting.source, enabled: setting.enabled,
                                      permissions: m.permissions.sorted(), status: state, notes: notes, settings: m.contributes.settings,
-                                     isScripted: m.isScripted, commandsToRun: commands)
+                                     isScripted: m.isScripted, commandsToRun: commands,
+                                     agentsToRun: agentLines)
             if case .git = setting.source { row.update = updateStates[id] }
             return row
         }
