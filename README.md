@@ -158,7 +158,7 @@ Claude Code is first-class. Codex, Gemini CLI, OpenCode, Goose, Hermes Agent and
 Pick the agent from the New Session menu. Alloy finds installed agents on your login PATH and shows the install
 command for the rest; it never installs anything. Chat, permissions, the edit ledger, overlap warnings and shared
 notes work as for Claude Code, and agent secrets, which you can enter in Settings > Agents, live only in the Keychain. `/theme` is Claude Code only. See
-[docs/acp.md](docs/acp.md).
+[docs/acp.md](docs/acp.md). A plugin can add agents too; you approve the exact commands first. See [docs/plugins.md](docs/plugins.md#agents).
 
 ## Privacy
 

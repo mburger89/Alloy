@@ -145,4 +145,39 @@ import Testing
         #expect(p.row(pid)?.notes.contains("bin/agent does not exist") == true)
         await p.coordinator.shutdown()
     }
+
+    @Test func pluginAgentRunsEndToEnd() async throws {
+        let p = PluginRig(rig: Rig(realACP: true))
+        let scratch = p.rig.root.appending(path: "e2e-script.jsonl")
+        let steps = [
+            #"{"expect":"initialize"}"#,
+            #"{"send":{"jsonrpc":"2.0","id":"$id","result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"authMethods":[]}}}"#,
+            #"{"expect":"session/new"}"#,
+            #"{"send":{"jsonrpc":"2.0","id":"$id","result":{"sessionId":"sess-1"}}}"#,
+            #"{"expect":"session/prompt"}"#,
+            #"{"send":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"scripted plugin reply"}}}}}"#,
+            #"{"send":{"jsonrpc":"2.0","id":"$id","result":{"stopReason":"end_turn"}}}"#,
+            #"{"sleep":500}"#
+        ]
+        try steps.joined(separator: "\n").write(to: scratch, atomically: true, encoding: .utf8)
+        let manifest = """
+        {"id":"\(pid)","name":"Agent Plugin","version":"1.0.0","permissions":["process.spawn"],
+         "contributes":{"agents":[{"id":"local","name":"Local","command":"bin/agent","args":[],
+           "env":{"FAKE_ACP_SCRIPT":"\(scratch.path)"}}]}}
+        """
+        let dir = p.source(pid, manifest: manifest, files: ["bin/agent": "#!/bin/sh\nexec \"\(fakeAgentPath)\" \"$@\"\n"])
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.appending(path: "bin/agent").path)
+        try await p.coordinator.install(folder: dir)
+        try p.coordinator.enable(pid)
+        let ws = p.rig.workspace
+        let s = await ws.newSession(name: "e2e", backend: .acp(agentID: "\(pid)/local"))
+        await ws.send(OutgoingMessage(text: "hi", images: [], priority: nil), to: s.id)
+        func replied() -> Bool {
+            s.transcript.blocks.contains { if case .assistantText(_, let t) = $0 { t.contains("scripted plugin reply") } else { false } }
+        }
+        for _ in 0..<1000 where !replied() { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(replied())
+        await ws.stopAll()
+        await p.coordinator.shutdown()
+    }
 }

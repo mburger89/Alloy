@@ -159,6 +159,8 @@ let package = Package(
                 "AlloyLSP",
                 "AlloyRPC",
                 "AlloyPlugins",
+                "AlloyACP",
+                "AlloyFakeACP",
                 "AlloyTestSupport",
                 "AlloyLSPTestSupport",
                 "AlloyFakeLSP",

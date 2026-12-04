@@ -44,6 +44,14 @@ A plain environment variable whose name looks like a credential (`..._KEY`, `...
 is refused with "Add this under Secrets; Alloy keeps it in your Keychain." If the Keychain is unavailable or denies
 access, the agent still starts without the secret and the chat names the missing variable.
 
+## Agents from plugins
+
+A plugin can contribute agents (`contributes.agents`, see [plugins.md](plugins.md#agents)). Once the plugin is enabled and
+you have approved the exact command lines, they appear in the New Session menu as `<name> (<plugin name>)` and in
+Settings > Agents with "from <plugin name>", and run like the built-in agents. The plugin's settings reach the agent as
+environment variables, and its secret settings come from the Keychain when the agent starts. Plugin agents are not
+offered under "Add secret". Turning the plugin off removes them from the menus; a session already running keeps going.
+
 ## Your own model server
 
 Agents that accept a custom OpenAI-compatible endpoint can drive your own server (vLLM, SGLang, LM Studio). For
