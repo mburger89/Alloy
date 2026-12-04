@@ -97,4 +97,22 @@ import Testing
         #expect(PluginCheck.main(arguments: ["plugin", "check", good.path], pathDirs: { [] }, output: { _ in }) == 0)
         #expect(PluginCheck.main(arguments: ["plugin", "check", bad.path], pathDirs: { [] }, output: { _ in }) == 1)
     }
+
+    @Test func taskAndServerCommandsCheckBareNamesOnPathOnly() {
+        let extra = """
+        "contributes":{"taskCommands":[{"id":"a","title":"A","command":"./scripts/x"},{"id":"b","title":"B","command":"scripts/x"},
+        {"id":"c","title":"C","command":"no-such-task-tool"}],
+        "languageServers":{"srv":{"command":"no-such-server","extensions":["zz"]}}}
+        """
+        let dir = tmp.plugin("dev.example.check", manifest: manifest(extra, permissions: #"["process.spawn"]"#))
+        #expect(PluginCheck.run(folder: dir, pathDirs: []).warnings
+                == ["\"no-such-server\" was not found on PATH", "\"no-such-task-tool\" was not found on PATH"])
+    }
+
+    @Test func invalidThemeJSONWarns() {
+        let extra = #""contributes":{"themes":[{"path":"themes/t.json"}]}"#
+        let dir = tmp.plugin("dev.example.check", manifest: manifest(extra))
+        tmp.file("themes/t.json", in: dir, contents: "{not json")
+        #expect(PluginCheck.run(folder: dir, pathDirs: []).warnings == ["themes/t.json is not valid JSON"])
+    }
 }

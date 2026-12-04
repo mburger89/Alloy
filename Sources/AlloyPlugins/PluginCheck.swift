@@ -77,11 +77,10 @@ public enum PluginCheck {
             out += secretEnvWarnings(agent.env.keys.sorted())
         }
         for (_, server) in contributes.languageServers.sorted(by: { $0.key < $1.key }) {
-            if let command = server.command, let problem = found.problem(command: command, hint: nil) { out.append(problem) }
+            if let command = server.command, let problem = found.pathProblem(command: command) { out.append(problem) }
         }
         for task in contributes.taskCommands {
-            guard let first = task.command.split(separator: " ").first.map(String.init) else { continue }
-            if let problem = found.problem(command: first, hint: nil) { out.append(problem) }
+            if let problem = found.pathProblem(command: task.command) { out.append(problem) }
         }
         for theme in contributes.themes {
             let url = folder.appending(path: theme.path)
@@ -124,6 +123,13 @@ public enum PluginCheck {
         let folder: URL
         let pathDirs: [String]
 
+        /// A language server or task command: one with a `/` is a path (relative to the project, not the plugin) and is not
+        /// checked; a bare name must be on PATH.
+        func pathProblem(command: String) -> String? {
+            guard !command.contains("/") else { return nil }
+            return onPathProblem(command, hint: nil)
+        }
+
         func problem(command: String, hint: String?) -> String? {
             let fm = FileManager.default
             let inFolder = folder.appending(path: command).path
@@ -132,6 +138,11 @@ public enum PluginCheck {
                 let resolved = URL(filePath: inFolder).resolvingSymlinksInPath().path
                 return fm.isExecutableFile(atPath: resolved) ? nil : "\(command) is not executable"
             }
+            return onPathProblem(command, hint: hint)
+        }
+
+        private func onPathProblem(_ command: String, hint: String?) -> String? {
+            let fm = FileManager.default
             if pathDirs.contains(where: { fm.isExecutableFile(atPath: URL(filePath: $0).appending(path: command).path) }) { return nil }
             let base = "\"\(command)\" was not found on PATH"
             return hint.map { "\(base) Install it with: \($0)" } ?? base
