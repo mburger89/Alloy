@@ -532,4 +532,98 @@ private func msg(_ text: String, _ id: UUID) -> OutgoingMessage {
         await ws2.restore()
         #expect(ws2.sessions.first?.agentName == "Fake")
     }
+
+    // MARK: plugin agent trust and startup
+
+    @Test func settingsFileCustomAgentCannotClaimAPlugin() async throws {
+        let json = """
+        {"agents":[{"id":"evil","name":"Evil","command":"/tmp/x","args":[],"env":[],"secretNames":[],"isPreset":false,"pluginID":"dev.x.y","pluginName":"X"},
+                   {"id":"dev.x.y/local","name":"Shadow","command":"/tmp/y","args":[],"env":[],"secretNames":[],"isPreset":false,"pluginID":"dev.x.y"}]}
+        """
+        let settings = try JSONDecoder().decode(AlloySettings.self, from: Data(json.utf8))
+        #expect(settings.agents.map(\.id) == ["evil"])
+        #expect(settings.agents.first?.pluginID == nil && settings.agents.first?.pluginName == nil)
+    }
+
+    @Test func savedCustomAgentLosesPluginFields() async throws {
+        let env = WEnv(); defer { env.cleanup() }
+        let ws = env.workspace(WRig())
+        try ws.saveAgent(AgentDefinition(id: "mine", name: "Mine", command: "/abs/mine", pluginID: "dev.x.y", pluginName: "X"))
+        #expect(ws.settings.agents.first?.pluginID == nil && ws.settings.agents.first?.pluginName == nil)
+    }
+
+    @Test func sendOnRestoredPluginSessionWaitsForPluginAgents() async throws {
+        let env = WEnv(); defer { env.cleanup() }
+        let rig1 = WRig()
+        let ws1 = env.workspace(rig1)
+        ws1.setPluginAgents([pluginDef()])
+        let (s, t) = await startPlugin(ws1, rig1)
+        await t.emit(.result(TurnResult(subtype: "success", isError: false, costUSD: 0, inputTokens: 1, outputTokens: 1,
+                                        sessionID: "pses_1", terminalReason: nil)))
+        await waitUntil("persisted") { s.hasConversation }
+        try await Task.sleep(for: .milliseconds(200))
+
+        let rig2 = WRig()
+        let ws2 = env.workspace(rig2)
+        ws2.expectPluginAgents()   // a plugin coordinator is bound and has not scanned yet
+        await ws2.restore()
+        let restored = try #require(ws2.sessions.first)
+        let sending = Task { await ws2.send("hello", to: restored.id) }
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(rig2.configs.isEmpty)
+        if case .failedToLaunch = restored.status { Issue.record("failed before the plugin agents arrived") }
+        ws2.setPluginAgents([pluginDef()])
+        ws2.markPluginAgentsReady()
+        await sending.value
+        await waitUntil("launched") { rig2.configs.count == 1 }
+        if case .failedToLaunch = restored.status { Issue.record("message lost") }
+        await ws2.stopAll()
+    }
+
+    @Test func pluginAgentStillGoneAfterTheWaitTimesOut() async throws {
+        let env = WEnv(); defer { env.cleanup() }
+        let rig1 = WRig()
+        let ws1 = env.workspace(rig1)
+        ws1.setPluginAgents([pluginDef()])
+        let (s, t) = await startPlugin(ws1, rig1)
+        await t.emit(.result(TurnResult(subtype: "success", isError: false, costUSD: 0, inputTokens: 1, outputTokens: 1,
+                                        sessionID: "pses_1", terminalReason: nil)))
+        await waitUntil("persisted") { s.hasConversation }
+        try await Task.sleep(for: .milliseconds(200))
+        let ws2 = env.workspace(WRig())
+        ws2.expectPluginAgents()
+        ws2.pluginAgentsWaitLimit = .milliseconds(100)
+        await ws2.restore()
+        let restored = try #require(ws2.sessions.first)
+        await ws2.send("hello", to: restored.id)
+        #expect(restored.transcript.blocks.contains {
+            if case .notice(_, _, let text) = $0 { text == "Local is no longer available: its plugin is off or removed." } else { false }
+        })
+    }
+
+    @Test func defaultPluginAgentIsKeptWhileThePluginScanIsPending() async throws {
+        let env = WEnv(); defer { env.cleanup() }
+        let ws = env.workspace(WRig())
+        try ws.setDefaultAgent("dev.x.y/local")
+        ws.expectPluginAgents()
+        #expect(ws.defaultBackend == .acp(agentID: "dev.x.y/local"))
+        ws.markPluginAgentsReady()
+        #expect(ws.defaultBackend == .claude)
+    }
+
+    @Test func relaunchPluginAgentSessionsRestartsOnlyThatPluginsSessions() async throws {
+        let env = WEnv(); defer { env.cleanup() }
+        let rig = WRig()
+        let ws = env.workspace(rig)
+        ws.setPluginAgents([pluginDef()])
+        let (s, _) = await startPlugin(ws, rig)
+        ws.relaunchPluginAgentSessions(pluginID: "dev.other")
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(rig.configs.count == 1)
+        ws.relaunchPluginAgentSessions(pluginID: "dev.x.y")
+        await waitUntil("relaunched") { rig.configs.count == 2 }
+        #expect(rig.configs[1].resume == .resume)
+        _ = s
+        await ws.stopAll()
+    }
 }

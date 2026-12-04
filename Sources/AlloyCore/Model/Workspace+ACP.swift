@@ -22,6 +22,8 @@ extension Workspace {
     /// in `launch`; this path resolves the agent command, its environment and secrets, and hands over to the injected
     /// transport factory.
     func launchACP(_ s: Session, agentID: String) async {
+        // A plugin agent may just not be loaded yet (the first plugin scan is pending): hold, then look again.
+        if agentID.contains("/"), !agentDefinitions().contains(where: { $0.id == agentID }) { await waitForPluginAgents() }
         guard let definition = agentDefinitions().first(where: { $0.id == agentID }) else {
             if agentID.contains("/") {
                 failLaunch(s, "\(s.agentName) is no longer available: its plugin is off or removed.")
@@ -280,7 +282,11 @@ extension Workspace {
 
     /// The backend ⌘N starts: the default agent when one is set and still defined, else Claude.
     public var defaultBackend: SessionBackend {
-        if let id = settings.defaultAgentID, agentDefinitions().contains(where: { $0.id == id }) { return .acp(agentID: id) }
+        if let id = settings.defaultAgentID {
+            if agentDefinitions().contains(where: { $0.id == id }) { return .acp(agentID: id) }
+            // A plugin agent not loaded yet: the launch waits for it instead of opening Claude.
+            if id.contains("/"), !pluginAgentsReady { return .acp(agentID: id) }
+        }
         return .claude
     }
 }

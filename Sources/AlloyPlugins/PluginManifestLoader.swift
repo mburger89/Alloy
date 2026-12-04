@@ -360,6 +360,13 @@ public enum PluginManifestLoader {
             guard command.range(of: #"^[A-Za-z0-9._-]+$"#, options: .regularExpression) != nil, !command.allSatisfy({ $0 == "." }) else {
                 throw PluginManifestError.invalidField(field, command)
             }
+            // A folder file of that name is what runs; it may not be a link out of the folder.
+            let inFolder = folder.appendingPathComponent(command).standardizedFileURL
+            // (attributesOfItem does not follow a final link, so a dangling one counts too.)
+            if (try? FileManager.default.attributesOfItem(atPath: inFolder.path)) != nil,
+               escapesFolder(inFolder, folder: folder) {
+                throw PluginManifestError.symlinkEscape(command)
+            }
             return
         }
         guard !command.hasPrefix("/") else { throw PluginManifestError.invalidField(field, "a path inside the plugin folder") }
