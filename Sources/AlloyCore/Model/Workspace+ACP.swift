@@ -9,6 +9,12 @@ extension Workspace {
         return agentDefinitions().first { $0.id == id }?.name ?? id
     }
 
+    /// The name a restored session shows: its definition's when loaded, else the name saved with the record, else the id.
+    func restoredAgentName(for r: SessionRecord) -> String {
+        guard case .acp(let id) = r.backend else { return "Claude" }
+        return agentDefinitions().first { $0.id == id }?.name ?? r.agentName ?? id
+    }
+
     /// The name of the default agent ("Claude" when none is set or its definition is gone).
     public var defaultAgentName: String { agentDisplayName(for: defaultBackend) }
 
@@ -230,6 +236,7 @@ extension Workspace {
         var s = settings
         var custom = def
         custom.isPreset = false
+        custom.pluginID = nil; custom.pluginName = nil
         if let i = s.agents.firstIndex(where: { $0.id == def.id }) { s.agents[i] = custom } else { s.agents.append(custom) }
         try updateSettings(s)
         detectedAgents[def.id] = nil

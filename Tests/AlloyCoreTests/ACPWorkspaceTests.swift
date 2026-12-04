@@ -434,7 +434,7 @@ private func msg(_ text: String, _ id: UUID) -> OutgoingMessage {
         await ws2.send("hello", to: restored.id)
         #expect(rig2.configs.isEmpty)
         #expect(restored.transcript.blocks.contains {
-            if case .notice(_, _, let text) = $0 { text.contains("is no longer available: its plugin is off or removed.") } else { false }
+            if case .notice(_, _, let text) = $0 { text == "Local is no longer available: its plugin is off or removed." } else { false }
         })
         await ws2.loadHistory(restored.id)
         #expect(restored.transcript.blocks.count > 1)
@@ -486,5 +486,50 @@ private func msg(_ text: String, _ id: UUID) -> OutgoingMessage {
             try ws.saveAgent(AgentDefinition(id: "a/b", name: "AB", command: "/abs/ab"))
         }
         #expect(AgentIDInvalidError().errorDescription == "Agent ids can't contain \"/\".")
+    }
+
+    @Test func restoredPluginSessionTakesItsNameWhenAgentsLoadLater() async throws {
+        let env = WEnv(); defer { env.cleanup() }
+        let rig1 = WRig()
+        let ws1 = env.workspace(rig1)
+        ws1.setPluginAgents([pluginDef()])
+        let (s, t) = await startPlugin(ws1, rig1)
+        await t.emit(.result(TurnResult(subtype: "success", isError: false, costUSD: 0, inputTokens: 1, outputTokens: 1,
+                                        sessionID: "pses_1", terminalReason: nil)))
+        await waitUntil("persisted") { s.hasConversation }
+        try await Task.sleep(for: .milliseconds(200))
+
+        let ws2 = env.workspace(WRig())
+        await ws2.restore()
+        let restored = try #require(ws2.sessions.first)
+        #expect(restored.agentName == "Local")   // the saved name, not the raw id
+        ws2.setPluginAgents([AgentDefinition(id: "dev.x.y/local", name: "Renamed", command: "/abs/local-agent",
+                                             pluginID: "dev.x.y", pluginName: "X")])
+        #expect(restored.agentName == "Renamed")
+    }
+
+    @Test func oldRecordWithoutAgentNameStillRestores() async throws {
+        let env = WEnv(); defer { env.cleanup() }
+        let rig1 = WRig()
+        let ws1 = env.workspace(rig1)
+        let (s, t) = await env.start(ws1, rig1)
+        await t.emit(.result(TurnResult(subtype: "success", isError: false, costUSD: 0, inputTokens: 1, outputTokens: 1,
+                                        sessionID: "ses_1", terminalReason: nil)))
+        await waitUntil("persisted") { s.hasConversation }
+        try await Task.sleep(for: .milliseconds(200))
+        let walker = FileManager.default.enumerator(at: env.support, includingPropertiesForKeys: nil)
+        var found: URL?
+        while let url = walker?.nextObject() as? URL {
+            if url.lastPathComponent == "sessions.json" { found = url }
+        }
+        let file = try #require(found)
+        var json = try #require(String(data: Data(contentsOf: file), encoding: .utf8))
+        #expect(json.contains("agentName"))
+        json = json.replacing(#","agentName":"Fake""#, with: "")
+        #expect(!json.contains("agentName"))
+        try Data(json.utf8).write(to: file)
+        let ws2 = env.workspace(WRig())
+        await ws2.restore()
+        #expect(ws2.sessions.first?.agentName == "Fake")
     }
 }

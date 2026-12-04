@@ -31,12 +31,16 @@ struct SessionRecord: Codable {
     var backend: SessionBackend = .claude
     /// The agent's own session id for an ACP session, so a restart can resume or load it.
     var acpSessionID: String?
+    /// The agent's display name for an ACP session, so a restored session whose plugin agent is not loaded yet still
+    /// has its name. Nil in older records.
+    var agentName: String?
 
     init(id: UUID, name: String, colorIndex: Int, hasConversation: Bool,
          cliSessionID: String? = nil, model: String? = nil, permissionMode: String? = nil,
          slashCommands: [SlashCommandInfo]? = nil, forkSource: String? = nil, forkPoint: String? = nil,
          purpose: SessionPurpose? = nil, effort: String? = nil, backend: SessionBackend = .claude,
-         acpSessionID: String? = nil, hasTurn: Bool? = nil) {
+         acpSessionID: String? = nil, hasTurn: Bool? = nil, agentName: String? = nil) {
+        self.agentName = agentName
         self.hasTurn = hasTurn
         self.backend = backend
         self.acpSessionID = acpSessionID
@@ -66,11 +70,12 @@ struct SessionRecord: Codable {
         purpose = try c.decodeIfPresent(SessionPurpose.self, forKey: .purpose)
         backend = try c.decodeIfPresent(SessionBackend.self, forKey: .backend) ?? .claude
         acpSessionID = try c.decodeIfPresent(String.self, forKey: .acpSessionID)
+        agentName = try c.decodeIfPresent(String.self, forKey: .agentName)
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, name, colorIndex, hasConversation, hasTurn, cliSessionID, model, effort, permissionMode, slashCommands
-        case forkSource, forkPoint, purpose, backend, acpSessionID
+        case forkSource, forkPoint, purpose, backend, acpSessionID, agentName
     }
 
     /// The keys a Claude record has always had; `backend` and `acpSessionID` are written only for ACP sessions.
@@ -91,6 +96,7 @@ struct SessionRecord: Codable {
         try c.encodeIfPresent(purpose, forKey: .purpose)
         if backend != .claude { try c.encode(backend, forKey: .backend) }
         try c.encodeIfPresent(acpSessionID, forKey: .acpSessionID)
+        if backend != .claude { try c.encodeIfPresent(agentName, forKey: .agentName) }
     }
 }
 
@@ -865,6 +871,12 @@ public final class Workspace {
         let changed = Set(defs.filter { n in old.first { $0.id == n.id } != n }.map(\.id))
         pluginAgents = defs
         for id in changed { detectedAgents[id] = nil }
+        // A session restored before its plugin agent loaded carries a saved or raw name; take the definition's.
+        for session in sessions {
+            if case .acp(let id) = session.backend, let def = defs.first(where: { $0.id == id }), session.agentName != def.name {
+                session.agentName = def.name
+            }
+        }
         for session in sessions where live[session.id] != nil || session.status == .starting {
             if case .acp(let id) = session.backend, changed.contains(id), old.contains(where: { $0.id == id }) {
                 relaunchWhenIdle(session.id)
@@ -2598,7 +2610,8 @@ public final class Workspace {
                                   cliSessionID: s.cliSessionID, model: s.model, permissionMode: s.permissionMode,
                                   slashCommands: s.slashCommands.isEmpty ? nil : s.slashCommands, forkSource: s.forkSource, forkPoint: s.forkPoint,
                                   purpose: s.purpose == .coding ? nil : s.purpose, effort: s.effort,
-                                  backend: s.backend, acpSessionID: s.acpSessionID, hasTurn: s.hasTurn)
+                                  backend: s.backend, acpSessionID: s.acpSessionID, hasTurn: s.hasTurn,
+                                  agentName: s.backend.isACP ? s.agentName : nil)
             if let i = records.firstIndex(where: { $0.id == s.id }) { records[i] = r } else { records.append(r) }
         }
         do {
@@ -2700,7 +2713,7 @@ public final class Workspace {
                             hasConversation: r.hasConversation, hasTurn: r.hasTurn, cliSessionID: r.cliSessionID,
                             model: r.model, permissionMode: r.permissionMode, forkSource: r.forkSource, forkPoint: r.forkPoint,
                             purpose: r.purpose ?? .coding, effort: r.effort, backend: r.backend,
-                            agentName: agentDisplayName(for: r.backend), acpSessionID: r.acpSessionID)
+                            agentName: restoredAgentName(for: r), acpSessionID: r.acpSessionID)
             s.status = .dormant
             // A name saved before "Alloy" was reserved.
             if Self.isReserved(r.name) {
