@@ -57,7 +57,7 @@ private final class ResolveLog: @unchecked Sendable {
         settle(settings)
         #expect(try text(settings, "agents-status-codex") == "Not installed")
         #expect(try text(settings, "agents-status-opencode") == "Installed")
-        #expect(try text(settings, "agents-install-codex") == "npm install -g @agentclientprotocol/codex-acp")
+        #expect(try text(settings, "agents-install-codex") == "brew install codex-acp")
         #expect(exists(settings, "agents-copy-codex"))
         #expect(!exists(settings, "agents-install-opencode"))
         // Presets are neither editable nor removable.

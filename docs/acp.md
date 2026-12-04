@@ -16,11 +16,11 @@ cards, file ledger, overlap warnings and shared notes.
 
 | Agent | Command Alloy runs | Install (Alloy never installs anything) |
 | --- | --- | --- |
-| Codex | `codex-acp` | `npm install -g @agentclientprotocol/codex-acp` |
-| Gemini CLI | `gemini --acp` | `npm install -g @google/gemini-cli` |
+| Codex | `codex-acp` | `brew install codex-acp` |
+| Gemini CLI | `gemini --acp` | `brew install gemini-cli` |
 | OpenCode | `opencode acp` | `brew install opencode` |
 | Goose | `goose acp` | `brew install block-goose-cli` |
-| Hermes Agent | `hermes acp` | `curl -fsSL https://hermes-agent.nousresearch.com/install.sh \| bash` |
+| Hermes Agent | `hermes acp` | `brew install hermes-agent` |
 
 Alloy looks for each command on your login shell's PATH (so tools installed by Homebrew, npm or nvm are found even
 though the app was not started from a terminal). A missing agent is greyed out in Settings, Agents with its install

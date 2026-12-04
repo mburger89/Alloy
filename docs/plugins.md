@@ -222,7 +222,7 @@ Claude Code, Codex and the rest. The plugin needs `process.spawn`.
   ],
   "agents": [
     {"id": "local", "name": "My Local Agent", "command": "bin/myagent", "args": ["--acp"],
-     "env": {"MYAGENT_LOG": "warn"}, "installHint": "npm install -g myagent"}
+     "env": {"MYAGENT_LOG": "warn"}, "installHint": "brew install myagent"}
   ]
 }
 ```

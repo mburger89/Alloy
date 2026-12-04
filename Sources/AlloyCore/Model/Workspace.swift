@@ -1281,7 +1281,7 @@ public final class Workspace {
     }
 
     /// What to do when Claude cannot be found or started; shown with every Claude launch failure.
-    public static let claudeInstallHint = "Install Claude Code and run `claude` once to sign in, or set its path in Settings"
+    public static let claudeInstallHint = "Install Claude Code (`brew install --cask claude-code`) and run `claude` once to sign in, or set its path in Settings"
 
     /// Marks the launch failed. The reason (with `hint`, when given) is the session's status text, an error notice in
     /// its transcript, and the chat's failure row, whether or not a message was waiting.

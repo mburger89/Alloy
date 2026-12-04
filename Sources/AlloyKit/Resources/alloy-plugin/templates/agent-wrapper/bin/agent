@@ -33,7 +33,7 @@ fi
 # The login PATH Alloy inherits may lack the folders the Hermes installer uses; Alloy's own Hermes preset looks here too.
 PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 command -v hermes >/dev/null || {
-  echo "hermes is not installed. Install it with: curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash" >&2
+  echo "hermes is not installed. Install it with: brew install hermes-agent" >&2
   exit 127
 }
 exec hermes acp

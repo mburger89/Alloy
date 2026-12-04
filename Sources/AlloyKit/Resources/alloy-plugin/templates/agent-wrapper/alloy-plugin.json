@@ -14,7 +14,7 @@
         "id": "hermes-custom",
         "name": "Hermes (my server)",
         "command": "bin/agent",
-        "installHint": "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash"
+        "installHint": "brew install hermes-agent"
       }
     ]
   }
