@@ -1,0 +1,21 @@
+{
+  "id": "dev.example.agent-wrapper",
+  "name": "Example Agent Wrapper",
+  "version": "1.0.0",
+  "description": "Runs the Hermes CLI as an Alloy agent, pointed at your own OpenAI-compatible server.",
+  "permissions": ["process.spawn"],
+  "contributes": {
+    "settings": [
+      { "key": "baseURL", "title": "Server URL", "type": "string", "env": "HERMES_SERVER_URL" },
+      { "key": "apiKey", "title": "API key", "type": "secret", "env": "HERMES_SERVER_KEY" }
+    ],
+    "agents": [
+      {
+        "id": "hermes-custom",
+        "name": "Hermes (my server)",
+        "command": "bin/agent",
+        "installHint": "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash"
+      }
+    ]
+  }
+}

@@ -80,6 +80,8 @@ for b in "$BIN"/*.bundle; do
 done
 test -f "$APP/Contents/Resources/TreeSitterRust_TreeSitterRust.bundle/Contents/Resources/queries/highlights.scm" \
     || { echo "bundle-macos: highlight queries missing from $APP" >&2; exit 1; }
+test -f "$APP/Contents/Resources/Alloy_AlloyKit.bundle/Contents/Resources/alloy-plugin/SKILL.md" \
+    || { echo "bundle-macos: the alloy-plugin skill is missing from $APP" >&2; exit 1; }
 cp Packaging/macOS/Info.plist "$APP/Contents/Info.plist"
 # Embed frameworks the build produced next to the executable (Sparkle.framework).
 for fw in "$BIN"/*.framework; do

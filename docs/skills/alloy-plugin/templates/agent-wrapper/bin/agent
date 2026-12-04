@@ -1,0 +1,31 @@
+#!/bin/bash
+# Wraps the Hermes CLI (https://hermes-agent.nousresearch.com) as an Alloy agent.
+#
+# Alloy passes the plugin's settings to this script as environment variables, named by `env` in alloy-plugin.json:
+#   HERMES_SERVER_URL  the "Server URL" setting
+#   HERMES_SERVER_KEY  the "API key" secret (read from the Keychain; never written to disk by Alloy)
+#
+# Hermes reads its model from ~/.hermes/config.yaml, not from the environment, so the URL and the name of the key's
+# variable must be set there once:
+#
+#   model:
+#     provider: custom
+#     base_url: http://localhost:8000/v1      # your Server URL
+#     default: my-model-name
+#     key_env: HERMES_SERVER_KEY              # Hermes reads the key from this variable
+#
+# This script exports the key under that name (Alloy already did), warns when the config does not mention the URL,
+# and starts Hermes as an ACP agent over stdio. stdout belongs to the protocol: send every message to stderr.
+
+if [ -z "${HERMES_SERVER_URL:-}" ] || [ -z "${HERMES_SERVER_KEY:-}" ]; then
+  echo "Set the Server URL and the API key in Settings > Plugins before starting this agent." >&2
+  exit 1
+fi
+export HERMES_SERVER_KEY
+
+config="$HOME/.hermes/config.yaml"
+if ! grep -qF "$HERMES_SERVER_URL" "$config" 2>/dev/null; then
+  echo "Note: $config does not mention $HERMES_SERVER_URL; Hermes may talk to another server." >&2
+fi
+
+exec hermes acp

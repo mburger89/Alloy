@@ -1,0 +1,20 @@
+{
+  "id": "dev.example.agent-own",
+  "name": "Example Own Agent",
+  "version": "1.0.0",
+  "description": "A minimal ACP agent that ships in the plugin folder and needs only Node.js.",
+  "permissions": ["process.spawn"],
+  "contributes": {
+    "settings": [
+      { "key": "greeting", "title": "Greeting", "type": "string", "default": "Hello", "env": "EXAMPLE_GREETING" }
+    ],
+    "agents": [
+      {
+        "id": "echo",
+        "name": "Example Echo Agent",
+        "command": "bin/agent",
+        "installHint": "brew install node"
+      }
+    ]
+  }
+}

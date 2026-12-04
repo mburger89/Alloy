@@ -1,0 +1,13 @@
+{
+  "id": "dev.example.task-commands",
+  "name": "Example Tasks",
+  "version": "1.0.0",
+  "description": "Palette commands that run a command line in a new terminal tab.",
+  "permissions": ["process.spawn"],
+  "contributes": {
+    "taskCommands": [
+      { "id": "test", "title": "Test", "command": "swift", "args": ["test"] },
+      { "id": "lint", "title": "Lint", "command": "swiftlint", "args": ["lint", "--quiet"] }
+    ]
+  }
+}
