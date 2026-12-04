@@ -32,11 +32,11 @@ public struct ThemeSkillInstaller: Sendable {
     public let directory: URL
     public let target: ThemeSkillTarget
 
-    public init(home: URL, target: ThemeSkillTarget = .claudeCode) {
+    public init(home: URL, target: ThemeSkillTarget = .claudeCode, skillName: String = "alloy-theme") {
         self.target = target
         directory = home.appendingPathComponent(target == .claudeCode ? ".claude" : ".agents", isDirectory: true)
             .appendingPathComponent("skills", isDirectory: true)
-            .appendingPathComponent("alloy-theme", isDirectory: true)
+            .appendingPathComponent(skillName, isDirectory: true)
     }
 
     public func status(files: [String: String]) -> ThemeSkillStatus {
@@ -76,6 +76,75 @@ public struct ThemeSkillInstaller: Sendable {
             try manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data(text.utf8).write(to: url, options: .atomic)
         }
+    }
+
+    // MARK: Folder installs
+
+    /// Compares every regular file under `sourceFolder` (bytes and the owner-execute bit) with the installed copy.
+    public func status(sourceFolder: URL) -> ThemeSkillStatus {
+        let manager = FileManager.default
+        var found = 0
+        var same = true
+        for (path, url) in Self.regularFiles(under: sourceFolder) {
+            let installed = directory.appendingPathComponent(path)
+            guard let existing = manager.contents(atPath: installed.path) else {
+                same = false
+                continue
+            }
+            found += 1
+            if existing != manager.contents(atPath: url.path) || Self.isOwnerExecutable(installed) != Self.isOwnerExecutable(url) {
+                same = false
+            }
+        }
+        if found == 0 { return .notInstalled }
+        return same ? .current : .different
+    }
+
+    /// Folder variant of `install(files:expecting:)`: same refusal rule, returns the status after the call.
+    public func install(sourceFolder: URL, expecting: ThemeSkillStatus) throws -> ThemeSkillStatus {
+        let now = status(sourceFolder: sourceFolder)
+        if now == .current { return .current }
+        if expecting == .notInstalled && now == .different { return .different }
+        try install(sourceFolder: sourceFolder)
+        return status(sourceFolder: sourceFolder)
+    }
+
+    /// Copies every regular file (not `.DS_Store`, not symlinks) and applies the source's POSIX permissions.
+    /// Files the user added to the installed folder stay.
+    public func install(sourceFolder: URL) throws {
+        let manager = FileManager.default
+        try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+        for (path, url) in Self.regularFiles(under: sourceFolder) {
+            try Self.check(path)
+            let destination = directory.appendingPathComponent(path)
+            try manager.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let permissions = (try manager.attributesOfItem(atPath: url.path))[.posixPermissions]
+            try (manager.contents(atPath: url.path) ?? Data()).write(to: destination, options: .atomic)
+            if let permissions {
+                try manager.setAttributes([.posixPermissions: permissions], ofItemAtPath: destination.path)
+            }
+        }
+    }
+
+    /// Relative path and URL of each regular file under `root`, without following symlinks or listing `.DS_Store`.
+    private static func regularFiles(under root: URL) -> [(String, URL)] {
+        let base = root.resolvingSymlinksInPath().standardizedFileURL
+        let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey]
+        guard let enumerator = FileManager.default.enumerator(at: base, includingPropertiesForKeys: keys) else { return [] }
+        var result: [(String, URL)] = []
+        for case let url as URL in enumerator where url.lastPathComponent != ".DS_Store" {
+            guard let values = try? url.resourceValues(forKeys: Set(keys)),
+                  values.isSymbolicLink != true, values.isRegularFile == true else { continue }
+            let full = url.standardizedFileURL.path
+            guard full.hasPrefix(base.path + "/") else { continue }
+            result.append((String(full.dropFirst(base.path.count + 1)), url))
+        }
+        return result.sorted { $0.0 < $1.0 }
+    }
+
+    private static func isOwnerExecutable(_ url: URL) -> Bool {
+        let mode = (try? FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions]) as? Int ?? 0
+        return mode & 0o100 != 0
     }
 
     @discardableResult

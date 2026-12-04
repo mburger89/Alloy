@@ -129,6 +129,76 @@ import Testing
         #expect(try installer.install(files: files, expecting: .notInstalled) == .current)
     }
 
+    /// A source folder with SKILL.md and an executable script.
+    private func makeSource() throws -> URL {
+        let source = TempFiles.url("alloy-skill-src").resolvingSymlinksInPath()
+        try FileManager.default.createDirectory(at: source.appendingPathComponent("scripts"), withIntermediateDirectories: true)
+        try "# skill\n".write(to: source.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8)
+        let script = source.appendingPathComponent("scripts/run.sh")
+        try "#!/bin/sh\n".write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        try "junk".write(to: source.appendingPathComponent(".DS_Store"), atomically: true, encoding: .utf8)
+        return source
+    }
+
+    private func permissions(_ url: URL) throws -> Int {
+        (try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int) ?? 0
+    }
+
+    @Test func namedSkillDirectory() throws {
+        let home = try tempHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let installer = ThemeSkillInstaller(home: home, skillName: "alloy-plugin")
+        #expect(installer.directory.path == home.path + "/.claude/skills/alloy-plugin")
+    }
+
+    @Test func folderInstallKeepsExecBit() throws {
+        let home = try tempHome()
+        let source = try makeSource()
+        defer {
+            try? FileManager.default.removeItem(at: home)
+            try? FileManager.default.removeItem(at: source)
+        }
+        let installer = ThemeSkillInstaller(home: home, skillName: "alloy-plugin")
+        #expect(installer.status(sourceFolder: source) == .notInstalled)
+        #expect(try installer.install(sourceFolder: source, expecting: .notInstalled) == .current)
+        #expect(try permissions(installer.directory.appendingPathComponent("scripts/run.sh")) & 0o100 != 0)
+        #expect(allFiles(under: installer.directory) == ["SKILL.md", "scripts/run.sh"])
+        #expect(installer.status(sourceFolder: source) == .current)
+    }
+
+    @Test func statusDifferentWhenExecBitDiffers() throws {
+        let home = try tempHome()
+        let source = try makeSource()
+        defer {
+            try? FileManager.default.removeItem(at: home)
+            try? FileManager.default.removeItem(at: source)
+        }
+        let installer = ThemeSkillInstaller(home: home, skillName: "alloy-plugin")
+        _ = try installer.install(sourceFolder: source, expecting: .notInstalled)
+        let script = installer.directory.appendingPathComponent("scripts/run.sh")
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: script.path)
+        #expect(installer.status(sourceFolder: source) == .different)
+        #expect(try installer.install(sourceFolder: source, expecting: .different) == .current)
+        #expect(try permissions(script) & 0o100 != 0)
+    }
+
+    @Test func expectingNotInstalledDoesNotOverwriteDifferentCopy() throws {
+        let home = try tempHome()
+        let source = try makeSource()
+        defer {
+            try? FileManager.default.removeItem(at: home)
+            try? FileManager.default.removeItem(at: source)
+        }
+        let installer = ThemeSkillInstaller(home: home, skillName: "alloy-plugin")
+        try FileManager.default.createDirectory(at: installer.directory, withIntermediateDirectories: true)
+        let theirs = installer.directory.appendingPathComponent("SKILL.md")
+        try "theirs".write(to: theirs, atomically: true, encoding: .utf8)
+        #expect(try installer.install(sourceFolder: source, expecting: .notInstalled) == .different)
+        #expect(try String(contentsOf: theirs, encoding: .utf8) == "theirs")
+        #expect(!FileManager.default.fileExists(atPath: installer.directory.appendingPathComponent("scripts/run.sh").path))
+    }
+
     @Test func errorsReadAsSentences() {
         let message = ThemeSkillInstallError.unsafePath("../x").localizedDescription
         #expect(message == "\"../x\" is not a path inside the skill folder.")
