@@ -273,8 +273,26 @@ struct PluginManifestTests {
         #expect(failure(load { _ in "../../outside-missing" }) == .symlinkEscape("bin/x"))
         #expect(failure(load { $0.appendingPathComponent("later").path }) == nil)
         #expect(failure(load { _ in "../later" }) == nil)
-        #expect(failure(agents(#"{"id":"a","name":"A","command":".."}"#)) != nil)
-        #expect(failure(agents(#"{"id":"a","name":"A","command":"."}"#)) != nil)
+        for dots in [".", ".."] {
+            #expect(failure(agents(#"{"id":"a","name":"A","command":"\#(dots)"}"#)) == .invalidField("contributes.agents.a.command", dots))
+        }
+    }
+
+    @Test func chainedAgentSymlinksAreFollowed() {
+        let item = #"{"id":"a","name":"A","command":"bin/x"}"#
+        var n = 0
+        func load(_ links: [(String, String)]) -> Result<PluginManifest, PluginManifestError> {
+            n += 1
+            return self.load(#""permissions":["process.spawn"],"contributes":{"agents":[\#(item)]}"#, id: "dev.example.chain\(n)") { dir in
+                try? FileManager.default.createDirectory(at: dir.appendingPathComponent("bin"), withIntermediateDirectories: true)
+                for (path, dest) in links {
+                    try? FileManager.default.createSymbolicLink(atPath: dir.appendingPathComponent(path).path, withDestinationPath: dest)
+                }
+            }
+        }
+        #expect(failure(load([("y", "/nonexistent-outside/m"), ("bin/x", "../y")])) == .symlinkEscape("bin/x"))
+        #expect(failure(load([("y", "z"), ("bin/x", "../y")])) == nil)
+        #expect(failure(load([("bin/x", "a"), ("bin/a", "b"), ("bin/b", "a")])) == .symlinkEscape("bin/x"))
     }
 
     private func agentsWithLink(_ item: String) -> Result<PluginManifest, PluginManifestError> {

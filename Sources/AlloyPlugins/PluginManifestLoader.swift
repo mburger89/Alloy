@@ -370,26 +370,33 @@ public enum PluginManifestLoader {
         guard !escapesFolder(lexical, folder: folder) else { throw PluginManifestError.symlinkEscape(command) }
     }
 
-    /// Whether `lexical` (a standardized path under `folder`) leaves the folder once symlinks are followed. Every
-    /// component from the folder down is checked, so a link whose target does not exist yet (and may later) counts too.
+    /// Whether `lexical` (a standardized path under `folder`) leaves the folder once symlinks are followed. Links are
+    /// followed one hop at a time whether or not their targets exist (a missing target may appear later), and a loop or
+    /// more than `maxLinkHops` hops counts as an escape.
     private static func escapesFolder(_ lexical: URL, folder: URL) -> Bool {
         let fm = FileManager.default
         let base = folder.standardizedFileURL
-        let resolvedBase = folder.resolvingSymlinksInPath().standardizedFileURL.path
-        let relative = lexical.path.dropFirst(base.path.count).split(separator: "/").map(String.init)
+        // realpath keeps /private/var, which `resolvingSymlinksInPath` drops and the walk below produces.
+        let resolvedBase = realpath(base.path, nil).map { ptr in defer { free(ptr) }; return String(cString: ptr) } ?? base.path
+        var pending = lexical.path.dropFirst(base.path.count).split(separator: "/").map(String.init)
         var current = base
-        for part in relative {
-            current = current.appendingPathComponent(part)
-            guard let target = try? fm.destinationOfSymbolicLink(atPath: current.path) else { continue }
-            let url = target.hasPrefix("/") ? URL(fileURLWithPath: target)
-                : current.deletingLastPathComponent().appendingPathComponent(target)
-            let resolved = url.standardizedFileURL.resolvingSymlinksInPath().path
-            // A target that does not exist is not resolved by the system, so the folder's unresolved path counts too.
-            if !resolved.hasPrefix(resolvedBase + "/"), !resolved.hasPrefix(base.path + "/") { return true }
+        var hops = 0
+        while !pending.isEmpty {
+            let part = pending.removeFirst()
+            if part == "." { continue }
+            if part == ".." { current = current.deletingLastPathComponent(); continue }
+            let next = current.appendingPathComponent(part)
+            guard let target = try? fm.destinationOfSymbolicLink(atPath: next.path) else { current = next; continue }
+            hops += 1
+            if hops > maxLinkHops { return true }
+            if target.hasPrefix("/") { current = URL(fileURLWithPath: "/") }
+            pending = target.split(separator: "/").map(String.init) + pending
         }
-        let final = lexical.resolvingSymlinksInPath().path
-        return !final.hasPrefix(resolvedBase + "/")
+        // A path that does not exist is not resolved by the system, so the folder's unresolved path counts too.
+        return !current.path.hasPrefix(resolvedBase + "/") && !current.path.hasPrefix(base.path + "/")
     }
+
+    private static let maxLinkHops = 40
 
     // MARK: Helpers
 
