@@ -111,6 +111,8 @@ public final class PluginCoordinator {
     private var catalog: [String: PluginCatalogEntry] = [:]
     private var appliedThemes: [ThemeEntry] = []
     private var appliedServers: [String: ServerConfigOverride] = [:]
+    var appliedAgents: [AgentDefinition] = []
+    let agentManifests = PluginAgentManifests()
     private weak var appliedLSP: LSPCoordinator?
     let clock: any AutosaveClock
     private let probe: any PluginProcessProbe
@@ -199,6 +201,11 @@ public final class PluginCoordinator {
         workspace.pluginServices = self
         workspace.onPluginsChanged = { [weak self] _ in self?.recompute() }
         workspace.pluginToolScopes = { [weak self] in self?.pluginToolScopes ?? [] }
+        let store = secrets, manifests = agentManifests
+        workspace.pluginAgentSecrets = { def in
+            guard let pid = def.pluginID, let manifest = manifests[pid] else { return [:] }
+            return Self.secretEnvironment(manifest, store)
+        }
         if let previous, previous !== workspace {
             decorations.removeAll()
             if let store = stateStore { Task { await store.flush() } }
@@ -622,7 +629,7 @@ public final class PluginCoordinator {
         try mutate(id) { $0.values[key] = value }
     }
 
-    private static func isSecret(_ spec: PluginSettingSpec) -> Bool {
+    static func isSecret(_ spec: PluginSettingSpec) -> Bool {
         if case .secret = spec.type { true } else { false }
     }
 
@@ -711,6 +718,8 @@ public final class PluginCoordinator {
         let order = ids.sorted { (plugins[$0]?.enableOrder ?? 0, $0) < (plugins[$1]?.enableOrder ?? 0, $1) }
         var notes: [String: [String]] = [:]
         var effective: Set<String> = []
+        var agents: [AgentDefinition] = []
+        var agentPlugins: [String: PluginManifest] = [:]
         var configs: [PluginRuntimeConfig] = []
         var commandSpecs: [String: [PluginCommandSpec]] = [:]
         var taskSpecs: [String: [PluginTaskSpec]] = [:]
@@ -733,6 +742,11 @@ public final class PluginCoordinator {
             if !m.contributes.taskCommands.isEmpty { taskSpecs[id] = m.contributes.taskCommands }
             for ref in m.contributes.themes {
                 themeFiles.append((id, entry.folder.appendingPathComponent(ref.path)))
+            }
+            if !m.contributes.agents.isEmpty {
+                agents += Self.agentDefinitions(m, folder: entry.folder, values: setting.values)
+                agentPlugins[id] = m
+                notes[id, default: []] += Self.agentCommandNotes(m, folder: entry.folder)
             }
             for sid in m.contributes.languageServers.keys.sorted() {
                 if let owner = serverOwner[sid] {
@@ -766,6 +780,7 @@ public final class PluginCoordinator {
                 themes?.setPluginThemes(loaded)
             }
         }
+        applyAgents(agents, manifests: agentPlugins)
         // Servers
         effectiveServers = servers
         let lsp = workspace?.languageServices as? LSPCoordinator
@@ -851,13 +866,15 @@ public final class PluginCoordinator {
                 return ([c] + (o.arguments ?? [])).joined(separator: " ")
             }
             commands += m.contributes.taskCommands.map { typedLine(of: $0) }
+            let agentLines = m.contributes.agents.map { Self.agentLine($0, m, quoted: false) }
             var notes = notes
             if hasEntry, setting.enabled, !commandsApproved(setting, m) {
                 notes.append("The commands it runs changed. Switch it off and on to approve them.")
             }
             var row = PluginRowState(id: id, name: m.name, version: m.version, source: setting.source, enabled: setting.enabled,
                                      permissions: m.permissions.sorted(), status: state, notes: notes, settings: m.contributes.settings,
-                                     isScripted: m.isScripted, commandsToRun: commands)
+                                     isScripted: m.isScripted, commandsToRun: commands,
+                                     agentsToRun: agentLines)
             if case .git = setting.source { row.update = updateStates[id] }
             return row
         }

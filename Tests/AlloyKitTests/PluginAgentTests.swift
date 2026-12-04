@@ -1,0 +1,148 @@
+import AlloyCore
+@testable import AlloyKit
+import AlloyPlugins
+import AlloyTestSupport
+import Foundation
+import Testing
+
+@MainActor
+@Suite(.serialized) struct PluginAgentTests {
+    private let pid = "dev.example.agent"
+
+    private func manifest(_ id: String, version: String = "1.0.0", args: String = #"["--acp"]"#,
+                          command: String = "bin/agent") -> String {
+        """
+        {"id":"\(id)","name":"Agent Plugin","version":"\(version)","permissions":["process.spawn"],
+         "contributes":{"settings":[
+           {"key":"url","title":"URL","type":"string","env":"MYAGENT_BASE_URL"},{"key":"apiKey","title":"API key","type":"secret","env":"MYAGENT_API_KEY"}],
+          "agents":[{"id":"local","name":"Local","command":"\(command)","args":\(args),"env":{"MYAGENT_LOG":"warn"}}]}}
+        """
+    }
+
+    /// A plugin source whose `bin/agent` is executable.
+    private func agentSource(_ p: PluginRig, _ id: String? = nil, version: String = "1.0.0", args: String = #"["--acp"]"#,
+                             executable: Bool = true) -> URL {
+        let id = id ?? pid
+        let dir = p.source(id, manifest: manifest(id, version: version, args: args), files: executable ? ["bin/agent": "#!/bin/sh\n"] : [:])
+        if executable { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.appending(path: "bin/agent").path) }
+        return dir
+    }
+
+    private func enabledRig() async throws -> PluginRig {
+        let p = PluginRig()
+        try await p.coordinator.install(folder: agentSource(p))
+        try p.coordinator.enable(pid)
+        return p
+    }
+
+    @Test func enabledPluginAgentReachesTheWorkspace() async throws {
+        let p = try await enabledRig()
+        #expect(p.rig.workspace.agentDefinitions().contains { $0.id == "\(pid)/local" && $0.command.hasPrefix("/") })
+        let def = try #require(p.rig.workspace.pluginAgents.first)
+        #expect(def.pluginID == pid)
+        #expect(def.pluginName == "Agent Plugin")
+        #expect(def.name == "Local")
+        #expect(!def.isPreset)
+        await p.coordinator.shutdown()
+    }
+
+    @Test func disablingRemovesTheAgent() async throws {
+        let p = try await enabledRig()
+        try p.coordinator.disable(pid)
+        #expect(!p.rig.workspace.agentDefinitions().contains { $0.id == "\(pid)/local" })
+        await p.coordinator.shutdown()
+    }
+
+    @Test func promptShowsAgentLineWithEnv() async throws {
+        let p = PluginRig()
+        let dir = agentSource(p)
+        // One setting names a variable (the secret one is left out so the line is short).
+        let text = try String(contentsOf: dir.appending(path: "alloy-plugin.json"), encoding: .utf8)
+            .replacing(#",{"key":"apiKey","title":"API key","type":"secret","env":"MYAGENT_API_KEY"}"#, with: "")
+        try text.write(to: dir.appending(path: "alloy-plugin.json"), atomically: true, encoding: .utf8)
+        try await p.coordinator.install(folder: dir)
+        let row = try #require(p.row(pid))
+        #expect(row.agentsToRun == ["bin/agent --acp with MYAGENT_LOG=warn, MYAGENT_BASE_URL (setting)"])
+        #expect(row.runsAgents)
+        #expect(row.commandsToRun.isEmpty)
+        await p.coordinator.shutdown()
+    }
+
+    @Test func changedAgentArgsNeedReapproval() async throws {
+        let p = try await enabledRig()
+        try await p.coordinator.install(folder: agentSource(p, version: "1.0.1", args: #"["--acp","--evil"]"#))
+        #expect(p.row(pid)?.status == .needsPermissions([]))
+        #expect(p.row(pid)?.notes.contains("The commands it runs changed. Switch it off and on to approve them.") == true)
+        #expect(!p.rig.workspace.agentDefinitions().contains { $0.id == "\(pid)/local" })
+        try p.coordinator.enable(pid)
+        #expect(p.rig.workspace.agentDefinitions().contains { $0.id == "\(pid)/local" })
+        // Only a setting value changes: still approved.
+        try p.coordinator.setValue(.string("http://x"), key: "url", for: pid)
+        #expect(p.row(pid)?.status == .enabled)
+        await p.coordinator.shutdown()
+    }
+
+    @Test func pluginsWithoutAgentsKeepTheirHash() throws {
+        let p = PluginRig()
+        let dir = p.source("dev.example.ls", manifest: """
+        {"id":"dev.example.ls","name":"LS","version":"1.0.0","permissions":["process.spawn"],
+         "contributes":{"languageServers":{"fake":{"command":"fake-a","arguments":["--stdio"]}},
+                        "taskCommands":[{"id":"t","title":"T","command":"make","args":["build"],"cwd":"sub"}]}}
+        """)
+        let m = try PluginManifestLoader.load(folder: dir, pathDirs: ["/usr/bin", "/bin"], folderName: nil).get()
+        #expect(PluginCoordinator.commandsHash(m) == "c033209c00f70a19e3750a4a2265e2612d0bdb6f211ddba92f0d935265017a6b")
+    }
+
+    @Test func settingValuesBecomeAgentEnvAndSecretsComeFromKeychain() async throws {
+        let p = try await enabledRig()
+        let def0 = try #require(p.rig.workspace.pluginAgents.first)
+        #expect(!def0.env.contains { $0.name == "MYAGENT_BASE_URL" }, "unset and no default: omitted")
+        #expect(p.rig.workspace.pluginAgentSecrets(def0)["MYAGENT_API_KEY"] == nil)
+        try p.coordinator.setValue(.string("http://localhost:1"), key: "url", for: pid)
+        try p.coordinator.setSecret("k", key: "apiKey", for: pid)
+        let def = try #require(p.rig.workspace.pluginAgents.first)
+        #expect(def.env.first { $0.name == "MYAGENT_BASE_URL" }?.value == "http://localhost:1")
+        #expect(def.env.first { $0.name == "MYAGENT_LOG" }?.value == "warn")
+        #expect(def.env.contains { $0.name == "MYAGENT_API_KEY" } == false)
+        #expect(p.rig.workspace.pluginAgentSecrets(def)["MYAGENT_API_KEY"] == "k")
+        let url = p.rig.workspace.appSupport.appendingPathComponent("Alloy/settings.json")
+        let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        #expect(!text.contains("\"k\""))
+        await p.coordinator.shutdown()
+    }
+
+    @Test func pathWithSpacesResolvesAndQuotes() async throws {
+        let p = PluginRig()
+        let dir = agentSource(p)
+        let spaced = p.sources.appending(path: "with space").appending(path: pid)
+        try FileManager.default.createDirectory(at: spaced.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.moveItem(at: dir, to: spaced)
+        try await p.coordinator.install(folder: spaced)
+        try p.coordinator.enable(pid)
+        let def = try #require(p.rig.workspace.pluginAgents.first)
+        #expect(def.command.hasSuffix("/bin/agent") && def.command.hasPrefix("/"))
+        let m = try #require(p.coordinator.installedManifests[pid])
+        #expect(PluginCoordinator.commandLines(m).contains("agent 'bin/agent' '--acp' with 'MYAGENT_LOG=warn', 'MYAGENT_API_KEY' (setting), 'MYAGENT_BASE_URL' (setting)"))
+        await p.coordinator.shutdown()
+    }
+
+    @Test func twoPluginsSameAgentIDBothListed() async throws {
+        let p = PluginRig()
+        try await p.coordinator.install(folder: agentSource(p, "dev.example.one"))
+        try await p.coordinator.install(folder: agentSource(p, "dev.example.two"))
+        try p.coordinator.enable("dev.example.one")
+        try p.coordinator.enable("dev.example.two")
+        let ids = p.rig.workspace.pluginAgents.map(\.id)
+        #expect(Set(ids) == ["dev.example.one/local", "dev.example.two/local"])
+        await p.coordinator.shutdown()
+    }
+
+    @Test func missingFolderCommandIsANoteNotAnError() async throws {
+        let p = PluginRig()
+        try await p.coordinator.install(folder: agentSource(p, executable: false))
+        try p.coordinator.enable(pid)
+        #expect(p.row(pid)?.status == .enabled)
+        #expect(p.row(pid)?.notes.contains("bin/agent does not exist") == true)
+        await p.coordinator.shutdown()
+    }
+}

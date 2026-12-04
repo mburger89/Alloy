@@ -58,6 +58,8 @@ extension PluginCoordinator {
             return ([c] + (o.arguments ?? [])).map(ShellQuote.word).joined(separator: " ")
         }
         lines += m.contributes.taskCommands.map { ShellQuote.line(command: $0.command, args: $0.args, cwd: $0.cwd) }
+        // After the others, so a plugin without agents keeps the hash it was approved under.
+        lines += m.contributes.agents.map { "agent " + agentLine($0, m, quoted: true) }
         return lines
     }
 
