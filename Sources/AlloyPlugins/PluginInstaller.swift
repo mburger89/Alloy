@@ -131,7 +131,7 @@ public struct PluginInstaller: Sendable {
     }
 
     /// The relative path of the first symbolic link in `root` whose target resolves outside `root`.
-    private static func firstEscapingLink(in root: URL) -> String? {
+    static func firstEscapingLink(in root: URL) -> String? {
         let fm = FileManager.default
         let base = root.resolvingSymlinksInPath().path
         func walk(_ dir: URL, _ prefix: String) -> String? {

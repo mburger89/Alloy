@@ -54,8 +54,8 @@ Each agent runs over ACP v1 (newline-delimited JSON-RPC on stdio) and appears in
 - `name`: 1 to 60 characters. Refused when it equals (ignoring case and surrounding spaces) `Claude`, `Claude Code`,
   `Codex`, `Gemini CLI`, `OpenCode`, `Goose` or `Hermes Agent`.
 - `command`: a string with `/` is a path inside the plugin folder; a bare name is a file in the folder when one exists,
-  otherwise a command on the login `PATH` (and `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`). A missing or
-  non-executable command is not a manifest error: the agent shows as not found.
+  otherwise a command on the login `PATH` (and `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`). A bare name must
+  match `^[A-Za-z0-9._-]+$`. A missing or non-executable command is not a manifest error: the agent shows as not found.
 - `args`, `installHint`: optional. `env`: optional object of plain variables.
 - No field may hold a control character.
 
@@ -75,7 +75,7 @@ Env-name rule (agent `env` and every setting `env`): `[A-Z][A-Z0-9_]{0,63}`; not
 
 The enable prompt lists each agent as `Runs agent: <command> <args>` with its `env` and setting variable names. An
 update that changes an agent's command, args, `env` or setting variable names is switched off until the user approves
-again. Renaming an agent or changing a setting's value needs no approval.
+again. The same holds for changes to a language server's or task command's command or args. Renaming an agent or changing a setting's value needs no approval.
 
 ## Scripted plugins
 

@@ -15,8 +15,8 @@
 // (see `request()` below) before acting on it. To show a tool in the chat, send a `session/update` with
 // `sessionUpdate: "tool_call"` first.
 
-import { createInterface } from 'node:readline'
-import { randomUUID } from 'node:crypto'
+const { createInterface } = require('node:readline')
+const { randomUUID } = require('node:crypto')
 
 const greeting = process.env.EXAMPLE_GREETING || 'Hello'
 const cancelled = new Set()
@@ -30,7 +30,7 @@ const update = (sessionId, content) =>
   send({ method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content } } })
 
 /** Calls the client and resolves with its answer. Not used by this echo agent; kept as the pattern for fs/* and permissions. */
-export function request(method, params) {
+function request(method, params) {
   const id = nextRequestID++
   return new Promise((resolve, reject) => {
     pending.set(id, { resolve, reject })

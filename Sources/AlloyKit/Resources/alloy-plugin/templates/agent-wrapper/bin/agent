@@ -3,7 +3,7 @@
 #
 # Alloy passes the plugin's settings to this script as environment variables, named by `env` in alloy-plugin.json:
 #   HERMES_SERVER_URL  the "Server URL" setting
-#   HERMES_SERVER_KEY  the "API key" secret (read from the Keychain; never written to disk by Alloy)
+#   HERMES_SERVER_KEY  the optional "API key" secret (read from the Keychain; never written to disk by Alloy)
 #
 # Hermes reads its model from ~/.hermes/config.yaml, not from the environment, so the URL and the name of the key's
 # variable must be set there once:
@@ -17,15 +17,23 @@
 # This script exports the key under that name (Alloy already did), warns when the config does not mention the URL,
 # and starts Hermes as an ACP agent over stdio. stdout belongs to the protocol: send every message to stderr.
 
-if [ -z "${HERMES_SERVER_URL:-}" ] || [ -z "${HERMES_SERVER_KEY:-}" ]; then
-  echo "Set the Server URL and the API key in Settings > Plugins before starting this agent." >&2
+if [ -z "${HERMES_SERVER_URL:-}" ]; then
+  echo "Set the Server URL in Settings > Plugins before starting this agent." >&2
   exit 1
 fi
-export HERMES_SERVER_KEY
+# The API key is optional: a self-hosted server such as vLLM often runs without one. Most OpenAI clients reject an empty
+# key, so a placeholder stands in when none is set.
+export HERMES_SERVER_KEY="${HERMES_SERVER_KEY:-none}"
 
 config="$HOME/.hermes/config.yaml"
 if ! grep -qF "$HERMES_SERVER_URL" "$config" 2>/dev/null; then
   echo "Note: $config does not mention $HERMES_SERVER_URL; Hermes may talk to another server." >&2
 fi
 
+# The login PATH Alloy inherits may lack the folders the Hermes installer uses; Alloy's own Hermes preset looks here too.
+PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+command -v hermes >/dev/null || {
+  echo "hermes is not installed. Install it with: curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash" >&2
+  exit 127
+}
 exec hermes acp

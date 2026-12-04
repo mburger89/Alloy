@@ -109,10 +109,29 @@ import Testing
                 == ["\"no-such-server\" was not found on PATH", "\"no-such-task-tool\" was not found on PATH"])
     }
 
-    @Test func invalidThemeJSONWarns() {
-        let extra = #""contributes":{"themes":[{"path":"themes/t.json"}]}"#
+    @Test func unparseableThemeWarns() {
+        let extra = #""contributes":{"themes":[{"path":"themes/t.json"},{"path":"themes/missing.json"}]}"#
         let dir = tmp.plugin("dev.example.check", manifest: manifest(extra))
         tmp.file("themes/t.json", in: dir, contents: "{not json")
-        #expect(PluginCheck.run(folder: dir, pathDirs: []).warnings == ["themes/t.json is not valid JSON"])
+        let report = PluginCheck.run(folder: dir, pathDirs: [])
+        #expect(report.ok && report.warnings.count == 2)
+        #expect(report.warnings.first?.hasPrefix("themes/t.json: ") == true)
+        #expect(report.warnings.last == "themes/missing.json does not exist")
+    }
+
+    @Test func validJSONThatIsNotATheme() {
+        let extra = #""contributes":{"themes":[{"path":"themes/t.json"}]}"#
+        let dir = tmp.plugin("dev.example.check", manifest: manifest(extra))
+        tmp.file("themes/t.json", in: dir, contents: #"{"name":"x","appearance":"purple"}"#)
+        let warnings = PluginCheck.run(folder: dir, pathDirs: []).warnings
+        #expect(warnings.count == 1 && warnings[0].hasPrefix("themes/t.json: "))
+    }
+
+    @Test func escapingSymlinkIsAnError() throws {
+        let dir = tmp.plugin("dev.example.check", manifest: manifest())
+        try FileManager.default.createSymbolicLink(atPath: dir.appending(path: "lib").path, withDestinationPath: "..")
+        let report = PluginCheck.run(folder: dir, pathDirs: [])
+        #expect(!report.ok)
+        #expect(report.errors == ["\"lib\" resolves outside the plugin folder"])
     }
 }

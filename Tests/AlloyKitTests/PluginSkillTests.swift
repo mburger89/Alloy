@@ -16,7 +16,8 @@ import AlloyPlugins
         var out: [String: Entry] = [:]
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .fileSizeKey]
         let enumerator = try #require(FileManager.default.enumerator(at: root, includingPropertiesForKeys: Array(keys)))
-        for case let url as URL in enumerator where (try? url.resourceValues(forKeys: keys).isRegularFile) == true {
+        for case let url as URL in enumerator
+            where url.lastPathComponent != ".DS_Store" && (try? url.resourceValues(forKeys: keys).isRegularFile) == true {
             let path = String(url.path.dropFirst(root.path.count + 1))
             out[path] = Entry(data: try Data(contentsOf: url), executable: FileManager.default.isExecutableFile(atPath: url.path))
         }

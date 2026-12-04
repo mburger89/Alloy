@@ -24,6 +24,10 @@ public enum PluginCheck {
     public static let usage = "Usage: Alloy plugin check [--json] <plugin-folder>"
 
     public static func run(folder: URL, pathDirs: [String]) -> PluginCheckReport {
+        // The same test Install runs first, so "ok" never describes a folder Install refuses.
+        if let escaped = PluginInstaller.firstEscapingLink(in: folder) {
+            return PluginCheckReport(ok: false, errors: [PluginManifestError.symlinkEscape(escaped).description])
+        }
         let rawID = PluginInstaller.rawID(in: folder)
         switch PluginManifestLoader.load(folder: folder, pathDirs: pathDirs, folderName: rawID) {
         case .failure(let error):
@@ -88,7 +92,8 @@ public enum PluginCheck {
                 out.append("\(theme.path) does not exist")
                 continue
             }
-            if (try? JSONSerialization.jsonObject(with: data)) == nil { out.append("\(theme.path) is not valid JSON") }
+            // The parser the app runs, so a theme it would skip is reported here.
+            do { _ = try ThemeFile.parse(data) } catch { out.append("\(theme.path): \(error.message)") }
         }
         let plainEnv = contributes.settings.compactMap { setting -> String? in
             if case .secret = setting.type { return nil }
