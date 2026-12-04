@@ -517,6 +517,12 @@ public final class Workspace {
     /// The secret values of a plugin agent, read inside the detached launch preparation (off the main actor) and
     /// merged over its environment. Set by the plugin coordinator.
     @ObservationIgnored public var pluginAgentSecrets: @Sendable (AgentDefinition) -> [String: String] = { _ in [:] }
+    /// Whether the plugin agents are known. True unless a plugin coordinator is bound and has not yet applied its first
+    /// scan: until then a plugin agent id is not "gone", just not loaded.
+    @ObservationIgnored public private(set) var pluginAgentsReady = true
+    @ObservationIgnored private var pluginAgentWaiters: [CheckedContinuation<Void, Never>] = []
+    /// How long a launch waits for the plugin agents before it treats a plugin agent as gone.
+    @ObservationIgnored public var pluginAgentsWaitLimit: Duration = .seconds(5)
     /// Set by the app: "Add agent..." in the New Session menu opens Settings with it.
     @ObservationIgnored public var onAddAgent: (@MainActor () -> Void)?
     @ObservationIgnored private let locate: @Sendable (String?) throws -> URL
@@ -861,6 +867,36 @@ public final class Workspace {
             for session in sessions where live[session.id] != nil || session.status == .starting {
                 if case .acp(let id) = session.backend, changedAgents.contains(id) { relaunchWhenIdle(session.id) }
             }
+        }
+    }
+
+    /// A plugin coordinator is bound and has not scanned yet: launches of plugin agents wait for ``markPluginAgentsReady()``.
+    public func expectPluginAgents() { pluginAgentsReady = false }
+
+    /// The plugin coordinator applied its first scan (even one with no agents): launches held for it go on.
+    public func markPluginAgentsReady() {
+        pluginAgentsReady = true
+        let waiting = pluginAgentWaiters
+        pluginAgentWaiters = []
+        for w in waiting { w.resume() }
+    }
+
+    /// Holds until the plugin agents are known, at most `pluginAgentsWaitLimit`; returns at once when they are.
+    func waitForPluginAgents() async {
+        guard !pluginAgentsReady else { return }
+        let limit = pluginAgentsWaitLimit
+        let timer = Task { [weak self] in
+            try? await Task.sleep(for: limit)
+            self?.markPluginAgentsReady()
+        }
+        await withCheckedContinuation { pluginAgentWaiters.append($0) }
+        timer.cancel()
+    }
+
+    /// Live sessions of the plugin's agents relaunch at their next idle point (a changed secret reaches the process).
+    public func relaunchPluginAgentSessions(pluginID: String) {
+        for session in sessions where live[session.id] != nil || session.status == .starting {
+            if case .acp(let id) = session.backend, id.hasPrefix(pluginID + "/") { relaunchWhenIdle(session.id) }
         }
     }
 

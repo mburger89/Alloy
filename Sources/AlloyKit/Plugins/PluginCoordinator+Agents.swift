@@ -2,22 +2,28 @@ import AlloyCore
 import AlloyPlugins
 import Foundation
 
-/// The manifests of the plugins whose agents are on, by plugin id. The workspace reads secrets for an agent off the main
-/// actor, so the snapshot sits behind a lock; `recompute()` refreshes it.
+/// A plugin whose agents are on: its manifest and the definitions applied for it, by agent id.
+struct PluginAgentEntry: Sendable {
+    var manifest: PluginManifest
+    var definitions: [String: AgentDefinition]
+}
+
+/// The plugins whose agents are on, by plugin id. The workspace reads secrets for an agent off the main actor, so the
+/// snapshot sits behind a lock; `recompute()` refreshes it.
 final class PluginAgentManifests: @unchecked Sendable {
     private let lock = NSLock()
-    private var manifests: [String: PluginManifest] = [:]
+    private var entries: [String: PluginAgentEntry] = [:]
 
-    func set(_ next: [String: PluginManifest]) {
+    func set(_ next: [String: PluginAgentEntry]) {
         lock.lock()
         defer { lock.unlock() }
-        manifests = next
+        entries = next
     }
 
-    subscript(id: String) -> PluginManifest? {
+    subscript(id: String) -> PluginAgentEntry? {
         lock.lock()
         defer { lock.unlock() }
-        return manifests[id]
+        return entries[id]
     }
 }
 
@@ -27,12 +33,18 @@ extension PluginCoordinator {
     /// `ShellQuote.word`); the plain form is what the enable prompt shows. When the agent receives variables, they follow
     /// `with`: the manifest's own `NAME=value` pairs, then the names of the settings handed over as variables.
     static func agentLine(_ a: PluginAgentSpec, _ m: PluginManifest, quoted: Bool) -> String {
-        let word: (String) -> String = quoted ? { ShellQuote.word($0) } : { $0 }
+        let word: (String) -> String = quoted ? { ShellQuote.word($0) } : { Self.displayWord($0) }
         var line = ([a.command] + a.args).map(word).joined(separator: " ")
         let given = a.env.keys.sorted().map { word("\($0)=\(a.env[$0] ?? "")") }
         let settings = Set(m.contributes.settings.compactMap(\.env)).sorted().map { word($0) + " (setting)" }
         if !given.isEmpty || !settings.isEmpty { line += " with " + (given + settings).joined(separator: ", ") }
         return line
+    }
+
+    /// A word as the enable prompt shows it: plain unless it is empty or has a character the shell would act on.
+    static func displayWord(_ s: String) -> String {
+        let plain = s.range(of: #"^[A-Za-z0-9_@%+=:,./-]+$"#, options: .regularExpression) != nil
+        return plain ? s : ShellQuote.word(s)
     }
 
     /// The command to launch: a path inside the plugin folder becomes absolute; a bare name is the folder's file of that
@@ -80,8 +92,15 @@ extension PluginCoordinator {
 
     /// Hands the workspace the agents of the effective plugins, only when they changed.
     func applyAgents(_ defs: [AgentDefinition], manifests: [String: PluginManifest]) {
-        agentManifests.set(manifests)
-        guard defs != appliedAgents else { return }
+        var entries: [String: PluginAgentEntry] = [:]
+        for (pid, manifest) in manifests {
+            let own = defs.filter { $0.pluginID == pid }
+            entries[pid] = PluginAgentEntry(manifest: manifest, definitions: Dictionary(own.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }))
+        }
+        agentManifests.set(entries)
+        // The first application always counts, so the workspace learns the (possibly empty) list is final.
+        guard defs != appliedAgents || !agentsApplied else { return }
+        agentsApplied = true
         appliedAgents = defs
         workspace?.setPluginAgents(defs)
     }

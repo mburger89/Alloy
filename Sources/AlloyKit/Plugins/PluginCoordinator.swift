@@ -112,6 +112,8 @@ public final class PluginCoordinator {
     private var appliedThemes: [ThemeEntry] = []
     private var appliedServers: [String: ServerConfigOverride] = [:]
     var appliedAgents: [AgentDefinition] = []
+    /// Whether the agents were handed to the current workspace at least once.
+    var agentsApplied = false
     let agentManifests = PluginAgentManifests()
     private weak var appliedLSP: LSPCoordinator?
     let clock: any AutosaveClock
@@ -207,9 +209,17 @@ public final class PluginCoordinator {
         workspace.onPluginsChanged = { [weak self] _ in self?.recompute() }
         workspace.pluginToolScopes = { [weak self] in self?.pluginToolScopes ?? [] }
         let store = secrets, manifests = agentManifests
+        // Only a definition this coordinator applied (same id, command, args and environment) earns its plugin's secrets;
+        // a settings.json entry that merely claims a pluginID does not.
         workspace.pluginAgentSecrets = { def in
-            guard let pid = def.pluginID, let manifest = manifests[pid] else { return [:] }
-            return Self.secretEnvironment(manifest, store)
+            guard let pid = def.pluginID, def.id.hasPrefix(pid + "/"), let entry = manifests[pid],
+                  entry.definitions[def.id] == def else { return [:] }
+            return Self.secretEnvironment(entry.manifest, store)
+        }
+        if scanned { workspace.markPluginAgentsReady() } else { workspace.expectPluginAgents() }
+        if previous !== workspace {
+            appliedAgents = []
+            agentsApplied = false
         }
         if let previous, previous !== workspace {
             decorations.removeAll()
@@ -428,6 +438,8 @@ public final class PluginCoordinator {
         appliedThemeFiles = nil  // the files on disk may have changed under the same names
         backfillCommandHashes()
         recompute()
+        // Even with no agents: a plugin agent id is only "gone" once the first scan has been applied.
+        workspace?.markPluginAgentsReady()
     }
 
     /// Settings saved before commands were hashed: an enabled plugin whose manifest still has the version recorded at its
@@ -670,12 +682,20 @@ public final class PluginCoordinator {
         try requireSecret(key, id)
         try secrets.set(value, agent: id, variable: key)
         hostPump?.commands.yield(.stop(id))
+        relaunchAgentSessions(of: id)
     }
 
     public func clearSecret(key: String, for id: String) throws {
         try requireSecret(key, id)
         try secrets.delete(agent: id, variable: key)
         hostPump?.commands.yield(.stop(id))
+        relaunchAgentSessions(of: id)
+    }
+
+    /// A changed secret reaches live agent sessions of the plugin at their next idle point.
+    private func relaunchAgentSessions(of id: String) {
+        guard case .success(let m)? = catalog[id]?.manifest, !m.contributes.agents.isEmpty else { return }
+        workspace?.relaunchPluginAgentSessions(pluginID: id)
     }
 
     private func mutate(_ id: String, _ change: (inout PluginSetting) -> Void) throws {

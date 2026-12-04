@@ -295,6 +295,14 @@ struct PluginManifestTests {
         #expect(failure(load([("bin/x", "a"), ("bin/a", "b"), ("bin/b", "a")])) == .symlinkEscape("bin/x"))
     }
 
+    @Test func bareAgentCommandThatIsAFolderLinkOutIsRejected() {
+        let item = #"{"id":"a","name":"A","command":"runner"}"#
+        let r = load(#""permissions":["process.spawn"],"contributes":{"agents":[\#(item)]}"#) { dir in
+            try? FileManager.default.createSymbolicLink(atPath: dir.appendingPathComponent("runner").path, withDestinationPath: "/bin/ls")
+        }
+        #expect(failure(r) == .symlinkEscape("runner"))
+    }
+
     private func agentsWithLink(_ item: String) -> Result<PluginManifest, PluginManifestError> {
         load(#""permissions":["process.spawn"],"contributes":{"agents":[\#(item)]}"#) { dir in
             try? FileManager.default.createDirectory(at: dir.appendingPathComponent("bin"), withIntermediateDirectories: true)
