@@ -77,6 +77,24 @@ Under the Install button, enter a git URL and a tag and press **Install from git
 
 A plugin installed from git has an update button on its row. **Check for update** lists the remote's tags and picks the highest `major.minor.patch` tag (a `v` prefix is allowed) above the installed version; the button then reads **Update to <version>**. An older version is never installed. If the installed version's tag now points at another commit, the row says **Tag moved; not installed** and nothing changes. An update installs in staging first; the old folder is kept until the new version has completed `initialize` once, and is put back if it fails to start. If the new version asks for permissions the old one did not have, it stays switched off and the row reads "needs new permissions" until you approve them.
 
+## Building a plugin
+
+Open Settings, find the Plugins section and press **Install plugin skill**. That copies the `alloy-plugin` skill into `~/.claude/skills/alloy-plugin` (Claude Code) and `~/.agents/skills/alloy-plugin` (Codex, Gemini CLI, OpenCode, Goose), so your agents can build Alloy plugins with you in any session. The skill holds the manifest rules, the JSON-RPC protocol and starter templates. Nothing is written until you press the button. If a copy differs (an older version, or edits of yours), the button reads **Update plugin skill...** and asks before replacing it.
+
+Check a plugin folder before you install it:
+
+```sh
+/Applications/Alloy.app/Contents/MacOS/Alloy plugin check <folder>
+```
+
+It validates the manifest with the same loader Alloy uses and adds warnings for things that load but will not work, such as an agent command that is not found. It never opens a window. The last line is `ok: <id> <version>` or `failed`. With `--json` it prints `{ok, id, version, errors, warnings}` instead.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | The folder is a valid plugin (warnings may be printed). |
+| 1 | The check failed; the errors say why. |
+| 2 | Usage error: pass exactly one folder. |
+
 ## Lifecycle and handshake
 
 Scripted plugins run today. On macOS every scripted plugin runs inside a `sandbox-exec` profile built from its grants; where no sandbox backend exists (Linux and Windows) a scripted plugin that asks for `network` or `process.spawn` cannot be enabled, and others run with your account's file access.

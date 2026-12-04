@@ -160,6 +160,8 @@ command for the rest; it never installs anything. Chat, permissions, the edit le
 notes work as for Claude Code, and agent secrets, which you can enter in Settings > Agents, live only in the Keychain. `/theme` is Claude Code only. See
 [docs/acp.md](docs/acp.md). A plugin can add agents too; you approve the exact commands first. See [docs/plugins.md](docs/plugins.md#agents).
 
+To build a plugin with your agents, press Install plugin skill in Settings > Plugins; see [docs/plugins.md](docs/plugins.md#building-a-plugin).
+
 ## Privacy
 
 - No telemetry and no account.
