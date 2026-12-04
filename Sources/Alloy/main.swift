@@ -103,6 +103,11 @@ StartupTrace.mark("workspace-created")
 // The registry and quick open, shared by the window and the menu bar. Created before the window.
 let center = CommandCenter(launcher: model)
 center.plugins = PluginCoordinator.live(appSupport: appSupport, center: center, themes: themeController)
+// "Install plugin skill" in Settings › Plugins writes to the same two skills folders as the theme skill.
+center.plugins?.skillInstallers = Dictionary(uniqueKeysWithValues: ThemeSkillTarget.allCases.map {
+    ($0, ThemeSkillInstaller(home: skillHome, target: $0, skillName: "alloy-plugin"))
+})
+center.plugins?.skillSource = PluginSkill.sourceFolder
 if let workspace = model.workspace { center.bind(workspace) }
 StartupTrace.mark("command-center-ready")
 center.standardMenuClaims = { app.standardMenuShortcuts() }
