@@ -8,6 +8,14 @@ import MetalUI
 
 StartupTrace.mark("main-entered")
 
+// `Alloy plugin check <folder>` validates a plugin and exits before any settings, window or Application Support work.
+if let code = PluginCheck.main(arguments: Array(CommandLine.arguments.dropFirst()),
+                               pathDirs: { (ClaudeLocator.loginShell().path ?? ProcessInfo.processInfo.environment["PATH"] ?? "")
+                                   .split(separator: ":").map(String.init) },
+                               output: { print($0) }) {
+    exit(code)
+}
+
 // Usage: Alloy [<project-dir> [<file-to-open>]] or Alloy <file>. A single file opens in its enclosing git
 // repository, else in its folder. Without arguments the last opened project is used, else an open-folder panel
 // asks. "/" and the home directory are never a project root.

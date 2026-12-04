@@ -55,12 +55,18 @@ public struct PluginInstaller: Sendable {
     /// A manifest's id must equal its folder's name, so the folder is renamed to the id its manifest declares (an unusable
     /// id leaves the name alone and fails validation).
     static func namedAfterItsID(_ folder: URL) -> URL {
-        guard let data = try? Data(contentsOf: folder.appendingPathComponent("alloy-plugin.json")),
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let id = object["id"] as? String,
-              !id.isEmpty, !id.contains("/"), !id.hasPrefix("."), !id.contains("..") else { return folder }
+        guard let id = rawID(in: folder) else { return folder }
         let renamed = folder.deletingLastPathComponent().appendingPathComponent(id)
         guard (try? FileManager.default.moveItem(at: folder, to: renamed)) != nil else { return folder }
         return renamed
+    }
+
+    /// The `id` a folder's manifest declares, when it is usable as a folder name (not yet checked as a plugin id).
+    static func rawID(in folder: URL) -> String? {
+        guard let data = try? Data(contentsOf: folder.appendingPathComponent("alloy-plugin.json")),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let id = object["id"] as? String,
+              !id.isEmpty, !id.contains("/"), !id.hasPrefix("."), !id.contains("..") else { return nil }
+        return id
     }
 
     /// Refuses a link that resolves outside `copy`, then loads and validates its manifest.
