@@ -54,7 +54,7 @@ offered under "Add secret". Turning the plugin off removes them from the menus; 
 
 ## Your own model server
 
-Agents that accept a custom OpenAI-compatible endpoint can drive your own server (vLLM, SGLang, LM Studio). For
+Agents that accept a custom OpenAI-compatible endpoint can drive your own server (vLLM, SGLang, LM Studio, Ollama). For
 Hermes, run `hermes model` and choose "Custom endpoint", or put this in `~/.hermes/config.yaml`:
 
 ```yaml
@@ -67,6 +67,17 @@ model:
 
 Hermes needs a model with at least 64K context. vLLM only returns tool calls when started with
 `--enable-auto-tool-choice --tool-call-parser <parser for your model>`.
+
+For Ollama, `base_url` is `http://localhost:11434/v1` and `default` is a model name from `ollama list`. Ollama gives
+models a short context unless told otherwise, so make a copy with 64K for Hermes. The copy reuses the same model files:
+
+```sh
+printf 'FROM <model>\nPARAMETER num_ctx 65536\n' > Modelfile
+ollama create <model>-64k -f Modelfile
+```
+
+Then use `<model>-64k` as `default`. A 64K context needs much more memory than the default; if Ollama reports it is
+out of memory, close other apps that hold GPU memory or use a smaller model.
 
 ## What the agent may do
 
