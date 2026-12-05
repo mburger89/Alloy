@@ -44,7 +44,6 @@ The file is a UTF-8 JSON object of at most 256 KiB. Unknown keys are errors, so 
 | `themes` | `[{path}]`; relative `.json` path inside the folder | |
 | `languageServers` | `{<server id>: <server override>}`; ids match `^[a-z0-9-]{1,64}$`; the value is the same object `settings.json` accepts under `languageServers` | `process.spawn` |
 | `settings` | `[{key, title, type: "bool"\|"string"\|"number"\|"enum"\|"secret", options?, default?, env?}]` (see Secret settings); keys match `^[A-Za-z][A-Za-z0-9_.-]{0,63}$`; `options` is a non-empty string array, enum only | |
-| `agents` | `[{id, name, command, args?, env?, installHint?}]` (see Agents); each runs as an ACP agent in the New Session menu and Settings > Agents | `process.spawn` |
 | `commands` | `[{id, title, shortcut?, menu?: "plugins", when?}]`; registered as `<plugin id>.<id>` in the command palette (category: the plugin's name) and, with `menu: "plugins"`, in the Plugins menu. `when` is `always`, `codeMode`, `editorFocused` or `language:<id>`. A `shortcut` needs Command, Control or Option (or is an F-key); a bare or Shift-only key is never bound and the row says why. It is bound only when nothing else claims the chord (a built-in or user-bound command, a standard menu item, a system-reserved key or a code view key, soft ones included); otherwise it is dropped and the row says `Shortcut <chord> not bound: used by <title>`. Chords are vetted again when the user's keybindings change. Running one starts the plugin and sends the request `commands/execute {command: "<id>"}`; an error answer goes to the plugin's log | `main` |
 | `taskCommands` | `[{id, title, command, args?, cwd?}]`; registered as `<plugin id>.task.<id>` in the command palette only (`Run Task: <title>`, category: the plugin's name). Running one switches to Code mode, shows the terminal panel and opens a new tab titled `<title>` in the project root, then types the quoted command line into its shell. `cwd` is relative to the project (an absolute path is a manifest error) and must stay inside it, otherwise the task is disabled and Settings › Plugins notes it. No task field may hold a control character (Ctrl-U, Enter, Escape, DEL and the rest of C0): the manifest is refused, since the line is typed into a terminal. The enable prompt shows each line exactly as it will be typed, and the user's approval covers those lines: a plugin whose language-server or task commands change in an update or reinstall is switched off until the user approves again (the row shows "needs new permissions"). On Windows task commands are listed but disabled ("Task commands aren't supported on Windows yet"). Alloy launches it; no plugin process starts and no sandbox applies | `process.spawn` |
 | `panels` | `[{id, title}]`; each is a tab in the Code sidebar (see Panels) | `main` |
@@ -76,24 +75,6 @@ A plugin's declared settings (switch, text, number or choice) appear in a Settin
 Under the Install button, enter a git URL and a tag and press **Install from git**. Alloy clones that one tag (`git clone --depth 1 --branch <tag>`, no submodules, no hooks, no prompts) into a staging folder, validates the manifest there and moves the folder into place; the tag's commit is recorded in `settings.json`. The clone is stopped after 60 seconds or 200 MB. A URL that needs a login is refused: Alloy never asks for credentials, so use a URL git can read without them. The same plugin id from another source is refused.
 
 A plugin installed from git has an update button on its row. **Check for update** lists the remote's tags and picks the highest `major.minor.patch` tag (a `v` prefix is allowed) above the installed version; the button then reads **Update to <version>**. An older version is never installed. If the installed version's tag now points at another commit, the row says **Tag moved; not installed** and nothing changes. An update installs in staging first; the old folder is kept until the new version has completed `initialize` once, and is put back if it fails to start. If the new version asks for permissions the old one did not have, it stays switched off and the row reads "needs new permissions" until you approve them.
-
-## Building a plugin
-
-Open Settings, find the Plugins section and press **Install plugin skill**. That copies the `alloy-plugin` skill into `~/.claude/skills/alloy-plugin` (Claude Code) and `~/.agents/skills/alloy-plugin` (Codex, Gemini CLI, OpenCode, Goose), so your agents can build Alloy plugins with you in any session. The skill holds the manifest rules, the JSON-RPC protocol and starter templates. Nothing is written until you press the button. If a copy differs (an older version, or edits of yours), the button reads **Update plugin skill...** and asks before replacing it.
-
-Check a plugin folder before you install it:
-
-```sh
-/Applications/Alloy.app/Contents/MacOS/Alloy plugin check <folder>
-```
-
-It validates the manifest with the same loader Alloy uses and adds warnings for things that load but will not work, such as an agent command that is not found. It never opens a window. The last line is `ok: <id> <version>` or `failed`. With `--json` it prints `{ok, id, version, errors, warnings}` instead.
-
-| Exit code | Meaning |
-| --- | --- |
-| 0 | The folder is a valid plugin (warnings may be printed). |
-| 1 | The check failed; the errors say why. |
-| 2 | Usage error: pass exactly one folder. |
 
 ## Lifecycle and handshake
 
@@ -209,78 +190,8 @@ A plugin holding `mcp.tools` that lists `contributes.mcpTools` offers them to ag
 - Plugin tools are never pre-approved: the agent asks before each use, whatever the notes setting says.
 - Disabling the plugin, removing it or revoking `mcp.tools` takes the tools from every running session at once; a later call is refused as an unknown tool.
 
-## Agents
-
-`contributes.agents` lets a plugin add agents that run over the Agent Client Protocol (ACP v1 over stdio), next to
-Claude Code, Codex and the rest. The plugin needs `process.spawn`.
-
-```json
-"contributes": {
-  "settings": [
-    {"key": "baseURL", "title": "Server URL", "type": "string", "env": "MYAGENT_BASE_URL"},
-    {"key": "apiKey", "title": "API key", "type": "secret", "env": "MYAGENT_API_KEY"}
-  ],
-  "agents": [
-    {"id": "local", "name": "My Local Agent", "command": "bin/myagent", "args": ["--acp"],
-     "env": {"MYAGENT_LOG": "warn"}, "installHint": "brew install myagent"}
-  ]
-}
-```
-
-| Key | Rule |
-| --- | --- |
-| `id` | `^[a-z0-9-]{1,40}$`, unique within the plugin. |
-| `name` | 1 to 60 characters after trimming. Refused when it equals, ignoring case and surrounding spaces, `Claude`, `Claude Code`, `Codex`, `Gemini CLI`, `OpenCode`, `Goose` or `Hermes Agent`. |
-| `command` | A string with a `/` is a path inside the plugin folder (absolute paths, `..` and symlinks leaving the folder are refused). A bare name is a file in the folder when one by that name exists, otherwise a command on the login PATH (and `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`). A missing or non-executable file, or a PATH command that is not installed, is not a manifest error: the agent shows as not found and the plugin's row says so. |
-| `args` | Optional string array. |
-| `env` | Optional object of plain variables, named by the env-name rule below. |
-| `installHint` | Optional text shown when a PATH command is missing. |
-
-No agent field may hold a control character.
-
-### Environment
-
-Every setting type accepts an optional `env`. A setting with `env` is passed to every agent of the plugin as that
-variable: `bool` as `true` or `false`, `number` in its JSON form, `string` and `enum` as they are, `secret` read from the
-Keychain when the agent starts. A setting with no value and no default is left out. Manifest `env` entries are applied
-first, then settings override them. Two settings naming the same variable is a manifest error.
-
-Env-name rule, for the manifest `env` of an agent and for every setting `env`: upper case `[A-Z][A-Z0-9_]{0,63}`; not
-`PATH`, `HOME`, `LANG`, `TMPDIR`, `SHELL` or `USER`; no `ALLOY_`, `DYLD_` or `LD_` prefix; and none of `NODE_OPTIONS`,
-`NODE_PATH`, `PYTHONPATH`, `PYTHONSTARTUP`, `PYTHONHOME`, `PERL5LIB`, `PERL5OPT`, `RUBYOPT`, `RUBYLIB`, `BASH_ENV`,
-`ENV`, `ZDOTDIR`, `JAVA_TOOL_OPTIONS`, `GIT_EXEC_PATH` (variables that change which code runs). Breaking it is a
-manifest error naming the variable. Secret values never reach `settings.json`, history, logs or error text.
-
-### Identity
-
-A plugin agent's id is `<plugin id>/<agent id>`, for example `dev.example.myagent/local`. The New Session menu lists it
-after the built-in and custom agents as `<name> (<plugin name>)`. Settings > Agents shows it with "from <plugin name>"
-and no Edit or Remove, and it does not appear in the "Add secret" picker: its secrets are the plugin's own settings.
-
-### Approval
-
-The enable prompt lists each agent as `Runs agent: <command> <args>`, followed by `with` and its manifest `env` entries
-(`NAME=value`) and the names of the setting variables it will receive (`NAME (setting)`). It adds: "Its agents run with
-your account's file access, like other agents." Your approval covers those lines. A plugin update that changes an agent's
-command, args, manifest `env` or the set of setting variable names is switched off until you approve again; the row
-says "The commands it runs changed. Switch it off and on to approve them." Changing an agent's `name` or a setting's
-value needs no new approval. Plugins without agents are unaffected.
-
-### Lifecycle
-
-An agent exists while its plugin is enabled, approved and not switched off after crashes. Disabling or removing the plugin
-takes the agent from the menus at once. A running session of it keeps going until it ends; its next start (send,
-restart, restore) fails with "<name> is no longer available: its plugin is off or removed." History stays readable. If
-the default agent was a plugin agent that is gone, a new session uses Claude; the choice is kept and returns when the
-plugin is enabled again.
-
-### File access
-
-A plugin agent runs outside the plugin sandbox with your account's file access, like every other agent. Chat,
-permission cards, the file ledger, overlap warnings and shared notes work as for other ACP agents.
-
 ## Secret settings
 
-A setting of `type: "secret"` holds a value such as an API token: `{"key": "token", "title": "API token", "type": "secret", "env": "TODO_TOKEN"}`. `env` is required and follows the env-name rule in the Environment section above (including its deny list). A secret has no `default`.
+A setting of `type: "secret"` holds a value such as an API token: `{"key": "token", "title": "API token", "type": "secret", "env": "TODO_TOKEN"}`. `env` is required, matches `^[A-Z][A-Z0-9_]{0,63}$`, and is none of `PATH`, `HOME`, `LANG`, `TMPDIR`, `SHELL`, `USER`; it does not start with `ALLOY_`, `DYLD_` or `LD_`. A secret has no `default`.
 
-Settings shows a secret as a secure field with Save. A stored one shows "Stored in your Keychain" with Remove; the field is empty again after Save. Where there is no Keychain the row says so and nothing can be stored. The value lives only in the Keychain (service `dev.alloy.plugin-secret`, account `<plugin id>/<key>`), never in `settings.json`, in the plugin's state, in `initialize.settings` or `settings/changed`, or in any protocol message. Alloy reads it when it starts the plugin and passes it as the environment variable `env`. Alloy hides every secret value in the plugin's log. Saving or removing a secret stops the running process; it starts again with the new value at its next activation. It also restarts the plugin's running agent sessions, each at its next idle point. Removing the plugin deletes all of its secrets.
+Settings shows a secret as a secure field with Save. A stored one shows "Stored in your Keychain" with Remove; the field is empty again after Save. Where there is no Keychain the row says so and nothing can be stored. The value lives only in the Keychain (service `dev.alloy.plugin-secret`, account `<plugin id>/<key>`), never in `settings.json`, in the plugin's state, in `initialize.settings` or `settings/changed`, or in any protocol message. Alloy reads it when it starts the plugin and passes it as the environment variable `env`. Alloy hides every secret value in the plugin's log. Saving or removing a secret stops the running process; it starts again with the new value at its next activation. Removing the plugin deletes all of its secrets.

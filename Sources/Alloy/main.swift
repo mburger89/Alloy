@@ -8,14 +8,6 @@ import MetalUI
 
 StartupTrace.mark("main-entered")
 
-// `Alloy plugin check <folder>` validates a plugin and exits before any settings, window or Application Support work.
-if let code = PluginCheck.main(arguments: Array(CommandLine.arguments.dropFirst()),
-                               pathDirs: { (ClaudeLocator.loginShell().path ?? ProcessInfo.processInfo.environment["PATH"] ?? "")
-                                   .split(separator: ":").map(String.init) },
-                               output: { print($0) }) {
-    exit(code)
-}
-
 // Usage: Alloy [<project-dir> [<file-to-open>]] or Alloy <file>. A single file opens in its enclosing git
 // repository, else in its folder. Without arguments the last opened project is used, else an open-folder panel
 // asks. "/" and the home directory are never a project root.
@@ -103,11 +95,6 @@ StartupTrace.mark("workspace-created")
 // The registry and quick open, shared by the window and the menu bar. Created before the window.
 let center = CommandCenter(launcher: model)
 center.plugins = PluginCoordinator.live(appSupport: appSupport, center: center, themes: themeController)
-// "Install plugin skill" in Settings › Plugins writes to the same two skills folders as the theme skill.
-center.plugins?.skillInstallers = Dictionary(uniqueKeysWithValues: ThemeSkillTarget.allCases.map {
-    ($0, ThemeSkillInstaller(home: skillHome, target: $0, skillName: "alloy-plugin"))
-})
-center.plugins?.skillSource = PluginSkill.sourceFolder
 if let workspace = model.workspace { center.bind(workspace) }
 StartupTrace.mark("command-center-ready")
 center.standardMenuClaims = { app.standardMenuShortcuts() }

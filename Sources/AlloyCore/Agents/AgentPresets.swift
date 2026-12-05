@@ -4,15 +4,13 @@ import Foundation
 public enum AgentPresets {
     public static let all: [AgentDefinition] = [
         AgentDefinition(id: "codex", name: "Codex", command: "codex-acp",
-                        installHint: "brew install codex-acp", isPreset: true),
+                        installHint: "npm install -g @agentclientprotocol/codex-acp", isPreset: true),
         AgentDefinition(id: "gemini", name: "Gemini CLI", command: "gemini", args: ["--acp"],
-                        installHint: "brew install gemini-cli", isPreset: true),
+                        installHint: "npm install -g @google/gemini-cli", isPreset: true),
         AgentDefinition(id: "opencode", name: "OpenCode", command: "opencode", args: ["acp"],
                         installHint: "brew install opencode", isPreset: true),
         AgentDefinition(id: "goose", name: "Goose", command: "goose", args: ["acp"],
                         installHint: "brew install block-goose-cli", isPreset: true),
-        AgentDefinition(id: "hermes", name: "Hermes Agent", command: "hermes", args: ["acp"],
-                        installHint: "brew install hermes-agent", isPreset: true),
     ]
 
     /// Older Gemini CLI releases only know this flag.

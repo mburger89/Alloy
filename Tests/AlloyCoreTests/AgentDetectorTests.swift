@@ -10,7 +10,7 @@ import Testing
         }, isExecutable: { $0 == "/bin/x/codex-acp" || $0 == "/opt/homebrew/bin/opencode" }, home: "/home/me")
         let statuses = detector.detect(AgentPresets.all)
         #expect(statuses[0] == .installed(URL(fileURLWithPath: "/bin/x/codex-acp")))
-        #expect(statuses[1] == .missing(installHint: "brew install gemini-cli"))
+        #expect(statuses[1] == .missing(installHint: "npm install -g @google/gemini-cli"))
         #expect(statuses[2] == .installed(URL(fileURLWithPath: "/opt/homebrew/bin/opencode")))
         let custom = AgentDefinition(id: "c", name: "C", command: "/abs/c")
         #expect(AgentDetector(resolve: { _ in [:] }, isExecutable: { $0 == "/abs/c" }).detect([custom])
@@ -27,8 +27,6 @@ import Testing
         #expect(AgentDetector(helpRunner: { _ in nil }).launchArgs(for: gemini, executable: url) == ["--acp"])
         let goose = AgentPresets.preset(id: "goose")!
         #expect(AgentDetector(helpRunner: { _ in "x" }).launchArgs(for: goose, executable: url) == ["acp"])
-        let hermes = AgentPresets.preset(id: "hermes")!
-        #expect(AgentDetector(helpRunner: { _ in "x" }).launchArgs(for: hermes, executable: url) == ["acp"])
     }
 
     @Test func loginShellOutputParsesAndAsksOnce() {

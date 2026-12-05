@@ -248,6 +248,22 @@ import Testing
         try await window.runUntil { !self.exists(window, "command-palette-field") }
     }
 
+    @Test func theFieldStaysAtTheTopWhenNothingMatches() async throws {
+        let rig = Rig()
+        let window = try alloyWindow(rig.workspace)
+        try await open(window)
+        let before = try #require(window.element(identifier: "command-palette-field").frame).origin.y.value
+        window.typeText("zzzzqq")
+        try await window.runUntil { self.exists(window, "command-palette-empty") }
+        let empty = try #require(window.element(identifier: "command-palette-field").frame).origin.y.value
+        // Absolute tolerance: frame coordinates are floating point.
+        #expect(abs(empty - before) < 0.5)
+        for _ in 0..<6 { window.typeKey(.delete) }
+        try await window.runUntil { self.exists(window, "command-palette-row-0") }
+        let after = try #require(window.element(identifier: "command-palette-field").frame).origin.y.value
+        #expect(abs(after - before) < 0.5)
+    }
+
     @Test func oddQueriesDoNotCrash() async throws {
         let rig = Rig()
         let window = try alloyWindow(rig.workspace)
@@ -392,5 +408,79 @@ import Testing
         window.typeKey(.escape)
         try await window.runUntil { !self.exists(window, "command-palette-field") }
         #expect(!codeFocused(window, rig))
+    }
+
+    @Test func findFromThePaletteFocusesTheFindField() async throws {
+        let (rig, window) = try await focusedCodeRig()
+        try await open(window)
+        window.typeText("find")
+        try await window.runUntil { self.rowText(window, 0) != nil }
+        #expect(rowText(window, 0) == "Edit: Find\u{2026}")
+        window.typeKey(.return)
+        try await window.runUntil { self.exists(window, "find-field") }
+        try await window.runUntil { !self.exists(window, "command-palette-field") }
+        window.tick(); window.tick()
+        #expect((try? window.element(identifier: "find-field").isFocused) == true)
+        let before = rig.workspace.codeLayout.focusedGroupID
+        window.typeText("abc")
+        window.tick()
+        let field = try window.element(identifier: "find-field")
+        #expect(field.value == "abc")
+        #expect(!codeFocused(window, rig))
+        #expect(rig.workspace.codeLayout.focusedGroupID == before)
+        let doc = try String(contentsOf: rig.root.appendingPathComponent("a.txt"), encoding: .utf8)
+        #expect(doc == "x\n")
+    }
+
+    private func terminalRig() async throws -> (Rig, TestWindow, TerminalPanelStore) {
+        let rig = Rig()
+        try "x\n".write(to: rig.root.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        await rig.workspace.restoreUIState()
+        rig.workspace.setMode(.code)
+        await rig.workspace.open("a.txt")
+        let store = TerminalPanelStore(workspace: rig.workspace, spawner: ScriptedPtySpawner())
+        let window = try alloyWindow(rig.workspace, terminal: store)
+        try await window.runUntil { self.exists(window, self.codeViewID(rig)) }
+        try window.click(window.element(identifier: codeViewID(rig)))
+        try await window.runUntil { self.codeFocused(window, rig) }
+        return (rig, window, store)
+    }
+
+    @Test func newTerminalFromThePaletteFocusesTheTerminal() async throws {
+        let (rig, window, store) = try await terminalRig()
+        try await open(window)
+        window.typeText("New Terminal")
+        try await window.runUntil { self.rowText(window, 0) != nil }
+        #expect(rowText(window, 0) == "View: New Terminal")
+        window.typeKey(.return)
+        try await window.runUntil { !self.exists(window, "command-palette-field") }
+        try await window.runUntil { store.hasFocus }
+        #expect(rig.workspace.terminalVisible)
+        #expect(!codeFocused(window, rig))
+    }
+
+    @Test func newTerminalShortcutFocusesTheTerminal() async throws {
+        let (rig, window, store) = try await terminalRig()
+        window.typeKey("`", modifierFlags: [.control, .shift])
+        try await window.runUntil { store.hasFocus }
+        #expect(rig.workspace.terminalVisible)
+        #expect(!codeFocused(window, rig))
+    }
+
+    @Test func aPickedRowDoesNotRunOnALaterClose() throws {
+        let rig = Rig()
+        rig.workspace.setMode(.code)
+        let center = testCenter(for: rig.workspace)
+        let model = center.palette
+        model.show(registry: center.registry, workspace: rig.workspace)
+        let index = try #require(model.rows.firstIndex { row in
+            row.isEnabled && row.id != "view.commandPalette" && center.registry.command(id: row.id)?.descriptor.recordsRecent == true
+        })
+        let id = model.rows[index].id
+        model.run(row: index)
+        // The panel's removal never reached `.onDisappear`; the palette opens again, then closes.
+        model.show(registry: center.registry, workspace: rig.workspace)
+        model.runPending()
+        #expect(!rig.workspace.recentCommands.contains(id))
     }
 }

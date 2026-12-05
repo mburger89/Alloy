@@ -31,16 +31,12 @@ struct SessionRecord: Codable {
     var backend: SessionBackend = .claude
     /// The agent's own session id for an ACP session, so a restart can resume or load it.
     var acpSessionID: String?
-    /// The agent's display name for an ACP session, so a restored session whose plugin agent is not loaded yet still
-    /// has its name. Nil in older records.
-    var agentName: String?
 
     init(id: UUID, name: String, colorIndex: Int, hasConversation: Bool,
          cliSessionID: String? = nil, model: String? = nil, permissionMode: String? = nil,
          slashCommands: [SlashCommandInfo]? = nil, forkSource: String? = nil, forkPoint: String? = nil,
          purpose: SessionPurpose? = nil, effort: String? = nil, backend: SessionBackend = .claude,
-         acpSessionID: String? = nil, hasTurn: Bool? = nil, agentName: String? = nil) {
-        self.agentName = agentName
+         acpSessionID: String? = nil, hasTurn: Bool? = nil) {
         self.hasTurn = hasTurn
         self.backend = backend
         self.acpSessionID = acpSessionID
@@ -70,12 +66,11 @@ struct SessionRecord: Codable {
         purpose = try c.decodeIfPresent(SessionPurpose.self, forKey: .purpose)
         backend = try c.decodeIfPresent(SessionBackend.self, forKey: .backend) ?? .claude
         acpSessionID = try c.decodeIfPresent(String.self, forKey: .acpSessionID)
-        agentName = try c.decodeIfPresent(String.self, forKey: .agentName)
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, name, colorIndex, hasConversation, hasTurn, cliSessionID, model, effort, permissionMode, slashCommands
-        case forkSource, forkPoint, purpose, backend, acpSessionID, agentName
+        case forkSource, forkPoint, purpose, backend, acpSessionID
     }
 
     /// The keys a Claude record has always had; `backend` and `acpSessionID` are written only for ACP sessions.
@@ -96,7 +91,6 @@ struct SessionRecord: Codable {
         try c.encodeIfPresent(purpose, forKey: .purpose)
         if backend != .claude { try c.encode(backend, forKey: .backend) }
         try c.encodeIfPresent(acpSessionID, forKey: .acpSessionID)
-        if backend != .claude { try c.encodeIfPresent(agentName, forKey: .agentName) }
     }
 }
 
@@ -386,6 +380,8 @@ public final class Workspace {
     @ObservationIgnored public var runTerminalTask: (@MainActor (_ title: String, _ line: String) -> Void)?
     /// Run after the terminal panel hides, so its owner can drop focus state.
     @ObservationIgnored public var onTerminalHidden: (@MainActor () -> Void)?
+    /// Set by the terminal panel: a command just showed a terminal or opened a tab, and it takes keyboard focus.
+    @ObservationIgnored public var onTerminalFocusRequested: (@MainActor () -> Void)?
     /// The terminal-focus action table the tab commands consult (see `Workspace+TerminalFocus.swift`).
     @ObservationIgnored public var terminalFocusActions: TerminalFocusActions?
     /// The ids of the commands run most recently, newest first. Read when the palette opens; never observed.
@@ -520,17 +516,6 @@ public final class Workspace {
     public private(set) var detectedClaudePath: String?
     /// What `detectAgents()` found per agent id; empty until it has run.
     public internal(set) var detectedAgents: [String: AgentStatus] = [:]
-    /// The agents enabled plugins contribute, in plugin order; set through ``setPluginAgents(_:)``.
-    public private(set) var pluginAgents: [AgentDefinition] = []
-    /// The secret values of a plugin agent, read inside the detached launch preparation (off the main actor) and
-    /// merged over its environment. Set by the plugin coordinator.
-    @ObservationIgnored public var pluginAgentSecrets: @Sendable (AgentDefinition) -> [String: String] = { _ in [:] }
-    /// Whether the plugin agents are known. True unless a plugin coordinator is bound and has not yet applied its first
-    /// scan: until then a plugin agent id is not "gone", just not loaded.
-    @ObservationIgnored public private(set) var pluginAgentsReady = true
-    @ObservationIgnored private var pluginAgentWaiters: [CheckedContinuation<Void, Never>] = []
-    /// How long a launch waits for the plugin agents before it treats a plugin agent as gone.
-    @ObservationIgnored public var pluginAgentsWaitLimit: Duration = .seconds(5)
     /// Set by the app: "Add agent..." in the New Session menu opens Settings with it.
     @ObservationIgnored public var onAddAgent: (@MainActor () -> Void)?
     @ObservationIgnored private let locate: @Sendable (String?) throws -> URL
@@ -876,59 +861,6 @@ public final class Workspace {
                 if case .acp(let id) = session.backend, changedAgents.contains(id) { relaunchWhenIdle(session.id) }
             }
         }
-    }
-
-    /// A plugin coordinator is bound and has not scanned yet: launches of plugin agents wait for ``markPluginAgentsReady()``.
-    public func expectPluginAgents() { pluginAgentsReady = false }
-
-    /// The plugin coordinator applied its first scan (even one with no agents): launches held for it go on.
-    public func markPluginAgentsReady() {
-        pluginAgentsReady = true
-        let waiting = pluginAgentWaiters
-        pluginAgentWaiters = []
-        for w in waiting { w.resume() }
-    }
-
-    /// Holds until the plugin agents are known, at most `pluginAgentsWaitLimit`; returns at once when they are.
-    func waitForPluginAgents() async {
-        guard !pluginAgentsReady else { return }
-        let limit = pluginAgentsWaitLimit
-        let timer = Task { [weak self] in
-            try? await Task.sleep(for: limit)
-            self?.markPluginAgentsReady()
-        }
-        await withCheckedContinuation { pluginAgentWaiters.append($0) }
-        timer.cancel()
-    }
-
-    /// Live sessions of the plugin's agents relaunch at their next idle point (a changed secret reaches the process).
-    public func relaunchPluginAgentSessions(pluginID: String) {
-        for session in sessions where live[session.id] != nil || session.status == .starting {
-            if case .acp(let id) = session.backend, id.hasPrefix(pluginID + "/") { relaunchWhenIdle(session.id) }
-        }
-    }
-
-    /// Replaces the plugin agents. Added or changed ones are looked up again, live sessions of a changed one relaunch at
-    /// their next idle point (like a changed custom agent), and detection runs for what is new.
-    public func setPluginAgents(_ defs: [AgentDefinition]) {
-        let old = pluginAgents
-        let changed = Set(defs.filter { n in old.first { $0.id == n.id } != n }.map(\.id))
-        pluginAgents = defs
-        for id in changed { detectedAgents[id] = nil }
-        // A session restored before its plugin agent loaded carries a saved or raw name; take the definition's.
-        for session in sessions {
-            if case .acp(let id) = session.backend, let def = defs.first(where: { $0.id == id }), session.agentName != def.name {
-                session.agentName = def.name
-            }
-        }
-        for session in sessions where live[session.id] != nil || session.status == .starting {
-            if case .acp(let id) = session.backend, changed.contains(id), old.contains(where: { $0.id == id }) {
-                relaunchWhenIdle(session.id)
-            }
-        }
-        // Only for what is new: with nothing changed (an empty first scan) detection would write `detectedAgents` later
-        // for no reason, and re-evaluate the views that read it.
-        if !changed.isEmpty { track { [weak self] in await self?.detectAgents() } }
     }
 
     /// How many times the settings were written to disk; tests count drag saves with it.
@@ -1289,7 +1221,7 @@ public final class Workspace {
     }
 
     /// What to do when Claude cannot be found or started; shown with every Claude launch failure.
-    public static let claudeInstallHint = "Install Claude Code (`brew install --cask claude-code`) and run `claude` once to sign in, or set its path in Settings"
+    public static let claudeInstallHint = "Install Claude Code and run `claude` once to sign in, or set its path in Settings"
 
     /// Marks the launch failed. The reason (with `hint`, when given) is the session's status text, an error notice in
     /// its transcript, and the chat's failure row, whether or not a message was waiting.
@@ -2657,8 +2589,7 @@ public final class Workspace {
                                   cliSessionID: s.cliSessionID, model: s.model, permissionMode: s.permissionMode,
                                   slashCommands: s.slashCommands.isEmpty ? nil : s.slashCommands, forkSource: s.forkSource, forkPoint: s.forkPoint,
                                   purpose: s.purpose == .coding ? nil : s.purpose, effort: s.effort,
-                                  backend: s.backend, acpSessionID: s.acpSessionID, hasTurn: s.hasTurn,
-                                  agentName: s.backend.isACP ? s.agentName : nil)
+                                  backend: s.backend, acpSessionID: s.acpSessionID, hasTurn: s.hasTurn)
             if let i = records.firstIndex(where: { $0.id == s.id }) { records[i] = r } else { records.append(r) }
         }
         do {
@@ -2760,7 +2691,7 @@ public final class Workspace {
                             hasConversation: r.hasConversation, hasTurn: r.hasTurn, cliSessionID: r.cliSessionID,
                             model: r.model, permissionMode: r.permissionMode, forkSource: r.forkSource, forkPoint: r.forkPoint,
                             purpose: r.purpose ?? .coding, effort: r.effort, backend: r.backend,
-                            agentName: restoredAgentName(for: r), acpSessionID: r.acpSessionID)
+                            agentName: agentDisplayName(for: r.backend), acpSessionID: r.acpSessionID)
             s.status = .dormant
             // A name saved before "Alloy" was reserved.
             if Self.isReserved(r.name) {

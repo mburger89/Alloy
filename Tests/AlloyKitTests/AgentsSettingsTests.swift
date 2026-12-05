@@ -57,7 +57,7 @@ private final class ResolveLog: @unchecked Sendable {
         settle(settings)
         #expect(try text(settings, "agents-status-codex") == "Not installed")
         #expect(try text(settings, "agents-status-opencode") == "Installed")
-        #expect(try text(settings, "agents-install-codex") == "brew install codex-acp")
+        #expect(try text(settings, "agents-install-codex") == "npm install -g @agentclientprotocol/codex-acp")
         #expect(exists(settings, "agents-copy-codex"))
         #expect(!exists(settings, "agents-install-opencode"))
         // Presets are neither editable nor removable.
@@ -425,34 +425,5 @@ private final class ResolveLog: @unchecked Sendable {
         let after = await idleFrame(main)
         #expect(after <= before, "chat idle frame \(after) vs \(before)")
         #expect(after <= ViewRerunTests.steadyFrameRequests)
-    }
-
-    private static let pluginAgent = AgentDefinition(id: "dev.example.agent/local", name: "Local Plug", command: "/abs/agent",
-                                                     pluginID: "dev.example.agent", pluginName: "Agent Plugin")
-
-    @Test func pluginAgentRowShowsSourceAndNoEditRemove() async throws {
-        let rig = Rig()
-        rig.workspace.setPluginAgents([Self.pluginAgent])
-        let (_, settings) = try await open(rig)
-        let id = Self.pluginAgent.id
-        #expect(exists(settings, "agents-row-\(id)"))
-        #expect(try text(settings, "agents-source-\(id)") == "from Agent Plugin")
-        #expect(!exists(settings, "agents-edit-\(id)"))
-        #expect(!exists(settings, "agents-remove-\(id)"))
-    }
-
-    @Test func secretPickerOmitsPluginAgents() async throws {
-        let rig = try secretRig()
-        rig.workspace.setPluginAgents([Self.pluginAgent])
-        let (_, settings) = try await open(rig)
-        try await openForm(settings)
-        let picker = try settings.element(identifier: "agents-secret-agent")
-        let form = try settings.element(identifier: "agents-secret-form")
-        let inForm = try settings.elements { $0.identifier == picker.identifier || $0.identifier == form.identifier }
-        #expect(!inForm.isEmpty)
-        #expect(rig.workspace.secretAgentDefinitions().allSatisfy { $0.pluginID == nil })
-        let labels = try settings.elements { $0.label == "Local Plug" }
-        // The only place the plugin agent's name appears is its row in the list.
-        #expect(labels.allSatisfy { $0.identifier?.hasPrefix("agents-name-") == true })
     }
 }

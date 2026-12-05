@@ -55,6 +55,7 @@ final class TerminalPanelStore {
             self.manager = manager
             workspace.busyTerminalCount = { manager.busyPanes().count }
             workspace.onTerminalHidden = { [weak self] in self?.hasFocus = false }
+            workspace.onTerminalFocusRequested = { [weak self] in self?.requestTerminalFocus() }
             workspace.terminalFocusActions = TerminalFocusActions(
                 isFocused: { [weak self] in self.map { $0.workspace.mode == .code && $0.hasFocus } ?? false },
                 closeTab: { [weak self] in self?.closeActiveTab() },
@@ -212,6 +213,23 @@ final class TerminalPanelStore {
     private(set) var findFocusToken = 0
     /// Bumped to hand keyboard focus back to the terminal.
     private(set) var terminalFocusToken = 0
+    /// The pane a command just showed or opened: a view that mounts after the request sees no token change, so it takes
+    /// focus on appearing instead (`takeFocusOnAppear`).
+    private var focusOnAppearPane: UUID?
+
+    /// A command showed the terminal or opened a tab: the focused pane takes keyboard focus, whether its view exists
+    /// already (token) or mounts in the coming frame (appear).
+    func requestTerminalFocus() {
+        focusOnAppearPane = workspace.terminalLayout.active?.focusedPane
+        terminalFocusToken &+= 1
+    }
+
+    /// True once, for the pane `requestTerminalFocus` named, when its view appears.
+    func takeFocusOnAppear(_ pane: UUID) -> Bool {
+        guard focusOnAppearPane == pane else { return false }
+        focusOnAppearPane = nil
+        return true
+    }
     @ObservationIgnored private var findTask: Task<Void, Never>?
     @ObservationIgnored private var findIsFresh = true
 
@@ -402,7 +420,7 @@ extension Workspace {
         var layout = terminalLayout
         layout.toggle(defaultCwd: terminalDefaultCwd)
         terminalLayout = layout
-        if !terminalVisible { hideTerminalFocus() }
+        if terminalVisible { onTerminalFocusRequested?() } else { hideTerminalFocus() }
     }
 
     /// Returns keyboard focus to the editor group and tells the panel it lost focus.
@@ -415,6 +433,7 @@ extension Workspace {
         var layout = terminalLayout
         layout.addTab(cwd: terminalDefaultCwd)
         terminalLayout = layout
+        onTerminalFocusRequested?()
     }
 }
 

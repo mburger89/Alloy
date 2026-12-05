@@ -32,15 +32,11 @@ public struct PluginSettingSpec: Equatable, Sendable {
     public var title: String
     public var type: PluginSettingType
     public var defaultValue: JSONValue?
-    /// The environment variable the setting's value is handed to the plugin's processes as, when it names one. A secret
-    /// always does (the same name as in its type).
-    public var env: String?
-    public init(key: String, title: String, type: PluginSettingType, defaultValue: JSONValue? = nil, env: String? = nil) {
+    public init(key: String, title: String, type: PluginSettingType, defaultValue: JSONValue? = nil) {
         self.key = key
         self.title = title
         self.type = type
         self.defaultValue = defaultValue
-        self.env = env
     }
 }
 
@@ -108,7 +104,6 @@ public struct PluginContributions: Equatable, Sendable {
     public var taskCommands: [PluginTaskSpec] = []
     public var panels: [PluginPanelSpec] = []
     public var mcpTools: [PluginMCPToolSpec] = []
-    public var agents: [PluginAgentSpec] = []
     public init() {}
 }
 

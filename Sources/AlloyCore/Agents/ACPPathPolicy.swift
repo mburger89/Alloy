@@ -27,7 +27,7 @@ public struct ACPPathPolicy: Sendable {
     /// Directories whose contents change what runs on the machine or how tools behave; any path with one of these as
     /// a component is protected.
     /// Names without the leading dot (a dot directory is matched by `isProtectedDirectory`).
-    static let protectedDirectoryNames: Set<String> = ["git", "claude", "codex", "goose", "gemini", "hermes", "vscode", "cursor", "husky", "githooks"]
+    static let protectedDirectoryNames: Set<String> = ["git", "claude", "codex", "goose", "gemini", "vscode", "cursor", "husky", "githooks"]
 
     static func isProtectedDirectory(_ component: String) -> Bool {
         component.hasPrefix(".") && protectedDirectoryNames.contains(String(component.dropFirst()))

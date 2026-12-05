@@ -72,13 +72,14 @@ struct CommandPaletteView: Component, Equatable {
             }
         }
         .frame(width: Pixels(520))
-        .frame(maxHeight: Pixels(360))
+        .frame(maxHeight: Pixels(360), alignment: .top)
         .background(Color.panelFill)
         .cornerRadius(Pixels(10))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("command-palette")
         // Inside the content that goes away: focus returns to what had it before the palette opened.
         .restoresFocusOnDismiss()
+        .onDisappear { model.runPending() }
     }
 }
 

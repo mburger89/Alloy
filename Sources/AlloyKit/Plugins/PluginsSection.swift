@@ -29,7 +29,6 @@ struct PluginsSection: Component {
             HStack(spacing: Pixels(8)) {
                 Button("Install\u{2026}") { install() }.accessibilityIdentifier("settings.plugins.install")
             }
-            PluginSkillControls(coordinator: coordinator)
             HStack(spacing: Pixels(8)) {
                 TextField("Git URL", text: $gitURL).accessibilityIdentifier("settings.plugins.install-git-url")
                 TextField("Tag", text: $gitTag).accessibilityIdentifier("settings.plugins.install-git-tag")
@@ -339,14 +338,6 @@ struct PluginRowView: Component {
             ForEach(Array(row.commandsToRun.enumerated()), id: \.offset) { index, command in
                 Text(verbatim: "Runs: \(command)").font(size: 11).foregroundColor(.mutedInk)
                     .accessibilityIdentifier("settings.plugins.enable-runs.\(id).\(index)")
-            }
-            ForEach(Array(row.agentsToRun.enumerated()), id: \.offset) { index, line in
-                Text(verbatim: "Runs agent: \(line)").font(size: 11).foregroundColor(.mutedInk)
-                    .accessibilityIdentifier("settings.plugins.enable-runs-agent.\(id).\(index)")
-            }
-            if row.runsAgents {
-                Text("Its agents run with your account's file access, like other agents.").font(size: 11).foregroundColor(.mutedInk)
-                    .accessibilityIdentifier("settings.plugins.enable-runs-agents-access.\(id)")
             }
             HStack(spacing: Pixels(8)) {
                 Button("Enable and grant") { confirmEnable() }.accessibilityIdentifier("settings.plugins.enable-confirm.\(id)")

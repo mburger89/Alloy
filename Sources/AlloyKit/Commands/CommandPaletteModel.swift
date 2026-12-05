@@ -46,6 +46,8 @@ final class CommandPaletteModel {
     /// The recents as they were at show, newest first: every empty-query rank uses this order.
     @ObservationIgnored private var storedRecents: [String] = []
     @ObservationIgnored private weak var registry: CommandRegistry?
+    /// The command a row picked, waiting for the panel to leave the screen.
+    @ObservationIgnored private var pendingID: String?
 
     /// The one call that turns a chord into text for the shortcut column: MetalUI's own display text for the chord's
     /// `KeyboardShortcut`. Run once per command when the palette opens, never per frame or keystroke.
@@ -75,6 +77,8 @@ final class CommandPaletteModel {
         titles = entries.map(\.displayTitle)
         query = ""
         selected = 0
+        // A row picked before a removal that never fired `.onDisappear` must not run on a later close.
+        pendingID = nil
         isShowing = true
         rank()
     }
@@ -114,10 +118,20 @@ final class CommandPaletteModel {
     /// that it is still there and enabled (a stale row just closes the palette).
     func run(row index: Int) {
         guard rows.indices.contains(index) else { hide(); return }
-        let id = rows[index].id
-        let registry = registry
+        // A disabled row only closes the palette (its flag is the one the user saw when the palette opened).
+        pendingID = rows[index].isEnabled ? rows[index].id : nil
         hide()
-        registry?.run(id: id)
+    }
+
+    /// Runs the command a row picked, once the panel has left the frame (its `.onDisappear`). By then the frame that
+    /// dropped the palette's field has restored focus (`.restoresFocusOnDismiss()`), so the command meets the focus a
+    /// keyboard shortcut would and any focus it claims is applied after, not before, that restore.
+    func runPending() {
+        guard let id = pendingID else { return }
+        pendingID = nil
+        // Enabled as of opening, not now: on the frame that removed the panel the code view's focus change has not
+        // reached `focusedCodePane` yet, so a command that needs the editor's focus (Find) would read disabled.
+        registry?.run(id: id, checkingEnabled: false)
     }
 
     private func rank() {

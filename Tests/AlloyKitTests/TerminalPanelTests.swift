@@ -318,7 +318,7 @@ import Testing
 
     @Test func commandTIsDisabledWhenNoTerminalFocused() async throws {
         let (rig, window, store) = try await codeWindowWithStore()
-        store.toggle(); settle(window)
+        rig.workspace.showTerminalWithoutFocus(); settle(window)
         let registry = testCenter(for: rig.workspace).registry
         #expect(registry.command(id: "tab.new")?.descriptor.menuID == "file-new-terminal-tab")
         #expect(registry.command(id: "tab.new")?.descriptor.title == "New Terminal Tab")

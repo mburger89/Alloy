@@ -1,9 +1,0 @@
-{
-  "id": "dev.example.theme",
-  "name": "Example Theme",
-  "version": "1.0.0",
-  "description": "A colour theme.",
-  "contributes": {
-    "themes": [{ "path": "themes/example.json" }]
-  }
-}

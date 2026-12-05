@@ -18,7 +18,7 @@ import Testing
         await rig.workspace.restoreUIState()
         rig.workspace.setMode(.code)
         let store = TerminalPanelStore(workspace: rig.workspace, spawner: spawner, environment: ["SHELL": "/bin/sh"])
-        rig.workspace.toggleTerminal()
+        rig.workspace.showTerminalWithoutFocus()
         let window = try alloyWindow(rig.workspace, terminal: store)
         for _ in 0..<ticks { window.tick() }
         return (rig, window, store, spawner)

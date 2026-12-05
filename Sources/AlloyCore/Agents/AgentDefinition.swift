@@ -33,17 +33,11 @@ public struct AgentDefinition: Codable, Sendable, Equatable, Identifiable {
     public var secretNames: [String]
     public var installHint: String?
     public var isPreset: Bool
-    /// The plugin that contributes this agent (nil for presets and custom agents).
-    public var pluginID: String?
-    /// The contributing plugin's display name, shown beside the agent's name in menus.
-    public var pluginName: String?
 
     public init(id: String, name: String, command: String, args: [String] = [], env: [EnvVar] = [],
-                secretNames: [String] = [], installHint: String? = nil, isPreset: Bool = false,
-                pluginID: String? = nil, pluginName: String? = nil) {
+                secretNames: [String] = [], installHint: String? = nil, isPreset: Bool = false) {
         self.id = id; self.name = name; self.command = command; self.args = args; self.env = env
         self.secretNames = secretNames; self.installHint = installHint; self.isPreset = isPreset
-        self.pluginID = pluginID; self.pluginName = pluginName
     }
 
     /// Refuses a plain variable whose name looks like a credential.
@@ -55,8 +49,6 @@ public struct AgentDefinition: Codable, Sendable, Equatable, Identifiable {
     /// `secretNames`). A denied or unavailable Keychain, or a secret that was
     /// never set, never throws: the variable is left out and named in `missing`.
     public func resolveEnvironment(store: AgentSecretStore) -> (env: [String: String], missing: [String]) {
-        // A plugin agent's env was checked when its manifest loaded; its secrets come from the plugin, not this store.
-        if pluginID != nil { return (Dictionary(env.map { ($0.name, $0.value) }, uniquingKeysWith: { $1 }), []) }
         var out: [String: String] = [:], missing: [String] = []
         for v in env where !EnvVar.looksSecret(v.name) { out[v.name] = v.value }
         // The store is the source of truth for names; `secretNames` (older custom definitions) is merged in.

@@ -1,4 +1,3 @@
-import AlloyACP
 import AlloyCore
 @testable import AlloyKit
 import AlloyTestSupport
@@ -157,8 +156,7 @@ final class Rig {
 
     /// `followEdits` is off by default: the UI tests drive the panel by hand and expect it to stay where they put it.
     init(followEdits: Bool = false, branch: String? = nil, agents: [AgentDefinition]? = nil, defaultAgentID: String? = nil,
-         secrets: any AgentSecretStore = InMemorySecretStore(), detector customDetector: AgentDetector? = nil,
-         realACP: Bool = false) {
+         secrets: any AgentSecretStore = InMemorySecretStore(), detector customDetector: AgentDetector? = nil) {
         self.secrets = secrets
         var settings = AlloySettings()
         settings.followEdits = followEdits
@@ -175,8 +173,6 @@ final class Rig {
         // every listed command counts as installed. Without, the workspace is exactly what the Claude-only tests had.
         var acpFactory: ACPTransportFactory?
         if agents != nil { acpFactory = { _ in bag.make() } }
-        // `realACP` launches ACP agents as actual processes (for the tests that run a fake agent end to end).
-        if realACP { acpFactory = { ACPTransport(configuration: $0) } }
         let definitions = agents ?? AgentPresets.all
         let found: @Sendable ([String]) -> [String: String] = { names in
             var out: [String: String] = [:]
@@ -224,4 +220,14 @@ func descendants(of element: TestElement, in window: TestWindow) -> [TestElement
         stack.append(contentsOf: e.children.reversed())
     }
     return out
+}
+
+extension Workspace {
+    /// Shows the terminal as `toggleTerminal()` did before it took keyboard focus: for tests whose subject starts from
+    /// an unfocused terminal.
+    func showTerminalWithoutFocus() {
+        var layout = terminalLayout
+        layout.toggle(defaultCwd: terminalDefaultCwd)
+        terminalLayout = layout
+    }
 }

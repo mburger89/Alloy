@@ -215,14 +215,7 @@ public struct AlloySettings: Codable, Equatable, Sendable {
 
     private struct LossyAgent: Decodable {
         var value: AgentDefinition?
-        /// A custom agent is never a plugin's: a plugin claim in the file is cleared (it would earn that plugin's
-        /// secrets) and an id with "/" (the plugin separator) is dropped.
-        init(from decoder: Decoder) throws {
-            guard var def = try? AgentDefinition(from: decoder), !def.id.contains("/") else { return }
-            def.pluginID = nil
-            def.pluginName = nil
-            value = def
-        }
+        init(from decoder: Decoder) throws { value = try? AgentDefinition(from: decoder) }
     }
 
     private struct LossyOverride: Decodable {

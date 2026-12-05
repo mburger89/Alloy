@@ -212,7 +212,7 @@ public struct PluginGitInstaller: Sendable {
         let job = paths.staging.appendingPathComponent(UUID().uuidString)
         defer { try? fm.removeItem(at: job) }
         let (cloned, commit) = try await clone(url: url, tag: tag, into: job)
-        let copy = PluginInstaller.namedAfterItsID(cloned)
+        let copy = Self.namedAfterItsID(cloned)
         let manifest = try installer.validate(copy)
         if let existing = installed[manifest.id] {
             guard case .git(let oldURL, _, _) = existing.source, oldURL == url else { throw .alreadyInstalled(from: existing.source) }
@@ -236,6 +236,17 @@ public struct PluginGitInstaller: Sendable {
         let commit = String(decoding: head.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !commit.isEmpty else { throw .git("no commit") }
         return (copy, commit)
+    }
+
+    /// A manifest's id must equal its folder's name, so the checkout is renamed to the id its manifest declares (an unusable
+    /// id leaves the name alone and fails validation).
+    private static func namedAfterItsID(_ checkout: URL) -> URL {
+        guard let data = try? Data(contentsOf: checkout.appendingPathComponent("alloy-plugin.json")),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let id = object["id"] as? String,
+              !id.isEmpty, !id.contains("/"), !id.hasPrefix("."), !id.contains("..") else { return checkout }
+        let renamed = checkout.deletingLastPathComponent().appendingPathComponent(id)
+        guard (try? FileManager.default.moveItem(at: checkout, to: renamed)) != nil else { return checkout }
+        return renamed
     }
 
     private static func check(_ result: GitResult) throws(PluginInstallError) {
@@ -293,7 +304,7 @@ public struct PluginGitInstaller: Sendable {
         let job = paths.staging.appendingPathComponent(UUID().uuidString)
         defer { try? fm.removeItem(at: job) }
         let (checkout, cloned) = try await clone(url: url, tag: tag, into: job)
-        let copy = PluginInstaller.namedAfterItsID(checkout)
+        let copy = Self.namedAfterItsID(checkout)
         guard cloned == commit else { throw .git("the tag moved since the check") }
         let manifest = try installer.validate(copy)
         guard manifest.id == id else { throw .io("the update is for \(manifest.id), not \(id)") }

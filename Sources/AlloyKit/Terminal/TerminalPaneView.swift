@@ -85,7 +85,10 @@ struct TerminalPaneView: Component, Equatable {
             }
         }
         .focused($paneFocused)
-        .onAppear { store?.clipboard = clipboard }
+        .onAppear {
+            store?.clipboard = clipboard
+            if store?.takeFocusOnAppear(paneID) == true { paneFocused = true }
+        }
         .onChange(of: store?.terminalFocusToken ?? 0) { _, _ in paneFocused = true }
         .onChange(of: paneFocused) { _, now in store?.paneDidChangeFocus(paneID, focused: now) }
         .accessibilityElement(children: .contain)

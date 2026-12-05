@@ -112,9 +112,11 @@ public final class CommandRegistry {
     }
 
     /// Runs the command unless it is missing or disabled; counts it as recent when it records recents. Returns whether it ran.
+    /// `checkingEnabled: false` skips the disabled check for a caller that already knows the answer (the palette, whose
+    /// own focus makes focus-dependent commands read as disabled while it is up).
     @discardableResult
-    public func run(id: String) -> Bool {
-        guard let command = command(id: id), command.isEnabled() else { return false }
+    public func run(id: String, checkingEnabled: Bool = true) -> Bool {
+        guard let command = command(id: id), !checkingEnabled || command.isEnabled() else { return false }
         let body = command.run
         body()
         if command.descriptor.recordsRecent, let ws = workspace() { ws.noteCommandRun(id: id) }
