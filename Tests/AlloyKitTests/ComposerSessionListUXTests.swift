@@ -55,8 +55,9 @@ import Testing
         #expect(try window.element(identifier: "effort-menu").label == "Effort")
     }
 
-    /// MetalUI's `Menu` appends its own chevron to the label, so a label with a glyph of its own shows two ("\u{22EF} \u{2304}").
-    /// One chevron and nothing else is a narrow button.
+    /// MetalUI's `Menu` appends " \u{2304}" to its label unless `.menuIndicator(.hidden)` (MetalUI #483, MN-AV). The session row's menu is
+    /// the "\u{22EF}" glyph alone (one glyph drawn in its frame), and the New Session menu is its chevron image alone (one image, no glyph).
+    /// Either is a narrow button.
     @Test func menuLabelsDoNotAddASecondChevron() async throws {
         let rig = Rig(agents: [uiFake])
         await rig.workspace.detectAgents()
@@ -64,8 +65,23 @@ import Testing
         let window = try alloyWindow(rig.workspace)
         for id in ["new-session-menu", "session-menu-\(s.id.uuidString)"] {
             let width = try window.element(identifier: id).frame.size.width.value
-            #expect(width <= 44, "\(id) is \(width) wide: a label glyph plus the Menu's own chevron")
+            // The session row's "\u{22EF}" label is 45 wide; a doubled chevron would be about 59, so 46 still catches it.
+            let limit: Float = id == "new-session-menu" ? 44 : 46
+            #expect(width <= limit, "\(id) is \(width) wide: a label glyph plus the Menu's own chevron")
         }
+        func inside(_ id: String) throws -> (glyphs: Int, images: Int) {
+            let f = try window.element(identifier: id).frame
+            let x0 = Double(f.origin.x.value), y0 = Double(f.origin.y.value)
+            let x1 = x0 + Double(f.size.width.value), y1 = y0 + Double(f.size.height.value)
+            func within(_ b: MUIBounds) -> Bool {
+                Double(b.origin.x) >= x0 && Double(b.origin.x) < x1 && Double(b.origin.y) >= y0 && Double(b.origin.y) < y1
+            }
+            return (window.allGlyphs.filter { within($0.bounds) }.count, window.allImages.filter { within($0.bounds) }.count)
+        }
+        let row = try inside("session-menu-\(s.id.uuidString)")
+        #expect(row.glyphs == 1 && row.images == 0, "the session menu is the \u{22EF} alone, no \u{2304}: \(row)")
+        let new = try inside("new-session-menu")
+        #expect(new.glyphs == 0 && new.images == 1, "the New Session menu is one chevron image, no appended \u{2304}: \(new)")
     }
 
     /// The "..." button of a row that is not selected is not filled like a pressed button.

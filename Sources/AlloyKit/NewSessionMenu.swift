@@ -19,9 +19,9 @@ struct NewSessionMenu: Component {
         Menu {
             items(agents, closed: closed)
         } label: {
-            // MetalUI's Menu appends its own chevron to the label, so the label has none (two read "\u{2304} \u{2304}").
-            Text(verbatim: "").foregroundColor(.mutedInk).padding(Pixels(4))
+            Image(systemName: "chevron.down").font(.system(size: 10)).foregroundColor(.mutedInk).padding(Pixels(4))
         }
+        .menuIndicator(.hidden)   // the image is the one chevron; MetalUI's Menu would append a second (MN-AV)
         .help("New session with\u{2026}")
         .accessibilityLabel("New session with an agent")
         .accessibilityIdentifier("new-session-menu")

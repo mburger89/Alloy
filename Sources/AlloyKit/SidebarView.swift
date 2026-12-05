@@ -189,13 +189,13 @@ struct SessionRow: Component {
                 Divider()
                 Button("Close Session") { workspace.requestClose(id) }
                     .accessibilityIdentifier("session-close-\(id.uuidString)")
-                // MetalUI's menu draws a destructive role like any other item (see the W6 note on the missing red).
+                // SwiftUI draws a destructive menu item plainly too, so MetalUI's plain row matches it (MetalUI ruling MN-AW).
                 Button("Delete Session\u{2026}", role: .destructive) { workspace.requestDelete(id) }
                     .accessibilityIdentifier("session-delete-\(id.uuidString)")
             } label: {
-                // MetalUI's Menu appends its own chevron to the label; an ellipsis too made "\u{22EF} \u{2304}".
-                Text(verbatim: "").foregroundColor(.mutedInk).padding(Pixels(4))
+                Text(verbatim: "\u{22EF}").foregroundColor(.mutedInk).padding(Pixels(4))
             }
+            .menuIndicator(.hidden)   // the glyph alone; MetalUI's Menu would append " \u{2304}" (MN-AV)
             .background(Color.clear)   // not MetalUI's filled button chrome, which reads as pressed on an unselected row
             .accessibilityLabel("Session menu")
             .accessibilityIdentifier("session-menu-\(id.uuidString)")
