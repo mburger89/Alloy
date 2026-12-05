@@ -175,6 +175,15 @@ import Testing
         #expect(t.rig.workspace.settings.theme == "dracula")
     }
 
+    @Test func sliderTracksStartAtTheSameX() async throws {
+        let t = try await setup()
+        defer { t.controller.stop() }
+        let ids = ["settings-appearance-gutter", "settings-appearance-corners", "settings-appearance-control-opacity",
+                   "settings-appearance-see-through"]
+        let xs = try ids.map { try t.settings.element(identifier: $0).frame.minX.value }
+        #expect(Set(xs.map { ($0 * 2).rounded() }).count == 1, "slider tracks start at \(xs)")
+    }
+
     @Test func sliderChangeKeepsDocumentAndFocus() async throws {
         let t = try await setup(openFile: true)
         defer { t.controller.stop() }

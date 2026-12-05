@@ -44,8 +44,13 @@ public final class Session: Identifiable {
     public internal(set) var redundantReads = 0
     public internal(set) var inputTokens: Int = 0
     public internal(set) var outputTokens: Int = 0
-    /// Total tokens processed: input + cache creation + cache read + output, summed per `result` (the sidebar's "tok").
+    /// New tokens: uncached input + cache creation + output (cache reads are left out, they count the same context again
+    /// every turn). Summed per `result`, and moved during a turn by the stream's usage events (the sidebar's "tok").
     public internal(set) var totalTokens: Int = 0
+    /// `totalTokens` before the running turn, and that turn's new tokens so far by API message id.
+    private var tokensBeforeTurn = 0
+    private var liveTurn: [String: (input: Int, creation: Int, output: Int)] = [:]
+    private var liveMessageID: String?
     public internal(set) var model: String?
     /// What runs this session (fixed for its lifetime).
     public let backend: SessionBackend
@@ -87,6 +92,10 @@ public final class Session: Identifiable {
     /// Publicly settable because the composer (AlloyKit) resets it after opening the menu.
     public var requestModelPicker = false
     private var allCommands: [SlashCommandInfo] = []
+
+    /// Messages Stop took back out of the queue, for the composer to put in its field. Publicly settable because the
+    /// composer (AlloyKit) empties it once it has taken them.
+    public var recalledMessages: [String] = []
 
     /// Ids of this session's user messages that still wait behind a running turn.
     public var queued: [UUID] {
@@ -209,6 +218,16 @@ public final class Session: Identifiable {
                     // The agent's running total for this process; earlier processes of the session are the base.
                     if let cost = u.cost, u.currency == nil || u.currency == "USD" { costUSD = costBase + cost }
                 }
+            case .usageUpdate(let id, let input, let creation, let output):
+                guard !backend.isACP else { break }
+                if let id { liveMessageID = id }
+                guard let key = liveMessageID else { break }
+                var live = liveTurn[key] ?? (0, 0, 0)
+                if let input { live.input = input }
+                if let creation { live.creation = creation }
+                if let output { live.output = output }
+                liveTurn[key] = live
+                totalTokens = tokensBeforeTurn + liveTurn.values.reduce(0) { $0 + $1.input + $1.creation + $1.output }
             case .assistantBlock:
                 // Assigning an equal value still wakes observers; a streamed chunk must not rerun what only reads `status`.
                 if status != .working { status = .working }
@@ -220,7 +239,10 @@ public final class Session: Identifiable {
                 if status == .awaitingPermission, !hasPendingPermission { status = .working }
             case .result(let r):
                 costUSD = costBase + r.costUSD; inputTokens += r.inputTokens; outputTokens += r.outputTokens
-                totalTokens += r.inputTokens + r.cacheCreationTokens + r.cacheReadTokens + r.outputTokens
+                // The result is the turn's total, so it replaces what the stream showed so far.
+                tokensBeforeTurn += r.inputTokens + r.cacheCreationTokens + r.outputTokens
+                totalTokens = tokensBeforeTurn
+                liveTurn = [:]; liveMessageID = nil
                 status = .idle; hasConversation = true; hasTurn = true
             default: break
             }

@@ -229,6 +229,18 @@ import Testing
         await rig.workspace.stopAll()
     }
 
+    @Test func terminalFieldsAndCursorControlHaveLabels() async throws {
+        let rig = Rig()
+        let main = try alloyWindow(rig.workspace)
+        let window = try await open(main)
+        let labels = ["shell": "Login shell", "font-size": "Editor size", "scrollback": "Scrollback lines", "cursor": "Cursor"]
+        for (key, text) in labels.sorted(by: { $0.key < $1.key }) {
+            let e = try window.element(identifier: "settings-terminal-\(key)-label")
+            #expect((e.value ?? e.label) == text)
+        }
+        await rig.workspace.stopAll()
+    }
+
     @Test func rereadStatShowsOnlyWhenNonZero() async throws {
         let rig = Rig()
         let a = await rig.workspace.newSession(name: "A")
@@ -267,12 +279,12 @@ import Testing
         let rig = Rig()
         let window = try alloyWindow(rig.workspace)
         let stats = try window.element(identifier: "knowledge-stats")
-        #expect((stats.value ?? stats.label) == "Notes used 0\u{00D7} \u{00B7} 0 repeat reads")
+        #expect((stats.value ?? stats.label) == "Notes answered 0\u{00D7} \u{00B7} 0 repeat reads")
         rig.workspace.notesServed = 3
         rig.workspace.redundantReads = 5
         try await window.runUntil {
             ((try? window.element(identifier: "knowledge-stats"))?.value ?? (try? window.element(identifier: "knowledge-stats"))?.label)
-                == "Notes used 3\u{00D7} \u{00B7} 5 repeat reads"
+                == "Notes answered 3\u{00D7} \u{00B7} 5 repeat reads"
         }
     }
 

@@ -17,6 +17,8 @@ struct TerminalPaneView: Component, Equatable {
     var store: TerminalPanelStore?
     /// True while any focusable descendant (the `TerminalView`) holds focus (MetalUI focus-within on a plain container).
     @FocusState private var paneFocused: Bool
+    /// Tells this mount of the pane from the next one (a split remounts it).
+    @State private var viewID = UUID()
     @Environment(\.clipboard) private var clipboard
 
     nonisolated static func == (a: Self, b: Self) -> Bool {
@@ -90,7 +92,9 @@ struct TerminalPaneView: Component, Equatable {
             if store?.takeFocusOnAppear(paneID) == true { paneFocused = true }
         }
         .onChange(of: store?.terminalFocusToken ?? 0) { _, _ in paneFocused = true }
-        .onChange(of: paneFocused) { _, now in store?.paneDidChangeFocus(paneID, focused: now) }
+        .onChange(of: paneFocused) { _, now in store?.paneDidChangeFocus(paneID, focused: now, view: viewID) }
+        // A remount (a split) drops the focus without a blur report.
+        .onDisappear { store?.paneViewDisappeared(paneID, view: viewID) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("terminal-pane-\(paneID.uuidString)")
     }

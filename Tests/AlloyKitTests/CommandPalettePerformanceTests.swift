@@ -141,7 +141,10 @@ import Testing
             let (results, work) = FuzzyMatch.topIndicesCounting(query: query, in: titles, limit: 50)
             let units = query.unicodeScalars.filter { !$0.properties.isWhitespace }.count
             let bound = titles.reduce(0) { $0 + units * $1.utf8.count }
-            #expect(work.candidatesScored == titles.count, "\(query): every candidate is considered")
+            let words = query.split(separator: " ").count
+            // One call per candidate, plus one per word for the candidates that only match in any order.
+            #expect(work.candidatesScored >= titles.count && work.candidatesScored <= titles.count * (words > 1 ? 1 + words : 1),
+                    "\(query): \(work.candidatesScored) scorer calls")
             #expect(work.cellsEvaluated <= bound, "\(query): \(work.cellsEvaluated) cells beyond the bound \(bound)")
             #expect(results.count <= 50)
             // Same results as the plain call.
@@ -149,6 +152,26 @@ import Testing
             #expect(plain.map(\.index) == results.map(\.index))
             if query == "xyz" { #expect(results.isEmpty && work.cellsEvaluated == 0) }
             #expect(results.prefix(3).map(\.index) == top, "\(query): top three")
+        }
+    }
+
+    /// The palette's real path: `titleStart` given, and a query whose words match out of order, so a failed title
+    /// attempt falls through to a second attempt on the whole display title. Every scorer call is counted, none hidden.
+    @Test func rankingWithTitleStartAndAnyOrderFallbackPinsTheRealPerCandidateCost() {
+        let titles = (0..<2_000).map { "Category \($0 % 17): Do Something Number \($0) With Words" }
+        let starts = titles.map { $0.utf8.count - $0.split(separator: ":", maxSplits: 1)[1].dropFirst().utf8.count }
+        let titleStart: (Int) -> Int = { starts[$0] }
+        // Words in reverse order: no single run, so every candidate fails the title attempt and then the full one.
+        for query in ["words number", "number do"] {
+            let tokens = query.split(separator: " ").count
+            let (results, work) = FuzzyMatch.topIndicesCounting(query: query, in: titles, limit: 50, titleStart: titleStart)
+            #expect(!results.isEmpty, "\(query) matches in any order")
+            let perAttempt = 1 + tokens
+            #expect(work.candidatesScored > titles.count, "\(query): the fallback's scorer calls are counted")
+            #expect(work.candidatesScored <= titles.count * 2 * perAttempt, "\(query): \(work.candidatesScored) scorer calls")
+            let units = query.unicodeScalars.filter { !$0.properties.isWhitespace }.count
+            let bound = titles.reduce(0) { $0 + 4 * units * $1.utf8.count }
+            #expect(work.cellsEvaluated <= bound, "\(query): \(work.cellsEvaluated) cells beyond the bound \(bound)")
         }
     }
 }

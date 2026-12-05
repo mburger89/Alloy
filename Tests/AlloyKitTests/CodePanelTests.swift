@@ -271,8 +271,12 @@ func emitEdit(_ rig: Rig, old: String, new: String, toolUseID: String) async thr
     }
 
     @Test func diffModeToggleSetsDocumentMode() async throws {
+        defer { UserDefaults.standard.removeObject(forKey: "MetalUI.SplitView.alloy-main") }
         let (rig, _) = try await editedRig()
         let window = try await opened(rig)
+        // Side by side needs a pane wide enough for two columns.
+        try window.widenFilePanel(to: 495)
+        for _ in 0..<4 { window.tick() }
         let doc = try #require(rig.workspace.document("login.swift"))
         #expect(rig.workspace.presentation(of: doc.path, in: .chat) == .inline)
         try window.click(segment("Side by side", in: window))
@@ -445,8 +449,11 @@ func emitEdit(_ rig: Rig, old: String, new: String, toolUseID: String) async thr
     }
 
     @Test func contextMenuSideBySideTogglesTheDiffMode() async throws {
+        defer { UserDefaults.standard.removeObject(forKey: "MetalUI.SplitView.alloy-main") }
         let (rig, _) = try await editedRig()
         let window = try await opened(rig)
+        try window.widenFilePanel(to: 495)
+        for _ in 0..<4 { window.tick() }
         let id = try await contextMenu(rig, window)
         let doc = try #require(rig.workspace.document("login.swift"))
         #expect(rig.workspace.presentation(of: doc.path, in: .chat) == .inline)

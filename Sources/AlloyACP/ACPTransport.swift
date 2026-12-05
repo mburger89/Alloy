@@ -641,7 +641,7 @@ public actor ACPTransport: LocalProcessTransport {
                 return
             }
             try await setConfigOption(option.id, model, conn)
-        case .setEffort, .initialize: break
+        case .setEffort, .initialize, .cancelAsyncMessage: break
         }
     }
 

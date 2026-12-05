@@ -15,10 +15,12 @@ struct NewSessionMenu: Component {
     var content: some ElementGroup {
         let workspace = workspace
         let agents = workspace.installedAgents
+        let closed = workspace.closedSessions
         Menu {
-            items(agents)
+            items(agents, closed: closed)
         } label: {
-            Image(systemName: "chevron.down").font(.system(size: 10)).foregroundColor(.mutedInk).padding(Pixels(4))
+            // MetalUI's Menu appends its own chevron to the label, so the label has none (two read "\u{2304} \u{2304}").
+            Text(verbatim: "").foregroundColor(.mutedInk).padding(Pixels(4))
         }
         .help("New session with\u{2026}")
         .accessibilityLabel("New session with an agent")
@@ -27,12 +29,22 @@ struct NewSessionMenu: Component {
     }
 
     @MenuContentBuilder
-    private func items(_ agents: [AgentMenuEntry]) -> some MenuContent {
+    private func items(_ agents: [AgentMenuEntry], closed: [ClosedSession]) -> some MenuContent {
         Button("Claude") { workspace.startNewSession(backend: .claude) }
             .accessibilityIdentifier("new-session-claude")
         for agent in agents {
             Button(agent.name) { workspace.startNewSession(backend: .acp(agentID: agent.id)) }
                 .accessibilityIdentifier("new-session-agent-\(agent.id)")
+        }
+        if !closed.isEmpty {
+            Divider()
+            Menu("Closed Sessions") {
+                for c in closed {
+                    Button(c.name) { workspace.reopenSession(c.id) }
+                        .accessibilityIdentifier("closed-session-\(c.id.uuidString)")
+                }
+            }
+            Divider()
         }
         Button("Add agent\u{2026}") { workspace.onAddAgent?() }
             .accessibilityIdentifier("new-session-add-agent")

@@ -40,20 +40,30 @@ public enum FuzzyMatch {
         let q = queryUnits(query)
         if q.isEmpty { return (0, []) }
         var work = Work()
-        return scoreWords(q, Array(candidate.utf8), &work)
+        return scoreAnyOrder(q, queryTokens(query), Array(candidate.utf8), &work)
     }
+
+    private static let anyOrderPenalty = 300
+
+    /// Added to a command whose whole match lies in its title, so a match there outranks one that reaches into the category.
+    public static let titleBonus = 1000
 
     /// The best `limit` candidates by `scoreWords`, best first; ties go to the shorter candidate, then the lower index.
     /// `bonus(index)` is added to each match's score. An empty query returns candidates in input order.
+    ///
+    /// A query of several words that does not match as one run also matches when each word matches on its own, in any
+    /// order. With `titleStart`, a candidate whose title (from that UTF-8 offset on) matches by itself scores
+    /// `titleBonus` above one that needs its category prefix.
     public static func topIndices(
-        query: String, in candidates: [String], limit: Int, bonus: ((Int) -> Int)? = nil
+        query: String, in candidates: [String], limit: Int, bonus: ((Int) -> Int)? = nil, titleStart: ((Int) -> Int)? = nil
     ) -> [(index: Int, score: Int, matched: [Range<Int>])] {
-        topIndicesCounting(query: query, in: candidates, limit: limit, bonus: bonus).results
+        topIndicesCounting(query: query, in: candidates, limit: limit, bonus: bonus, titleStart: titleStart).results
     }
 
     /// What one ranking did, for tests that bound work instead of time.
     package struct Work: Equatable {
-        /// Candidates handed to the scorer.
+        /// Calls of the word scorer: one per candidate, plus one per word of a multi-word query that falls back to any order,
+        /// plus the second attempt on the whole display title when the title-first attempt fails.
         package var candidatesScored: Int = 0
         /// Dynamic-programming cells visited (query unit x candidate unit).
         package var cellsEvaluated: Int = 0
@@ -61,7 +71,7 @@ public enum FuzzyMatch {
 
     /// `topIndices` plus a count of the work it did. Same results.
     package static func topIndicesCounting(
-        query: String, in candidates: [String], limit: Int, bonus: ((Int) -> Int)? = nil
+        query: String, in candidates: [String], limit: Int, bonus: ((Int) -> Int)? = nil, titleStart: ((Int) -> Int)? = nil
     ) -> (results: [(index: Int, score: Int, matched: [Range<Int>])], work: Work) {
         var work = Work()
         guard limit > 0 else { return ([], work) }
@@ -69,11 +79,16 @@ public enum FuzzyMatch {
         if q.isEmpty {
             return (candidates.indices.prefix(limit).map { (index: $0, score: bonus?($0) ?? 0, matched: []) }, work)
         }
+        let tokens = queryTokens(query)
         var out: [(index: Int, score: Int, matched: [Range<Int>], len: Int)] = []
         for (i, cand) in candidates.enumerated() {
             if i & 4095 == 0, Task.isCancelled { return ([], work) }
             let bytes = Array(cand.utf8)
-            if let r = scoreWords(q, bytes, &work) {
+            if let ts = titleStart?(i), ts > 0, ts < bytes.count,
+               let t = scoreAnyOrder(q, tokens, Array(bytes[ts...]), &work) {
+                let shifted = t.matched.map { ($0.lowerBound + ts)..<($0.upperBound + ts) }
+                out.append((i, t.score + titleBonus + (bonus?(i) ?? 0), shifted, bytes.count))
+            } else if let r = scoreAnyOrder(q, tokens, bytes, &work) {
                 out.append((i, r.score + (bonus?(i) ?? 0), r.matched, bytes.count))
             }
         }
@@ -91,6 +106,37 @@ public enum FuzzyMatch {
             if sc.properties.isWhitespace { return nil }
             return Array(String(sc).utf8).map(lower)
         }
+    }
+
+    /// The query's words (split on whitespace), each as scalar units; empty when the query has fewer than two words.
+    private static func queryTokens(_ query: String) -> [[[UInt8]]] {
+        let words = query.split(whereSeparator: { $0.unicodeScalars.allSatisfy(\.properties.isWhitespace) })
+        guard words.count > 1 else { return [] }
+        return words.map { queryUnits(String($0)) }
+    }
+
+    /// `scoreWords` as one run of units; failing that, every word of a multi-word query on its own, in any order.
+    private static func scoreAnyOrder(
+        _ q: [[UInt8]], _ tokens: [[[UInt8]]], _ raw: [UInt8], _ work: inout Work
+    ) -> (score: Int, matched: [Range<Int>])? {
+        if let r = scoreWords(q, raw, &work) { return r }
+        guard !tokens.isEmpty else { return nil }
+        // A single-run match always outranks this looser one. Every scorer call is counted, the extra ones included.
+        var total = -anyOrderPenalty
+        var ranges: [Range<Int>] = []
+        for t in tokens {
+            guard let r = scoreWords(t, raw, &work) else { return nil }
+            total += r.score
+            ranges += r.matched
+        }
+        ranges.sort { $0.lowerBound < $1.lowerBound }
+        var merged: [Range<Int>] = []
+        for r in ranges {
+            if let last = merged.last, r.lowerBound <= last.upperBound {
+                merged[merged.count - 1] = last.lowerBound..<max(last.upperBound, r.upperBound)
+            } else { merged.append(r) }
+        }
+        return (total, merged)
     }
 
     private static func scoreWords(_ q: [[UInt8]], _ raw: [UInt8], _ work: inout Work) -> (score: Int, matched: [Range<Int>])? {

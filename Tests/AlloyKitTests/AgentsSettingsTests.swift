@@ -223,6 +223,16 @@ private final class ResolveLog: @unchecked Sendable {
 
     // MARK: Secret entry
 
+    @Test func keychainNoteAppearsOnce() async throws {
+        let rig = Rig()
+        try rig.workspace.saveAgent(AgentDefinition(id: "mine", name: "Mine", command: "mine", secretNames: ["TOK"]))
+        try rig.secrets.set("v", agent: "mine", variable: "TOK")
+        let (_, settings) = try await open(rig)
+        let dump = try treeDump(settings)
+        let count = dump.components(separatedBy: "Kept in your Keychain").count - 1
+        #expect(count == 1, "the Keychain note is said once, not \(count) times")
+    }
+
     private static let secretValue = "sk-test-never-leak-0123456789"
 
     private func secretRig() throws -> Rig {

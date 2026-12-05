@@ -545,6 +545,7 @@ struct ThemeSection: Component {
                     .accessibilityIdentifier("settings-make-theme")
                 }
                 Button("Back to Dracula") { run { try themes.backToDracula() } }
+                    .disabled(settings.themeMode == .single && settings.theme == "dracula" && settings.appearance.isEmpty)
                     .accessibilityIdentifier("settings-back-to-dracula")
             }
             skillControls
@@ -795,7 +796,7 @@ struct AppearanceSection: Component {
             if new != value { write(persist: false) { set(&$0, new) } }
         })
         return HStack(spacing: Pixels(8)) {
-            Text(verbatim: title).font(size: 13)
+            Text(verbatim: title).font(size: 13).frame(width: Pixels(120), alignment: .leading)
             Slider(value: binding, in: range, step: 1, onEditingChanged: { editing in
                 // Each step repaints live; the file is written once, when the drag ends.
                 if !editing { persist() }

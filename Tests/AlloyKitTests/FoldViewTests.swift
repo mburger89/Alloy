@@ -116,6 +116,7 @@ import Testing
         defer { withExtendedLifetime(rig) {} }
         let first = try #require(state.foldableRanges.first)
         #expect(state.fold(first))
+        try window.widenFilePanel(to: 495)
         rig.workspace.setPresentation(.sideBySide, of: "blocks.swift", in: .chat)
         for _ in 0..<30 { window.tick(); await Task.yield() }
         #expect(!exists(window, "fold-chevron-\(first.lowerBound)"))

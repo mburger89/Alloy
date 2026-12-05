@@ -16,7 +16,7 @@ struct CodeLine: Equatable {
 enum CodeOverflow {
     /// "N more lines".
     case count
-    /// "Copy to get all N lines" (shell output: Copy already copies everything).
+    /// "N more lines (copy to get all)" (shell output: Copy already copies everything).
     case copyAll
     /// "N more lines" and an "Open file" button that opens the file at the first hidden line.
     case openFile((Int?) -> Void)
@@ -263,7 +263,7 @@ struct ChatCodeBlock: Component {
             case .count:
                 Text(verbatim: "\(rest) more lines").font(size: 11).foregroundColor(.mutedInk)
             case .copyAll:
-                Text(verbatim: "Copy to get all \(total) lines").font(size: 11).foregroundColor(.mutedInk)
+                Text(verbatim: "\(rest) more lines (copy to get all)").font(size: 11).foregroundColor(.mutedInk)
             case .openFile(let open):
                 Text(verbatim: "\(rest) more lines").font(size: 11).foregroundColor(.mutedInk)
                 Button { open(firstHidden) } label: {

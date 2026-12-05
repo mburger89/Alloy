@@ -51,3 +51,48 @@ import Testing
         #expect(e.ws.presentation(of: "a.csv", in: pane) == .inline)
     }
 }
+
+/// A pane too narrow for two columns shows Side by side as Inline, and gets the choice back when it widens.
+@MainActor
+@Suite struct NarrowPresentationTests {
+    @Test func narrowPaneFallsBackToInlineAndRemembersTheChoice() {
+        let e = Env(); defer { e.cleanup() }
+        e.ws.setPresentation(.sideBySide, of: "a.swift", in: .chat)
+        #expect(e.ws.presentation(of: "a.swift", in: .chat) == .sideBySide)
+        e.ws.setPaneNarrow(true, pane: .chat)
+        #expect(e.ws.presentation(of: "a.swift", in: .chat) == .inline)
+        e.ws.setPaneNarrow(false, pane: .chat)
+        #expect(e.ws.presentation(of: "a.swift", in: .chat) == .sideBySide)
+    }
+
+    @Test func narrowDoesNotTouchOtherPanesOrPresentations() {
+        let e = Env(); defer { e.cleanup() }
+        let group = PaneID.group(e.ws.codeLayout.focusedGroupID)
+        e.ws.setPresentation(.sideBySide, of: "a.swift", in: group)
+        e.ws.setPresentation(.plain, of: "b.swift", in: .chat)
+        e.ws.setPaneNarrow(true, pane: .chat)
+        #expect(e.ws.presentation(of: "a.swift", in: group) == .sideBySide)
+        #expect(e.ws.presentation(of: "b.swift", in: .chat) == .plain)
+    }
+
+    @Test func fileWithoutEditsHasNoChanges() {
+        let e = Env(); defer { e.cleanup() }
+        #expect(!e.ws.hasChanges("a.swift"))
+    }
+}
+
+/// A quick-open focus request that no view took does not linger to steal the keyboard from a later open.
+@MainActor
+@Suite struct PendingEditorFocusTests {
+    @Test func laterOpenWithoutFocusClearsAStaleRequest() async {
+        let e = Env(); defer { e.cleanup() }
+        e.write("a.swift", "a\n"); e.write("b.swift", "b\n")
+        e.ws.requestOpen("a.swift", focus: true)
+        await e.ws.settle()
+        #expect(e.ws.pendingEditorFocus == e.ws.defaultPane)
+        e.ws.requestOpen("b.swift")
+        #expect(e.ws.pendingEditorFocus == nil)
+        await e.ws.settle()
+        #expect(e.ws.pendingEditorFocus == nil)
+    }
+}

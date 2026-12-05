@@ -192,9 +192,11 @@ final class ListPaletteModel {
 /// own background.
 struct ListPaletteList: Component {
     let model: ListPaletteModel
+    var width = Pixels(420)
     let onPick: (Int) -> Void
 
     var content: some ElementGroup {
+        let width = width
         let rows = model.rows, selected = model.selected, footer = model.footer, prefix = model.kind.prefix, onPick = onPick
         ScrollView {
             VStack(alignment: .leading, spacing: Pixels(0)) {
@@ -223,7 +225,7 @@ struct ListPaletteList: Component {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("\(prefix)-palette")
         }
-        .frame(width: Pixels(420))
+        .frame(width: width)
         .frame(maxHeight: Pixels(320))
         .background(Color.panelFill)
         .cornerRadius(Pixels(8))

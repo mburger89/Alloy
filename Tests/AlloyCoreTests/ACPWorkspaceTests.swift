@@ -325,6 +325,9 @@ private func msg(_ text: String, _ id: UUID) -> OutgoingMessage {
         #expect(s.queued == [second])
         await ws.interrupt(s.id)
         #expect(s.queued.isEmpty)
+        // Nothing was lost: the text is back for the composer, and no "not delivered" notice appears.
+        #expect(s.recalledMessages == ["two"])
+        #expect(!s.transcript.blocks.contains { if case .notice(_, .error, _) = $0 { true } else { false } })
     }
 
     @Test func noticesGatheredMidTurnLeadTheNextPrompt() async throws {

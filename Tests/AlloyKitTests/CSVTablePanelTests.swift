@@ -81,9 +81,14 @@ import Testing
         for (path, expected) in [("data.csv", true), ("t.tsv", true), ("x.swift", false)] {
             rig.workspace.activate(path, in: .group(g0))
             await settle(window)
-            let picker = try window.element(identifier: "code-group-presentation-\(g0)")
+            // An unchanged file offers no diff presentations, so a non-CSV file has no picker at all.
+            guard let picker = try? window.element(identifier: "code-group-presentation-\(g0)") else {
+                #expect(!expected, "\(path): no picker")
+                continue
+            }
             let titles = descendants(of: picker, in: window).compactMap { $0.label }
             #expect(titles.contains("Table") == expected, "\(path): \(titles)")
+            #expect(!titles.contains("Inline") && !titles.contains("Side by side"), "\(path): \(titles)")
         }
         withExtendedLifetime((rig, window)) {}
     }

@@ -390,7 +390,7 @@ struct DiagnosticPanelTests {
             try panelOldText.write(to: r.rig.root.appendingPathComponent("login.swift"), atomically: true, encoding: .utf8)
             try await emitEdit(r.rig, old: panelOldText, new: panelNewText, toolUseID: "t1")
             r.rig.workspace.openFilePath = "login.swift"
-            let window = try alloyWindow(r.rig.workspace)
+            let window = try alloyWindow(r.rig.workspace, filePanelWidth: 495)
             try await window.runUntil { (try? window.element(identifier: "code-view")) != nil }
             try await window.runUntil { r.coordinator.status.byPath["login.swift"]?.state == .ready }
             let doc = try #require(r.rig.workspace.document("login.swift"))
@@ -412,7 +412,7 @@ struct DiagnosticPanelTests {
         try await DiagRig.run { r in
             try panelOldText.write(to: r.rig.root.appendingPathComponent("login.swift"), atomically: true, encoding: .utf8)
             r.rig.workspace.openFilePath = "login.swift"
-            let window = try alloyWindow(r.rig.workspace)
+            let window = try alloyWindow(r.rig.workspace, filePanelWidth: 495)
             try await window.runUntil { (try? window.element(identifier: "code-view")) != nil }
             try await window.runUntil { r.coordinator.status.byPath["login.swift"]?.state == .ready }
             let doc = try #require(r.rig.workspace.document("login.swift"))

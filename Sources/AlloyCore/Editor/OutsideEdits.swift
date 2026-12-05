@@ -504,11 +504,14 @@ extension Workspace {
         return tracked
     }
 
-    /// HEAD's text of `rel` (`git cat-file blob`, which never runs textconv), when it differs from `text`. Not a git
-    /// repository, an untracked path, an unreadable output and a hung git (killed after 10 s) all read as nil.
+    /// HEAD's text of `rel` (`git cat-file blob`, which never runs textconv), when it differs from `text`. A tracked file
+    /// HEAD does not have (staged in a repository with no commit yet, or added since the last one) takes the index's text,
+    /// the baseline `git diff` uses. Not a git repository, an untracked path, an unreadable output and a hung git (killed
+    /// after 10 s) all read as nil.
     nonisolated static func gitHead(root: URL, rel: String, differingFrom text: String, host: any ProjectHost) async -> String? {
-        guard let data = await gitRun(["cat-file", "blob", "HEAD:./" + rel], in: root, host: host),
-              let head = String(data: data, encoding: .utf8) else { return nil }
+        var data = await gitRun(["cat-file", "blob", "HEAD:./" + rel], in: root, host: host)
+        if data == nil { data = await gitRun(["cat-file", "blob", ":./" + rel], in: root, host: host) }
+        guard let data, let head = String(data: data, encoding: .utf8) else { return nil }
         return await Task.detached { TextDiff.same(head, text) ? nil : head }.value
     }
 

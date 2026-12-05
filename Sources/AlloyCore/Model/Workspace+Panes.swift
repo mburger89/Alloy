@@ -104,11 +104,28 @@ extension Workspace {
     }
 
     public func presentation(of path: String, in pane: PaneID) -> Presentation {
-        if let p = presentations[pane]?[path] { return p }
+        // Inline and Side by side show the file against its baseline: once a file that had edits has none live (Kept,
+        // rejected), a stored one falls back to the pane's default instead of drawing two identical columns.
+        if let p = presentations[pane]?[path], !((p == .inline || p == .sideBySide) && ledger.files[path] != nil && !hasChanges(path)) {
+            return p == .sideBySide && narrowPanes.contains(pane) ? .inline : p
+        }
         if case .chat = pane { return .inline }
         // CSV and TSV open as a table in a Code group until the user picks another presentation (not persisted).
         if Presentation.offersTable(language: URL.hostPath(path).pathExtension.lowercased()) { return .table }
         return .plain
+    }
+
+    /// The pane's view reports whether it is too narrow for two columns. The stored presentation is not touched.
+    public func setPaneNarrow(_ narrow: Bool, pane: PaneID) {
+        // A no-op write would still wake every reader of the set (each header).
+        guard narrowPanes.contains(pane) != narrow else { return }
+        if narrow { narrowPanes.insert(pane) } else { narrowPanes.remove(pane) }
+    }
+
+    /// True while a session or the user has live edits in `path`: the file differs from its baseline, so Inline and Side
+    /// by side have something to show.
+    public func hasChanges(_ path: String) -> Bool {
+        ledger.files[path]?.edits.contains { $0.state == .live } ?? false
     }
 
     public func setPresentation(_ presentation: Presentation, of path: String, in pane: PaneID) {
@@ -125,9 +142,11 @@ extension Workspace {
         }
     }
 
-    public func requestOpen(_ path: String, edit: UUID? = nil, line: Int? = nil, mode: DiffMode? = nil, in pane: PaneID) {
+    public func requestOpen(_ path: String, edit: UUID? = nil, line: Int? = nil, mode: DiffMode? = nil, focus: Bool = false, in pane: PaneID) {
         openRequestTicket += 1
         let ticket = openRequestTicket
+        // A focus request no view took (the file has no code view: an image, a binary) must not wait for a later one.
+        if !focus { pendingEditorFocus = nil }
         track { [weak self] in
             guard let self else { return }
             var reveal = line
@@ -137,6 +156,8 @@ extension Workspace {
             }
             guard ticket == openRequestTicket else { return }
             await open(path, revealLine: reveal, mode: mode, in: pane)
+            // The user asked for this file (quick open): its editor takes the keyboard once its view exists.
+            if focus, ticket == openRequestTicket { pendingEditorFocus = pane }
         }
     }
 }

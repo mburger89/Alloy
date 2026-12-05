@@ -315,7 +315,18 @@ import Testing
     }
 
     @Test func presentationPickerIsPerGroup() async throws {
-        let (rig, window, g0) = try await setup()
+        // The picker offers Inline and Side by side for a file with changes: a session edited login.swift.
+        let rig = Rig()
+        _ = await rig.workspace.newSession(name: "A")
+        try await emitEdit(rig, old: panelOldText, new: panelNewText, toolUseID: "t1")
+        await rig.workspace.restoreUIState()
+        rig.workspace.setMode(.code)
+        let g0 = rig.workspace.codeLayout.focusedGroupID
+        await rig.workspace.open("login.swift", in: .group(g0))
+        let window = try alloyWindow(rig.workspace)
+        try await window.runUntil { self.exists(window, "code-view-\(g0.uuidString)") }
+        // Wide enough that each of the two groups holds two readable columns.
+        window.resize(to: Size(width: Pixels(2400), height: Pixels(800)))
         window.typeKey("\\", modifierFlags: [.command])
         await settle(window)
         let g1 = rig.workspace.codeLayout.tree.groupIDs[1]
@@ -325,11 +336,18 @@ import Testing
         let side = try #require(segments.last)
         try window.click(side)
         await settle(window)
-        #expect(rig.workspace.presentation(of: "a.swift", in: .group(g1)) == .sideBySide)
-        #expect(rig.workspace.presentation(of: "a.swift", in: .group(g0)) == .plain)
+        #expect(rig.workspace.presentation(of: "login.swift", in: .group(g1)) == .sideBySide)
+        #expect(rig.workspace.presentation(of: "login.swift", in: .group(g0)) == .plain)
         // Side-by-side ids carry the group's suffix.
         #expect(exists(window, "sbs-right-\(g1)"))
         #expect(!exists(window, "sbs-right"))
+    }
+
+    /// A file with no changes against its baseline offers no Inline or Side by side in a group (a plain file has no picker).
+    @Test func unchangedFileOffersNoDiffPresentationInAGroup() async throws {
+        let (rig, window, g0) = try await setup()
+        #expect(!exists(window, "code-group-presentation-\(g0)"))
+        withExtendedLifetime(rig) {}
     }
 
     @Test func f12GoesToDefinitionInTheFocusedGroup() async throws { try await definition(viaMenu: false) }

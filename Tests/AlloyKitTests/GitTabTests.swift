@@ -256,13 +256,23 @@ struct TabRig {
     }
 
     @Test func amendRewritesTheLastCommit() async throws {
-        let t = try await TabRig.make(worktree: ["a.txt": "1x\n"])
+        let t = try await TabRig.make(worktree: ["a.txt": "1x\n"]) { root in try git(root, "add", "a.txt") }
         t.coordinator.sidebar.message = "reworded"
         await t.settle("amend enabled") { (try? self.disabled(t, "git-commit-amend")) == false }
         try t.click("git-commit-amend")
         await t.settle("amend finished") { !t.coordinator.sidebar.busy && t.coordinator.sidebar.message.isEmpty }
         #expect(try git(t.root, "log", "-1", "--format=%s") == "reworded\n")
         #expect(try git(t.root, "rev-list", "--count", "HEAD") == "1\n")
+    }
+
+    @Test func amendDisabledWithNothingStaged() async throws {
+        let t = try await TabRig.make(worktree: ["a.txt": "1x\n"])
+        await t.settle("changes listed") { t.panel.staged.isEmpty && !t.panel.changes.isEmpty && t.has("git-commit-amend") }
+        t.coordinator.sidebar.message = "reword"
+        await t.quiesce(10)
+        #expect(try disabled(t, "git-commit-amend"))
+        #expect(GitCommitRules.blocker(panel: t.panel, message: "reword", amend: true) == "Stage changes to commit")
+        #expect(try t.element("git-commit-hint").value == "Stage changes to commit")
     }
 
     @Test func amendDisabledOnUnborn() async throws {

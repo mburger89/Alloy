@@ -279,8 +279,8 @@ struct FilePanelHeader: Component {
         let _ = BodyProbe.hit("FilePanelHeader")
         let workspace = workspace, path = path, pane = pane, ids = ids
         HStack(spacing: Pixels(8)) {
-            // The read-only notice gives up space first (priority -1), then the path truncates in the middle (0); the
-            // buttons keep theirs (1), so the file name outlives the notice.
+            // The read-only notice and the language-server status give up space first (priority -1), then the path
+            // truncates in the middle (0); the buttons keep theirs (1), so the file name outlives the notices.
             Text(verbatim: workspace.isUntitled(path) ? workspace.title(of: path) : path).font(size: 12).lineLimit(1).truncationMode(.middle)
                 .accessibilityIdentifier(ids.path)
             if document?.tabDirty == true {
@@ -306,20 +306,65 @@ struct FilePanelHeader: Component {
                 .help("Find")
                 .accessibilityLabel("Find")
                 .accessibilityIdentifier(ids.find)
-                Picker(ids.presentationLabel, selection: Binding(get: { workspace.presentation(of: path, in: pane) },
-                                                                 set: { workspace.setPresentation($0, of: path, in: pane) })) {
-                    if ids.offersPlain { Text("Plain").tag(Presentation.plain) }
-                    if ids.offersPlain, Presentation.offersTable(language: document?.language) { Text("Table").tag(Presentation.table) }
-                    Text("Inline").tag(Presentation.inline)
-                    Text("Side by side").tag(Presentation.sideBySide)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .layoutPriority(1)
-                .accessibilityIdentifier(ids.presentation)
+                PresentationPicker(workspace: workspace, path: path, pane: pane, ids: ids, language: document?.language)
             }
         }
         .padding(inset(12, 8))
+        // Reports whether the pane can hold two readable columns; the workspace shows Side by side as Inline when not.
+        .onGeometryChange(for: Bool.self, of: { Double($0.size.width.value) < Self.sideBySideMinimumWidth }) { new in
+            workspace.setPaneNarrow(new, pane: pane)
+        }
+        .onDisappear { workspace.setPaneNarrow(false, pane: pane) }
+    }
+
+    /// The narrowest pane that shows two readable columns (about 30 characters each, with the gutters).
+    static let sideBySideMinimumWidth = 480.0
+}
+
+/// The presentation picker. A component of its own, so the changes of the file and the width of the pane re-run only
+/// this, not the header.
+struct PresentationPicker: Component {
+    let workspace: Workspace
+    let path: String
+    let pane: PaneID
+    let ids: HeaderIDs
+    let language: String?
+
+    var content: some ElementGroup {
+        let _ = BodyProbe.hit("PresentationPicker")
+        let workspace = workspace, path = path, pane = pane, ids = ids
+        let changed = workspace.hasChanges(path)
+        let narrow = workspace.narrowPanes.contains(pane)
+        // Inline and Side by side show the file against its baseline: an unchanged file offers neither. Chat's picker is
+        // only those two (so it is hidden); a group's also has Plain, and Table for a CSV.
+        // A git compare is also shown with the picker (a group's), so Plain stays reachable from it.
+        let comparing = ids.offersPlain && workspace.presentation(of: path, in: pane).isCompare
+        if changed || comparing || (ids.offersPlain && Presentation.offersTable(language: language)) {
+            Picker(ids.presentationLabel, selection: Binding(get: { Self.shown(workspace.presentation(of: path, in: pane), changed: changed) },
+                                                             set: { workspace.setPresentation($0, of: path, in: pane) })) {
+                if ids.offersPlain { Text("Plain").tag(Presentation.plain) }
+                if ids.offersPlain, Presentation.offersTable(language: language) { Text("Table").tag(Presentation.table) }
+                if changed {
+                    Text("Inline").tag(Presentation.inline)
+                    // Disabled with help while narrow. MetalUI's `Picker` has no per-segment disabled state or help
+                    // yet (reported as a gap), so these take effect once it does; the fallback to Inline does not wait.
+                    if narrow {
+                        Text("Side by side").help("Widen the pane to compare side by side").disabled(true).tag(Presentation.sideBySide)
+                    } else {
+                        Text("Side by side").tag(Presentation.sideBySide)
+                    }
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .layoutPriority(1)
+            .accessibilityIdentifier(ids.presentation)
+        }
+    }
+
+    /// The segment to mark: an unchanged file shows no diff segment, so a stored Inline or Side by side reads as Plain.
+    private static func shown(_ presentation: Presentation, changed: Bool) -> Presentation {
+        changed || presentation == .plain || presentation == .table || presentation.isCompare ? presentation : .plain
     }
 }
 
@@ -366,7 +411,8 @@ struct ServerStatusLabel: Component {
                 .accessibilityIdentifier("file-panel-lsp-remote-off")
         } else if let text = Self.text(main: main, linters: linters) {
             Text(verbatim: text).font(size: 11).foregroundColor(isProblem ? .warningInk : .mutedInk)
-                .lineLimit(1).layoutPriority(1)
+                // Below the path (0): the file name outlives the status.
+                .lineLimit(1).layoutPriority(-1)
                 .accessibilityIdentifier("file-panel-lsp-status")
         }
         ForEach(Self.failedLinterEntries(linters), id: \.id) { entry in
@@ -405,7 +451,8 @@ struct ServerStatusLabel: Component {
 
     static func isProblem(_ state: ServerState) -> Bool {
         switch state {
-        case .notInstalled, .failed: true
+        // A missing server is not a fault: nobody asked for it, so it reads as muted text, not a warning.
+        case .failed: true
         default: false
         }
     }

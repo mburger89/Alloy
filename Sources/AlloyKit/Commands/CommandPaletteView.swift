@@ -62,11 +62,22 @@ struct CommandPaletteView: Component, Equatable {
                         .padding(inset(12, 4))
                         .accessibilityIdentifier("command-palette-recent-header")
                 }
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: Pixels(0)) {
-                        ForEach(Array(rows.enumerated()), id: \.element.id) { i, row in
-                            PaletteRowView(row: row, index: i, isSelected: i == selected) { model.run(row: i) }
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: Pixels(0)) {
+                            ForEach(Array(rows.enumerated()), id: \.element.id) { i, row in
+                                PaletteRowView(row: row, index: i, isSelected: i == selected,
+                                               onPick: { model.run(row: i) })
+                            }
                         }
+                    }
+                    // Arrowing past the visible rows brings the selected one into view.
+                    .onChange(of: model.selected) { _, new in
+                        if model.rows.indices.contains(new) { proxy.scrollTo(model.rows[new].id) }
+                    }
+                    // A new query starts at the top, whatever the list was scrolled to.
+                    .onChange(of: model.query) { _, _ in
+                        if let first = model.rows.first { proxy.scrollTo(first.id, anchor: .top) }
                     }
                 }
             }
@@ -88,12 +99,19 @@ private struct PaletteRowView: Component {
     let index: Int
     let isSelected: Bool
     let onPick: () -> Void
+    /// The pointer is over the row: a lighter tint than the selection, never the selection itself (Return runs the
+    /// selected row, and the pointer resting over a list whose rows change must not move it).
+    @State private var hovered = false
 
     var content: some ElementGroup {
         let row = row, onPick = onPick, index = index
         HStack(spacing: Pixels(10)) {
             Text(Self.styled(row)).font(size: 13)
             Spacer()
+            if !row.isEnabled {
+                Text("Unavailable").font(size: 11).foregroundColor(.mutedInk)
+                    .accessibilityIdentifier("command-palette-row-\(index)-unavailable")
+            }
             if let shortcut = row.shortcutText {
                 Text(shortcut).font(size: 12).foregroundColor(.mutedInk)
                     .accessibilityIdentifier("command-palette-row-\(index)-shortcut")
@@ -101,10 +119,12 @@ private struct PaletteRowView: Component {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(inset(12, 5))
-        .background(isSelected ? Color.commandTint : Color.clear)
+        .background(isSelected ? Color.commandTint : hovered ? Color.commandTint.opacity(0.4) : Color.clear)
         .onTapGesture { onPick() }
+        .onHover { hovered = $0 }
         .accessibilityElement(children: .contain)
-        .accessibilityValue(row.isEnabled ? "" : "unavailable")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityValue(!row.isEnabled ? "unavailable" : hovered ? "hovered" : "")
         .accessibilityIdentifier("command-palette-row-\(index)")
     }
 

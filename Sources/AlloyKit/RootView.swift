@@ -113,7 +113,7 @@ struct AlloyScreen: Component {
     /// The updater's state; nil when this build has no updater.
     var updates: UpdateModel?
     /// Per-session UI state, kept here so it outlives the chat column's per-session identity.
-    @State var store = SessionUIStore()
+    @State var store: SessionUIStore
     /// The code panel's per-document state and highlight engine.
     @State var panel = CodePanelStore()
     /// The terminal panel's shell state.
@@ -127,6 +127,9 @@ struct AlloyScreen: Component {
          terminal: TerminalPanelStore? = nil) {
         self.workspace = workspace; self.themes = themes; self.updates = updates; self.center = center
         if workspace.onAddAgent == nil { workspace.onAddAgent = { [weak center] in _ = center?.registry.run(id: "app.settings") } }
+        // Every rebuild of this screen runs this init, but State keeps only the first store; the store that
+        // lives hooks the workspace itself, on its first `entry(for:workspace:)`.
+        _store = State(wrappedValue: SessionUIStore())
         _splitStore = State(wrappedValue: UIStateSplitStore(workspace: workspace))
         _terminal = State(wrappedValue: terminal ?? TerminalPanelStore.forWindow(workspace: workspace))
     }

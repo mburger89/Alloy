@@ -118,6 +118,8 @@ struct SessionRow: Component {
     var warnings: [CoordinationWarning] = []
     @State var renaming = false
     @State var draft = ""
+    /// The rename field's selection: the whole name when it opens, so typing replaces it.
+    @State var renameSelection: Range<Int>?
     @FocusState var renameFocused: Bool
 
     var content: some ElementGroup {
@@ -127,7 +129,7 @@ struct SessionRow: Component {
             Circle().fill(Color.sessionColor(session.colorIndex)).frame(width: Pixels(10), height: Pixels(10))
             VStack(alignment: .leading, spacing: Pixels(1)) {
                 if renaming {
-                    TextField("Name", text: $draft)
+                    TextField("Name", text: $draft, selectedOffsets: $renameSelection)
                         .onSubmit { commit() }
                         .focused($renameFocused)
                         .onAppear { renameFocused = true }
@@ -136,17 +138,18 @@ struct SessionRow: Component {
                         .accessibilityIdentifier("rename-\(id.uuidString)")
                 } else {
                     Text(session.name).font(size: 13).lineLimit(1)
-                        .onTapGesture(count: 2) { draft = session.name; renaming = true }
+                        .onTapGesture(count: 2) { beginRename() }
                         .accessibilityIdentifier("session-name-\(id.uuidString)")
                 }
                 HStack(spacing: Pixels(6)) {
-                    Text(statusWord(session.status)).font(size: 11).foregroundColor(.mutedInk).lineLimit(1)
+                    // The status word keeps its room (layout priority): the usage figures give way, not "Needs appr...".
+                    Text(statusWord(session.status)).font(size: 11).foregroundColor(.mutedInk).lineLimit(1).layoutPriority(2)
                     if session.backend.isACP {
                         ForEach(Array(Self.usageParts(session).enumerated()), id: \.offset) { _, part in
                             Text(part).font(size: 11).foregroundColor(.mutedInk).lineLimit(1)
                         }
                     } else {
-                        Text(String(format: "$%.2f", session.costUSD)).font(size: 11).foregroundColor(.mutedInk).lineLimit(1)
+                        Text(String(format: "$%.2f", session.costUSD)).font(size: 11).foregroundColor(.mutedInk).lineLimit(1).layoutPriority(1)
                         Text(tokenText(session.totalTokens)).font(size: 11).foregroundColor(.mutedInk).lineLimit(1)
                             .accessibilityIdentifier("session-tokens-\(id.uuidString)")
                     }
@@ -181,11 +184,19 @@ struct SessionRow: Component {
                     .help(session.backend.isACP ? "Not available for \(session.agentName)"
                           : session.hasConversation ? "" : "Nothing to fork yet")
                     .accessibilityIdentifier("fork-\(id.uuidString)")
-                Button("Rename") { draft = session.name; renaming = true }
+                Button("Rename") { beginRename() }
                     .accessibilityIdentifier("session-rename-\(id.uuidString)")
+                Divider()
+                Button("Close Session") { workspace.requestClose(id) }
+                    .accessibilityIdentifier("session-close-\(id.uuidString)")
+                // MetalUI's menu draws a destructive role like any other item (see the W6 note on the missing red).
+                Button("Delete Session\u{2026}", role: .destructive) { workspace.requestDelete(id) }
+                    .accessibilityIdentifier("session-delete-\(id.uuidString)")
             } label: {
-                Image(systemName: "ellipsis").font(.system(size: 12)).foregroundColor(.mutedInk)
+                // MetalUI's Menu appends its own chevron to the label; an ellipsis too made "\u{22EF} \u{2304}".
+                Text(verbatim: "").foregroundColor(.mutedInk).padding(Pixels(4))
             }
+            .background(Color.clear)   // not MetalUI's filled button chrome, which reads as pressed on an unselected row
             .accessibilityLabel("Session menu")
             .accessibilityIdentifier("session-menu-\(id.uuidString)")
         }
@@ -216,6 +227,12 @@ struct SessionRow: Component {
 
     private static func shortCount(_ n: Int) -> String { n < 1000 ? "\(n)" : String(format: "%.1fk", Double(n) / 1000) }
 
+    private func beginRename() {
+        draft = session.name
+        renameSelection = 0..<session.name.count
+        renaming = true
+    }
+
     private func commit() {
         guard renaming else { return }
         workspace.rename(session.id, to: draft)
@@ -224,14 +241,15 @@ struct SessionRow: Component {
 }
 
 /// The shared-knowledge totals since Alloy started (they are not saved, so a restart begins again at zero), quiet:
-/// how many times the notes gave an answer, and how many reads repeated what a session or a note already held.
+/// how many lookups the notes answered (a lookup of a file nobody has read, or with only stale notes, answers nothing and
+/// is not counted), and how many reads repeated what a session or a note already held.
 /// Shown only while sharing is on; with it off nothing is collected that the user could act on.
 struct KnowledgeStats: Component {
     let workspace: Workspace
 
     var content: some ElementGroup {
         if workspace.settings.shareKnowledge {
-            Text("Notes used \(workspace.notesServed)\u{00D7} \u{00B7} \(workspace.redundantReads) repeat reads")
+            Text("Notes answered \(workspace.notesServed)\u{00D7} \u{00B7} \(workspace.redundantReads) repeat reads")
                 .font(size: 11).foregroundColor(.mutedInk)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(inset(10, 2))

@@ -158,7 +158,7 @@ extension ToolBodyTests {
 
     @Test func deniedAndCancelledShellKeepStatusWord() {
         #expect(ToolBodies.trailing(for: shellTool(.denied, result: .string("Error: denied"), text: "denied")) == "Denied")
-        #expect(ToolBodies.trailing(for: shellTool(.interrupted, result: .string("Error: aborted"), text: "aborted")) == "Interrupted")
+        #expect(ToolBodies.trailing(for: shellTool(.interrupted, result: .string("Error: aborted"), text: "aborted")) == "Stopped")
         #expect(ToolBodies.trailing(for: shellTool(.failed, result: .string("Error: Exit code 1"), text: "x")) == "Failed")
         // A real Bash result object (ccprobe3 p6c.log shape) still gets a duration.
         let interrupted: JSONValue = .object(["stdout": .string(""), "stderr": .string(""), "interrupted": .bool(true)])

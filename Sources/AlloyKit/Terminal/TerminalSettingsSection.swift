@@ -14,25 +14,33 @@ struct TerminalSettingsSection: Component {
 
     var content: some ElementGroup {
         VStack(alignment: .leading, spacing: Pixels(8)) {
-            TextField("Login shell", text: $shell)
-                .onSubmit { commitShell() }
-                .accessibilityIdentifier("settings-terminal-shell")
-            TextField("Editor size", text: $fontSize)
-                .onSubmit { commitFontSize() }
-                .accessibilityIdentifier("settings-terminal-font-size")
-            TextField("Scrollback lines", text: $scrollback)
-                .onSubmit { commitScrollback() }
-                .accessibilityIdentifier("settings-terminal-scrollback")
+            labelled("Login shell", id: "settings-terminal-shell-label") {
+                TextField("Login shell", text: $shell)
+                    .onSubmit { commitShell() }
+                    .accessibilityIdentifier("settings-terminal-shell")
+            }
+            labelled("Editor size", id: "settings-terminal-font-size-label") {
+                TextField("Editor size", text: $fontSize)
+                    .onSubmit { commitFontSize() }
+                    .accessibilityIdentifier("settings-terminal-font-size")
+            }
+            labelled("Scrollback lines", id: "settings-terminal-scrollback-label") {
+                TextField("Scrollback lines", text: $scrollback)
+                    .onSubmit { commitScrollback() }
+                    .accessibilityIdentifier("settings-terminal-scrollback")
+            }
             Toggle(isOn: flag(\.optionAsMeta)) { Text("Option as Meta").font(size: 13) }
                 .accessibilityIdentifier("settings-terminal-option-meta")
-            Picker("Cursor", selection: cursorBinding) {
-                Text("Block").tag(TerminalCursorStyle.block)
-                Text("Bar").tag(TerminalCursorStyle.bar)
-                Text("Underline").tag(TerminalCursorStyle.underline)
+            labelled("Cursor", id: "settings-terminal-cursor-label") {
+                Picker("Cursor", selection: cursorBinding) {
+                    Text("Block").tag(TerminalCursorStyle.block)
+                    Text("Bar").tag(TerminalCursorStyle.bar)
+                    Text("Underline").tag(TerminalCursorStyle.underline)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .accessibilityIdentifier("settings-terminal-cursor")
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .accessibilityIdentifier("settings-terminal-cursor")
             Toggle(isOn: flag(\.cursorBlink)) { Text("Blinking cursor").font(size: 13) }
                 .accessibilityIdentifier("settings-terminal-blink")
             Toggle(isOn: flag(\.confirmMultilinePaste)) { Text("Confirm multi-line paste").font(size: 13) }
@@ -45,6 +53,17 @@ struct TerminalSettingsSection: Component {
         .onAppear { load() }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("settings-terminal-section")
+    }
+
+    /// A field with its name beside it, so a filled field still says what it is.
+    private func labelled<Content: ElementGroup>(_ title: String, id: String,
+                                                 @ElementBuilder _ field: () -> Content) -> some ElementGroup {
+        HStack(spacing: Pixels(8)) {
+            Text(verbatim: title).font(size: 13).foregroundColor(.mutedInk)
+                .frame(width: Pixels(120), alignment: .leading)
+                .accessibilityIdentifier(id)
+            field()
+        }
     }
 
     private func load() {

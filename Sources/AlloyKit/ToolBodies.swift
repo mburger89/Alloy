@@ -17,7 +17,7 @@ enum ToolBodies {
     static func trailing(for tool: ToolBlock) -> String {
         guard tool.kind == .shell, let start = tool.startedAt, let end = tool.endedAt,
               tool.status == .succeeded || ((tool.status == .failed || tool.status == .interrupted) && hasShellResult(tool))
-        else { return toolStatusWord(tool.status) }
+        else { return toolStatusWord(tool) }
         var chip = duration(end.timeIntervalSince(start))
         if tool.result?["interrupted"]?.boolValue == true { chip += " \u{00B7} interrupted" }
         return chip
@@ -38,8 +38,20 @@ enum ToolBodies {
         }
     }
 
+    /// The error body's text. A call Stop cut short before it ran carries the CLI's canned rejection string;
+    /// that reads as a refusal, so it is replaced.
+    static func failureText(_ tool: ToolBlock) -> String {
+        if tool.status == .interrupted, tool.result?.objectValue == nil,
+           tool.resultText.isEmpty || tool.resultText.hasPrefix("User rejected tool use") {
+            return "Stopped before it ran"
+        }
+        return tool.resultText
+    }
+
     /// The header title: the kind's label and the call's summary (shell and todo blocks carry no summary).
     static func title(_ tool: ToolBlock) -> String {
+        // An MCP call's summary already reads "server · tool": that is its whole name.
+        if tool.kind == .mcp, tool.name.hasPrefix("mcp__"), !tool.summary.isEmpty { return tool.summary }
         let label = kindLabel(tool)
         // An ACP call with nothing more to say has its own title as the summary ("Read read"): show the label once.
         if tool.kind == .shell || tool.kind == .todo || tool.summary.isEmpty
@@ -357,8 +369,11 @@ struct ToolBody: Component {
     @ElementBuilder
     private var failure: some ElementGroup {
         if tool.kind == .shell { command(ToolBodies.lines(tool.input["command"]?.stringValue ?? ""), fingerprint: nil) }
-        code("error", ToolBodies.lines(tool.resultText), ink: .errorInk, overflow: .copyAll)
+        code("error", ToolBodies.lines(ToolBodies.failureText(tool)), ink: Self.failureInk(tool), overflow: .copyAll)
     }
+
+    /// A call Stop cut short is not an error: its leftover text ("User rejected tool use") stays muted.
+    static func failureInk(_ tool: ToolBlock) -> Color { tool.status == .interrupted ? .mutedInk : .errorInk }
 
     @ElementBuilder
     private func command(_ lines: [String], fingerprint: Int?) -> some ElementGroup {

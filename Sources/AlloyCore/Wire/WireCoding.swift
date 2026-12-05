@@ -60,6 +60,7 @@ extension InboundMessage: Codable {
     private enum CodingKeys: String, CodingKey {
         case type, value, messageID, block, text, imageCount, uuid, isReplay, requestID, toolName, toolUseID, message
         case preTokens, postTokens, permissionMode, newSessionID, kind, result, tokens, commands
+        case input, cacheCreation, output
     }
 
     public init(from decoder: Decoder) throws {
@@ -103,6 +104,11 @@ extension InboundMessage: Codable {
                                     result: try c.decode(ControlResult.self, forKey: .result))
         case "notice":
             self_ = .notice(kind: try c.decode(NoticeKind.self, forKey: .kind), text: try c.decode(String.self, forKey: .text))
+        case "usageUpdate":
+            self_ = .usageUpdate(messageID: try c.decodeIfPresent(String.self, forKey: .messageID),
+                                 input: try c.decodeIfPresent(Int.self, forKey: .input),
+                                 cacheCreation: try c.decodeIfPresent(Int.self, forKey: .cacheCreation),
+                                 output: try c.decodeIfPresent(Int.self, forKey: .output))
         case "agentState": self_ = .agentState(try c.decode(AgentStateUpdate.self, forKey: .value))
         case "ignored": self_ = .ignored(type: try c.decode(String.self, forKey: .kind))
         case "unknown": self_ = .unknown(type: try c.decode(String.self, forKey: .kind))
@@ -140,6 +146,12 @@ extension InboundMessage: Codable {
             try c.encodeIfPresent(pre, forKey: .preTokens)
             try c.encodeIfPresent(post, forKey: .postTokens)
         case .compactSummary: try c.encode("compactSummary", forKey: .type)
+        case .usageUpdate(let id, let input, let cacheCreation, let output):
+            try c.encode("usageUpdate", forKey: .type)
+            try c.encodeIfPresent(id, forKey: .messageID)
+            try c.encodeIfPresent(input, forKey: .input)
+            try c.encodeIfPresent(cacheCreation, forKey: .cacheCreation)
+            try c.encodeIfPresent(output, forKey: .output)
         case .thinkingTokens(let n): try c.encode("thinkingTokens", forKey: .type); try c.encode(n, forKey: .tokens)
         case .commandsChanged(let v): try c.encode("commandsChanged", forKey: .type); try c.encode(v, forKey: .commands)
         case .statusChanged(let mode):
@@ -422,7 +434,7 @@ extension UserContent: Codable {
 }
 
 extension ControlSubtype: Codable {
-    private enum CodingKeys: String, CodingKey { case type, value }
+    private enum CodingKeys: String, CodingKey { case type, value, uuid }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -432,6 +444,7 @@ extension ControlSubtype: Codable {
         case "setPermissionMode": self = .setPermissionMode(try c.decode(String.self, forKey: .value))
         case "setModel": self = .setModel(try c.decode(String.self, forKey: .value))
         case "setEffort": self = .setEffort(try c.decodeIfPresent(String.self, forKey: .value))
+        case "cancelAsyncMessage": self = .cancelAsyncMessage(try c.decode(UUID.self, forKey: .uuid))
         case let other: throw WireCoding.unknownType(other, in: c)
         }
     }
@@ -444,6 +457,7 @@ extension ControlSubtype: Codable {
         case .setPermissionMode(let m): try c.encode("setPermissionMode", forKey: .type); try c.encode(m, forKey: .value)
         case .setModel(let m): try c.encode("setModel", forKey: .type); try c.encode(m, forKey: .value)
         case .setEffort(let e): try c.encode("setEffort", forKey: .type); try c.encodeIfPresent(e, forKey: .value)
+        case .cancelAsyncMessage(let id): try c.encode("cancelAsyncMessage", forKey: .type); try c.encode(id, forKey: .uuid)
         }
     }
 }

@@ -107,12 +107,12 @@ struct UserBubble: Component, @MainActor Equatable {
         count > 0 ? (count == 1 ? "1 image" : "\(count) images") : nil
     }
 
-    /// What a message still waiting behind a running turn says: a `later` one is "Queued", a `next` one "Steering".
+    /// What a message still waiting behind a running turn says: both a `later` and a `next` one read "Queued".
     static func stateLabel(_ state: UserState) -> String? {
         switch state {
         case .sent: nil
         case .queued(.later): "Queued"
-        case .queued(.next): "Steering"
+        case .queued(.next): "Queued"
         case .queued: nil
         }
     }
@@ -276,13 +276,27 @@ struct PermissionCard: Component, @MainActor Equatable {
         l.workspace === r.workspace && l.sessionID == r.sessionID && l.agentName == r.agentName && l.block == r.block
     }
 
-    static func title(agentName: String, tool: String) -> String { "\(agentName) wants to use \(tool)" }
+    /// "Claude wants to use Write"; an MCP tool reads "alloy · notes_lookup", not its wire name.
+    static func title(agentName: String, tool: String) -> String {
+        let name = tool.hasPrefix("mcp__") ? ToolSummary.line(toolName: tool, input: .null, projectRoot: URL.hostPath("/", isDirectory: true)) : tool
+        return "\(agentName) wants to use \(name)"
+    }
+
+    /// The summary line is dropped when the title already says it (an MCP call's friendly name).
+    static func showsSummary(agentName: String, block: PermissionBlock) -> Bool {
+        !block.summary.isEmpty && !title(agentName: agentName, tool: block.toolName).hasSuffix(" " + block.summary)
+    }
 
     var content: some ElementGroup {
         let _ = BodyProbe.hit("PermissionCard")
         let workspace = workspace, sessionID = sessionID, requestID = block.requestID
         BlockChrome(kind: .overlap, title: Self.title(agentName: agentName, tool: block.toolName), id: "perm-\(requestID)") {
-            Text(verbatim: block.summary).font(family: "Menlo", size: 12)
+            if Self.showsSummary(agentName: agentName, block: block) {
+                Text(verbatim: block.summary).font(family: "Menlo", size: 12)
+            }
+            if let preview = PermissionPreview.lines(toolName: block.toolName, input: block.input) {
+                PermissionPreviewView(requestID: requestID, lines: preview)
+            }
             switch block.state {
             case .pending:
                 HStack(spacing: Pixels(8)) {
@@ -298,6 +312,60 @@ struct PermissionCard: Component, @MainActor Equatable {
             case .allowed: Text("Allowed").font(size: 12).foregroundColor(.mutedInk)
             case .denied: Text("Denied").font(size: 12).foregroundColor(.mutedInk)
             case .cancelled: Text("Cancelled").font(size: 12).foregroundColor(.mutedInk)
+            }
+        }
+    }
+}
+
+/// What a Write, Edit or MultiEdit approval shows: the text that will be written, or the edit as `-` / `+` lines.
+enum PermissionPreview {
+    static func lines(toolName: String, input: JSONValue) -> [String]? {
+        switch toolName {
+        case "Write":
+            guard let content = input["content"]?.stringValue else { return nil }
+            return ToolBodies.lines(content)
+        case "Edit":
+            return edit(input)
+        case "MultiEdit":
+            guard let edits = input["edits"]?.arrayValue else { return nil }
+            let all = edits.compactMap(edit).flatMap { $0 }
+            return all.isEmpty ? nil : all
+        default:
+            return nil
+        }
+    }
+
+    private static func edit(_ input: JSONValue) -> [String]? {
+        guard let old = input["old_string"]?.stringValue, let new = input["new_string"]?.stringValue else { return nil }
+        return ToolBodies.lines(old).map { "- " + $0 } + ToolBodies.lines(new).map { "+ " + $0 }
+    }
+}
+
+/// The preview under a permission prompt: the first lines, with a button to show them all when there are more.
+struct PermissionPreviewView: Component {
+    let requestID: String
+    let lines: [String]
+    @State var expanded = false
+    static let collapsedLines = 8, maxLines = 200
+
+    var content: some ElementGroup {
+        let canCollapse = lines.count > Self.collapsedLines
+        let shown = canCollapse && !expanded ? Self.collapsedLines : min(lines.count, Self.maxLines)
+        let hidden = lines.count - shown
+        VStack(alignment: .leading, spacing: Pixels(2)) {
+            ForEach(Array(lines.prefix(shown).enumerated()), id: \.offset) { _, line in
+                Text(verbatim: line.isEmpty ? " " : line).font(family: "Menlo", size: 11)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if hidden > 0 {
+                Text(verbatim: "\(hidden) more lines").font(size: 11).foregroundColor(.mutedInk)
+            }
+            if canCollapse {
+                Button { expanded.toggle() } label: {
+                    Text(verbatim: expanded ? "Show less" : "Show all \(lines.count) lines").font(size: 11).foregroundColor(.linkInk)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("perm-preview-toggle-\(requestID)")
             }
         }
     }
@@ -337,13 +405,18 @@ func blockKind(_ kind: ToolKind) -> BlockKind {
     }
 }
 
+/// The status word of a call: one still waiting for its permission prompt has not started running.
+func toolStatusWord(_ tool: ToolBlock) -> String {
+    tool.status == .running && tool.awaitingApproval ? "Waiting for approval" : toolStatusWord(tool.status)
+}
+
 func toolStatusWord(_ status: ToolBlock.Status) -> String {
     switch status {
     case .running: "Running"
     case .succeeded: "Done"
     case .failed: "Failed"
     case .denied: "Denied"
-    case .interrupted: "Interrupted"
+    case .interrupted: "Stopped"
     }
 }
 

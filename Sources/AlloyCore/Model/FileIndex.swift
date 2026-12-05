@@ -4,7 +4,21 @@ import Foundation
 /// ``refresh()``; ``paths()`` returns the cache, so filtering per keystroke never touches the disk.
 public actor FileIndex {
     public static let maxPaths = 100_000
-    static let skippedDirectories: Set<String> = [".git", ".build", "node_modules", ".swiftpm", "DerivedData"]
+    static let skippedDirectories: Set<String> = [".git", ".build", "node_modules", ".swiftpm", "DerivedData",
+                                                  "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"]
+    /// Compiled output that is never a file to open.
+    static let skippedExtensions: Set<String> = ["pyc", "pyo", "pyd", "o", "obj", "class", "dylib", "so", "a", "dll", "exe"]
+
+    /// True for a path inside a cache directory or with a compiled-output extension. Applies to a git listing too
+    /// (compiled files can be tracked); files git ignores never reach the listing.
+    nonisolated static func isNoise(_ path: String, tracked: Bool = false) -> Bool {
+        let parts = path.split(separator: "/")
+        // A git listing keeps `.swiftpm` (its shared schemes are committed); the walk skips it with the other build state.
+        let skipped = tracked ? skippedDirectories.subtracting([".swiftpm"]) : skippedDirectories
+        if parts.dropLast().contains(where: { skipped.contains(String($0)) }) { return true }
+        guard let name = parts.last, let dot = name.lastIndex(of: "."), dot != name.startIndex else { return false }
+        return skippedExtensions.contains(name[name.index(after: dot)...].lowercased())
+    }
 
     private let root: URL
     private let host: any ProjectHost
@@ -56,7 +70,8 @@ public actor FileIndex {
         case .unknown: return nil
         case .notARepository:
             let walked = await host.fs.walkFiles(under: root, skipping: skippedDirectories, maxPaths: maxPaths)
-            return !host.fs.isLocal && walked.paths.isEmpty && walked.truncated ? nil : walked
+            if !host.fs.isLocal && walked.paths.isEmpty && walked.truncated { return nil }
+            return (walked.paths.filter { !isNoise($0) }, walked.truncated)
         }
     }
 
@@ -76,7 +91,8 @@ public actor FileIndex {
         var candidates: [String] = []
         for part in run.stdout.split(separator: 0) {
             let path = String(decoding: part, as: UTF8.self)
-            if !path.isEmpty, seen.insert(path).inserted { candidates.append(path) }
+            // Tracked compiled output and caches are not files to open (a `.swiftpm` scheme is: see `isNoise`).
+            if !path.isEmpty, !isNoise(path, tracked: true), seen.insert(path).inserted { candidates.append(path) }
         }
         // A tracked file removed from disk is still in the index; it is not a file the tree can open. Existence is
         // checked in chunks of one past the limit: usually one call, and a huge repository stops once it has enough.

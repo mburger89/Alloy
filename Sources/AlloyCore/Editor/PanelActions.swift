@@ -41,8 +41,8 @@ extension Workspace {
     /// Opens `path` for a click (chat path, sidebar row, quick-open) and activates it. `edit` reveals that edit's
     /// first changed line, `line` (1-based) a given one. The newest request wins: while an older one is still
     /// looking up its line, a newer click drops it, so two clicks never leave the older file open.
-    public func requestOpen(_ path: String, edit: UUID? = nil, line: Int? = nil, mode: DiffMode? = nil) {
-        requestOpen(path, edit: edit, line: line, mode: mode, in: defaultPane)
+    public func requestOpen(_ path: String, edit: UUID? = nil, line: Int? = nil, mode: DiffMode? = nil, focus: Bool = false) {
+        requestOpen(path, edit: edit, line: line, mode: mode, focus: focus, in: defaultPane)
     }
 
     /// Shows a session's fresh edit in the code panel when "Follow edits" is on. The selected session's edit opens its

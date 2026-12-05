@@ -34,6 +34,8 @@ struct SessionRecord: Codable {
     /// The tool scopes a session on another host launched with (`MCPToolScope.recordName`), so one found running after a restart keeps
     /// them; nil for a local session and for a record from before.
     var launchScopes: [String]?
+    /// When the user closed the session; a closed record is not restored into the sidebar but stays listed under Closed Sessions.
+    var closedAt: Date?
 
     init(id: UUID, name: String, colorIndex: Int, hasConversation: Bool,
          cliSessionID: String? = nil, model: String? = nil, permissionMode: String? = nil,
@@ -71,11 +73,12 @@ struct SessionRecord: Codable {
         backend = try c.decodeIfPresent(SessionBackend.self, forKey: .backend) ?? .claude
         acpSessionID = try c.decodeIfPresent(String.self, forKey: .acpSessionID)
         launchScopes = try c.decodeIfPresent([String].self, forKey: .launchScopes)
+        closedAt = try c.decodeIfPresent(Date.self, forKey: .closedAt)
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, name, colorIndex, hasConversation, hasTurn, cliSessionID, model, effort, permissionMode, slashCommands
-        case forkSource, forkPoint, purpose, backend, acpSessionID, launchScopes
+        case forkSource, forkPoint, purpose, backend, acpSessionID, launchScopes, closedAt
     }
 
     /// The keys a Claude record has always had; `backend` and `acpSessionID` are written only for ACP sessions.
@@ -97,6 +100,7 @@ struct SessionRecord: Codable {
         if backend != .claude { try c.encode(backend, forKey: .backend) }
         try c.encodeIfPresent(acpSessionID, forKey: .acpSessionID)
         try c.encodeIfPresent(launchScopes, forKey: .launchScopes)
+        try c.encodeIfPresent(closedAt, forKey: .closedAt)
     }
 }
 
@@ -146,6 +150,9 @@ public final class Workspace {
     }
     private func ledgerWillChange() { if ledgerBatchDepth > 0 { ledgerNotifyPending = true } else { withMutation(keyPath: \.ledger) {} } }
     private func ledgerDidChange() { if ledgerBatchDepth == 0, fileTreeActive { updateFileTreeMarks() } }
+    /// Set to a session the user just started (+, ⌘N, the menu): its composer takes the keyboard focus when it shows,
+    /// then clears this.
+    public var composerFocusRequest: Session.ID?
     public var selectedSessionID: Session.ID? {
         didSet {
             guard let id = selectedSessionID, id != oldValue, historyPending.contains(id) else { return }
@@ -173,6 +180,9 @@ public final class Workspace {
     public let codeLayout = CodeLayout()
     /// Per pane and path; a missing entry is the pane's default (see `presentation(of:in:)`).
     var presentations: [PaneID: [String: Presentation]] = [:]
+    /// Panes too narrow for two readable columns (their view reports it). A narrow pane shows Side by side as Inline;
+    /// the stored choice is kept and returns once the pane is wide enough.
+    public internal(set) var narrowPanes: Set<PaneID> = []
     /// Each pane's selection state per held path (see Workspace+Selection.swift).
     /// Rises when a pane's selection state is dropped (and so may be replaced); the panels read it so they rebuild their code view.
     public internal(set) var selectionRevision = 0
@@ -199,6 +209,9 @@ public final class Workspace {
     @ObservationIgnored var activeTabChangeIsSilent = false
     /// True while the code panel holds keyboard focus (the panel reports it); following edits never interrupts it.
     public var focusedCodePane: PaneID?
+    /// A pane whose active editor should take the keyboard as soon as its view is up (set after a quick-open); the view
+    /// that takes it clears it.
+    public var pendingEditorFocus: PaneID?
     /// True while Chat's code view holds focus.
     public var codePanelFocused: Bool {
         get { focusedCodePane == .chat }
@@ -1913,15 +1926,27 @@ public final class Workspace {
     public func interrupt(_ id: Session.ID) async {
         cancelACPFsApprovals(session: id)
         guard let s = session(id), let t = live[id]?.transport else { return }
+        // Stop means stop: what waited behind the turn must not start when it ends. The messages leave the chat and
+        // go back to the composer, so nothing the user typed is lost.
+        s.transcript.noteStopRequested()
+        let recalled = s.transcript.recallQueued()
         if s.backend.isACP {
-            // Stop means stop: the transport drops what waited behind the turn, and so does the chat.
-            s.transcript.abandonQueued()
+            // The transport drops what waited behind the turn.
             releaseAwaitingEcho(for: id)
+        } else {
+            // Claude's queue lives in the CLI: take each message back out of it before the interrupt reaches it.
+            for message in recalled {
+                if let pending = awaitingEcho.removeValue(forKey: message.id) { settleTold(pending, sent: false) }
+                await deliver(.control(requestID: UUID().uuidString.lowercased(), .cancelAsyncMessage(message.id)), via: t, to: s)
+            }
         }
+        s.recalledMessages.append(contentsOf: recalled.map(\.text).filter { !$0.isEmpty })
         await deliver(.control(requestID: UUID().uuidString.lowercased(), .interrupt), via: t, to: s)
     }
 
-    public func stop(_ id: Session.ID) async {
+    /// Returns false when the host did not take the stop (the agent still runs there), true otherwise.
+    @discardableResult
+    public func stop(_ id: Session.ID) async -> Bool {
         userStoppedSessions.insert(id)
         // A session on another host is stopped there FIRST, with nothing of it torn down: a stop the host did not take leaves the agent
         // running, so the session stays exactly as it was (scopes, replay filter, prompts, claims, queued echoes) and the chat says so
@@ -1935,7 +1960,7 @@ public final class Workspace {
                 if let s = session(id) {
                     _ = s.transcript.appendNotice(kind: .error, text: "Could not stop this session on the server: \(failure) It is still running; stop it again to retry.")
                 }
-                return
+                return false
             }
         }
         cancelACPFsApprovals(session: id)
@@ -1950,7 +1975,7 @@ public final class Workspace {
         revokeToken(for: id)
         guard let entry = live.removeValue(forKey: id) else {
             if let s = session(id), s.status == .starting { stoppedDuringLaunch.insert(id); markStopped(s) }
-            return
+            return true
         }
         entry.task.cancel()
         shellWindows.removeValue(forKey: id)
@@ -1963,9 +1988,10 @@ public final class Workspace {
             s.transcript.interruptRunningTools()
             s.transcript.cancelPendingPermissions()
             s.transcript.abandonQueued()
-            if case .exited = s.status { return }
+            if case .exited = s.status { return true }
             s.status = .exited(status: 0, message: "Stopped")
         }
+        return true
     }
 
     /// For window close and quit: stops every session. Live processes get `stopAndWait` (SIGINT, SIGTERM,
@@ -3194,6 +3220,128 @@ public final class Workspace {
         } catch { report("Could not save sessions: \(error.localizedDescription)") }
     }
 
+    /// A dormant session rebuilt from its saved record (restore at launch, and reopening a closed session).
+    private func restoredSession(from r: SessionRecord) -> Session {
+        let s = Session(id: r.id, name: r.name, colorIndex: r.colorIndex, projectRoot: projectRoot,
+                        hasConversation: r.hasConversation, hasTurn: r.hasTurn, cliSessionID: r.cliSessionID,
+                        model: r.model, permissionMode: r.permissionMode, forkSource: r.forkSource, forkPoint: r.forkPoint,
+                        purpose: r.purpose ?? .coding, effort: r.effort, backend: r.backend,
+                        agentName: agentDisplayName(for: r.backend), acpSessionID: r.acpSessionID)
+        s.status = .dormant
+        if let commands = r.slashCommands { s.restoreCommands(commands) }
+        if r.hasConversation { historyPending.insert(r.id) }
+        return s
+    }
+
+    // MARK: Close and delete
+
+    /// Sessions the user closed, newest first: Alloy keeps their record, and the CLI keeps their conversation.
+    public private(set) var closedSessions: [ClosedSession] = []
+
+    /// The question shown before a close or delete that needs one (the screen presents it).
+    public internal(set) var sessionPrompt: SessionPrompt?
+
+    /// Called with a session's id once it has left the sidebar (closed or deleted), so UI state kept for it can go.
+    @ObservationIgnored public var onSessionRemoved: (@MainActor (Session.ID) -> Void)?
+
+    private func refreshClosedSessions() {
+        closedSessions = records.compactMap { r in
+            r.closedAt.map { ClosedSession(id: r.id, name: r.name, closedAt: $0, agentName: agentDisplayName(for: r.backend)) }
+        }.sorted { $0.closedAt > $1.closedAt }
+    }
+
+    private func mayNeedConfirmation(_ s: Session) -> Bool {
+        s.status == .working || s.status == .awaitingPermission || s.status == .starting || !s.queued.isEmpty
+            || turnPending.contains(s.id)
+    }
+
+    /// Close Session: stops the agent and takes the session out of the sidebar, keeping its conversation. Asks first only
+    /// while the session is mid-turn. Returns once the session is closed or the question is answered.
+    public func requestClose(_ id: Session.ID) {
+        guard let s = session(id), sessionPrompt == nil else { return }
+        guard mayNeedConfirmation(s) else { track { [weak self] in await self?.closeSession(id) }; return }
+        sessionPrompt = SessionPrompt(kind: .close, name: s.name) { [weak self] go in
+            guard let self else { return }
+            sessionPrompt = nil
+            if go { track { [weak self] in await self?.closeSession(id) } }
+        }
+    }
+
+    /// Delete Session\u{2026}: always asks first.
+    public func requestDelete(_ id: Session.ID) {
+        guard let s = session(id), sessionPrompt == nil else { return }
+        sessionPrompt = SessionPrompt(kind: .delete, name: s.name) { [weak self] go in
+            guard let self else { return }
+            sessionPrompt = nil
+            if go { track { [weak self] in await self?.deleteSession(id) } }
+        }
+    }
+
+    /// Stops the session, removes it from the sidebar and keeps its record (and the CLI's transcript) for reopening.
+    @discardableResult
+    public func closeSession(_ id: Session.ID) async -> Bool {
+        guard session(id) != nil else { return true }
+        // A stop the host did not take leaves the agent running: the session stays, untouched, and the stop's notice says why.
+        guard await stop(id) else { return false }
+        guard session(id) != nil else { return true }
+        persistSessions()
+        if let i = records.firstIndex(where: { $0.id == id }) { records[i].closedAt = now() }
+        removeFromSidebar(id)
+        persistSessions()
+        refreshClosedSessions()
+        return true
+    }
+
+    /// Stops the session and removes Alloy's own records of it. Files it changed, the edit ledger and the CLI's own
+    /// transcript are left alone.
+    @discardableResult
+    public func deleteSession(_ id: Session.ID) async -> Bool {
+        guard session(id) != nil else { return true }
+        // A stop the host did not take leaves the agent running: the session stays, untouched, and the stop's notice says why.
+        guard await stop(id) else { return false }
+        guard session(id) != nil else { return true }
+        ensureLoaded()
+        removeFromSidebar(id)
+        records.removeAll { $0.id == id }
+        persistSessions()
+        refreshClosedSessions()
+        launchAllowedTools.removeValue(forKey: id)
+        if told.removeValue(forKey: id) != nil { persistTold() }
+        if overlapTold.removeValue(forKey: id) != nil { persistOverlapTold() }
+        if compactionGeneration.removeValue(forKey: id) != nil { persistGenerations() }
+        let history = ACPHistory.url(directory: acpHistoryDirectory, sessionID: id)
+        try? await host.fs.remove(history)
+        return true
+    }
+
+    /// Reopens a closed session as a dormant one (the restore path): its history shows and its next message resumes it.
+    public func reopenSession(_ id: Session.ID) {
+        ensureLoaded()
+        guard session(id) == nil, let i = records.firstIndex(where: { $0.id == id && $0.closedAt != nil }) else { return }
+        records[i].closedAt = nil
+        let s = restoredSession(from: records[i])
+        sessions.append(s)
+        persistSessions()
+        refreshClosedSessions()
+        selectedSessionID = s.id
+        composerFocusRequest = s.id
+    }
+
+    /// Takes the session out of `sessions`; the neighbour below it (else the one above) becomes the selection.
+    private func removeFromSidebar(_ id: Session.ID) {
+        guard let i = sessions.firstIndex(where: { $0.id == id }) else { return }
+        sessions.remove(at: i)
+        historyPending.remove(id)
+        historyLoads.removeValue(forKey: id)?.cancel()
+        // A fork that has talked has its own transcript; a reopened one must not replay its source's.
+        forkHistorySource.removeValue(forKey: id)
+        forkHistoryPoint.removeValue(forKey: id)
+        if selectedSessionID == id {
+            selectedSessionID = sessions.indices.contains(i) ? sessions[i].id : sessions.last?.id
+        }
+        onSessionRemoved?(id)
+    }
+
     /// Shows a restored session's earlier history, read from the CLI's transcript file. Runs once per session and
     /// never launches the process: the file is parsed off the main actor, then replayed on it.
     public func loadHistory(_ id: Session.ID) async { await loadHistory(id, forStream: false) }
@@ -3311,31 +3459,51 @@ public final class Workspace {
     /// Rebuilds the sessions the store records that this window does not show yet, dormant.
     func restoreRecordedSessions() {
         var renamedOnRestore = false
-        for r in records where session(r.id) == nil {
+        for r in records where session(r.id) == nil && r.closedAt == nil {
             // A session found running on another host keeps its launch scopes from the first persist on, and answers an early tool call.
             if host.id != .local, let names = r.launchScopes {
                 let scopes = Set(names.compactMap(MCPToolScope.init(recordName:)))
                 if !scopes.isEmpty { remoteLaunchScopes[r.id] = scopes }
             }
-            let s = Session(id: r.id, name: r.name, colorIndex: r.colorIndex, projectRoot: projectRoot,
-                            hasConversation: r.hasConversation, hasTurn: r.hasTurn, cliSessionID: r.cliSessionID,
-                            model: r.model, permissionMode: r.permissionMode, forkSource: r.forkSource, forkPoint: r.forkPoint,
-                            purpose: r.purpose ?? .coding, effort: r.effort, backend: r.backend,
-                            agentName: agentDisplayName(for: r.backend), acpSessionID: r.acpSessionID)
-            s.status = .dormant
+            let s = restoredSession(from: r)
             // A name saved before "Alloy" was reserved.
             if Self.isReserved(r.name) {
                 s.name = allowedName(r.name, for: r.id)
                 s.transcript.appendNotice(kind: .commandOutput, text: Self.reservedNotice(for: s.name))
                 renamedOnRestore = true
             }
-            if let commands = r.slashCommands { s.restoreCommands(commands) }
-            if r.hasConversation { historyPending.insert(r.id) }
             sessions.append(s)
             if selectedSessionID == nil { selectedSessionID = s.id }
         }
+        refreshClosedSessions()
         if renamedOnRestore { persistSessions() }
     }
+}
+
+/// A session the user closed: still on disk, not in the sidebar.
+public struct ClosedSession: Equatable, Sendable, Identifiable {
+    public let id: UUID
+    public let name: String
+    public let closedAt: Date
+    public let agentName: String
+}
+
+/// The question before closing a working session or deleting any session.
+public struct SessionPrompt {
+    public enum Kind: Sendable { case close, delete }
+    public let kind: Kind
+    public let name: String
+    let respond: @MainActor (Bool) -> Void
+
+    public var question: String { kind == .close ? "Close \u{201C}\(name)\u{201D}?" : "Delete \u{201C}\(name)\u{201D}?" }
+    public var message: String {
+        switch kind {
+        case .close: "It is busy. Closing stops it and drops any queued messages. The conversation is kept: reopen it from Closed Sessions in the New Session menu."
+        case .delete: "This can\u{2019}t be undone. Files it changed stay as they are."
+        }
+    }
+    public var confirmTitle: String { kind == .close ? "Close" : "Delete" }
+    @MainActor public func answer(_ go: Bool) { respond(go) }
 }
 
 /// A message about the user's work in one file (or none), for the UI to show.

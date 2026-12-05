@@ -188,6 +188,15 @@ final class ComposerModel {
         draftChanged()
     }
 
+    /// Puts the messages Stop took back out of the queue in front of what is already typed.
+    func takeRecalled() {
+        guard let session, !session.recalledMessages.isEmpty else { return }
+        let recalled = session.recalledMessages.joined(separator: "\n\n")
+        session.recalledMessages = []
+        let text = draft.isEmpty ? recalled : recalled + "\n\n" + draft
+        replaceDraft(text, caret: recalled.count)
+    }
+
     /// The caret as an index into the draft (clamped); the end when it is unknown. A selection counts by its upper end.
     private var caretIndex: String.Index {
         guard let caret else { return draft.endIndex }

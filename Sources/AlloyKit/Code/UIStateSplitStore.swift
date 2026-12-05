@@ -30,9 +30,9 @@ extension Workspace {
         let n = sessions.count + 1
         let backend = backend ?? defaultBackend
         if backend == .claude {
-            Task { await newSessionFromUser(name: "Session \(n)") }
+            Task { let s = await newSessionFromUser(name: "Session \(n)"); composerFocusRequest = s.id }
         } else {
-            Task { await newSession(name: "Session \(n)", backend: backend) }
+            Task { let s = await newSession(name: "Session \(n)", backend: backend); composerFocusRequest = s.id }
         }
     }
 }

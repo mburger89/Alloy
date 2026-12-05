@@ -100,6 +100,14 @@ public enum BuiltinCommands {
         // A remote project's agents run in its server's daemon: disabled there while the daemon runs none (`remoteAgentsOff`).
         add("session.new", "New Session", .session, chord([.cmd, .shift], ch("n")), .menu, menu: .file, recents: true,
             menuID: "file-new-session", enabled: { current().map { !$0.remoteAgentsOff } ?? false }) { current()?.startNewSession() }
+        // Close and delete act on the selected session; the sidebar's row menu runs the same workspace calls.
+        let selectedSession: @MainActor () -> Session.ID? = { current()?.selectedSessionID }
+        add("session.close", "Close Session", .session, nil, .none, enabled: { selectedSession() != nil }) {
+            if let id = selectedSession() { current()?.requestClose(id) }
+        }
+        add("session.delete", "Delete Session\u{2026}", .session, nil, .none, enabled: { selectedSession() != nil }) {
+            if let id = selectedSession() { current()?.requestDelete(id) }
+        }
         // ⌘T does nothing outside a focused terminal, so the key never shadows anything.
         add("tab.new", "New Terminal Tab", .tab, chord(.primary, ch("t")), .menu, menu: .file,
             menuID: "file-new-terminal-tab", enabled: { current()?.terminalHasFocus ?? false }) {

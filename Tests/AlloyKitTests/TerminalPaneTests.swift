@@ -175,6 +175,51 @@ import Testing
         await pump(window)
     }
 
+    /// A split remounts the focused pane's view. When no pane has keyboard focus afterwards, `hasFocus` is false.
+    @Test func hasFocusFollowsAPaneViewThatDisappears() async throws {
+        let (rig, window, store, _, b) = try await splitWindow()
+        try window.click(window.element(identifier: "terminal-pane-\(b.uuidString)"))
+        await pump(window)
+        #expect(store.hasFocus)
+        // The focused pane's view goes away without a blur (a remount): nothing is focused any more.
+        store.paneViewDisappeared(b)
+        #expect(!store.hasFocus)
+        // Another pane's view going away leaves the focused pane's focus alone.
+        focusPane(store, b)
+        let other = try #require(rig.workspace.terminalLayout.active?.tree.paneIDs.first { $0 != b })
+        store.paneViewDisappeared(other)
+        #expect(store.hasFocus)
+        withExtendedLifetime(rig) {}
+    }
+
+    /// A remounted view of the same pane takes the keyboard before the old view's disappear arrives: the old one going away
+    /// must not clear the mark of the new one.
+    @Test func oldViewDisappearingAfterTheNewOneFocusedKeepsFocus() async throws {
+        let (rig, _, store, _, b) = try await splitWindow()
+        let old = UUID(), new = UUID()
+        store.paneDidChangeFocus(b, focused: true, view: old)
+        store.paneDidChangeFocus(b, focused: true, view: new)
+        store.paneViewDisappeared(b, view: old)
+        #expect(store.hasFocus)
+        store.paneViewDisappeared(b, view: new)
+        #expect(!store.hasFocus)
+        withExtendedLifetime(rig) {}
+    }
+
+    @Test func splittingTheFocusedPaneLeavesHasFocusMatchingTheKeyboard() async throws {
+        let (rig, window, store, _, b) = try await splitWindow()
+        try window.click(window.element(identifier: "terminal-pane-\(b.uuidString)"))
+        await pump(window)
+        store.splitActive(axis: .vertical)
+        await pump(window, 6)
+        // Whatever holds the keyboard, `hasFocus` agrees: true only while a terminal pane has it.
+        let focusedID = try? window.focusedElement?.identifier
+        let paneIDs = rig.workspace.terminalLayout.active?.tree.paneIDs ?? []
+        let terminalHasKeys = paneIDs.contains { focusedID == "terminal-pane-\($0.uuidString)" }
+        #expect(store.hasFocus == terminalHasKeys, "hasFocus=\(store.hasFocus) focused=\(String(describing: focusedID))")
+        withExtendedLifetime(rig) {}
+    }
+
     @Test func blurringTheNonFocusedPaneKeepsFocus() async throws {
         let (rig, window, store, a, b) = try await splitWindow()
         focusPane(store, b)

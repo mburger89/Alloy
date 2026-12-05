@@ -220,7 +220,7 @@ private let original = "import Foundation\n\nfunc login(user: String, password: 
         // total_cost_usd is the process's running total, so two equal totals are not summed.
         #expect(a.costUSD == 0.5)
         #expect(a.outputTokens == 10 && a.status == .idle)
-        #expect(a.totalTokens == 50)  // (10 + 3 + 7 + 5) per result, two results
+        #expect(a.totalTokens == 36)  // (10 + 3 + 5) per result, two results; cache reads (7) are not counted
     }
 
     @Test func revertWritesFileAndRecordsUserEdit() async throws {
@@ -862,6 +862,22 @@ private let original = "import Foundation\n\nfunc login(user: String, password: 
         let states = a.transcript.blocks.compactMap { b -> UserState? in if case .user(_, _, _, let s) = b { s } else { nil } }
         #expect(states == [.sent, .sent])
         #expect(noticeTexts(a, .error) == ["2 queued messages were not delivered"])
+    }
+
+    @Test func stopTakesQueuedMessagesBackOutOfTheCLIAndTheChat() async {
+        let h = Harness()
+        let ws = makeWorkspace(root: dirs.make(), appSupport: dirs.make(), harness: h)
+        let a = await busyWithQueued(h, ws)
+        let queuedIDs = a.queued
+        await ws.interrupt(a.id)
+        #expect(a.queued.isEmpty)
+        #expect(a.recalledMessages == ["one", "two"])
+        #expect(noticeTexts(a, .error).isEmpty)
+        // Each message is cancelled in the CLI before the interrupt can let it start.
+        let controls = await h.transports[0].sentAfterInitialize.compactMap { m -> ControlSubtype? in
+            if case .control(_, let c) = m { c } else { nil }
+        }
+        #expect(controls == queuedIDs.map { .cancelAsyncMessage($0) } + [.interrupt])
     }
 
     @Test func queuedMessagesAreAbandonedWhenTheProcessExits() async {

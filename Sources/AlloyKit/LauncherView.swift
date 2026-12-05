@@ -290,6 +290,17 @@ public func launcherRoot(model: LauncherModel, themes: ThemeController? = nil, u
     } message: {
         Text(verbatim: model.unsavedPrompt?.message ?? "")
     }
+    .alert(model.workspace?.sessionPrompt?.question ?? "",
+           isPresented: Binding(get: { model.workspace?.sessionPrompt != nil },
+                                set: { if !$0 { model.workspace?.sessionPrompt?.answer(false) } })) {
+        Button(model.workspace?.sessionPrompt?.confirmTitle ?? "OK",
+               role: model.workspace?.sessionPrompt?.kind == .delete ? .destructive : nil) { model.workspace?.sessionPrompt?.answer(true) }
+            .accessibilityIdentifier("session-prompt-confirm")
+        Button("Cancel", role: .cancel) { model.workspace?.sessionPrompt?.answer(false) }
+            .accessibilityIdentifier("session-prompt-cancel")
+    } message: {
+        Text(verbatim: model.workspace?.sessionPrompt?.message ?? "")
+    }
     .alert(UntitledPrompt.question(for: model.workspace?.untitledPrompt?.title ?? ""),
            isPresented: Binding(get: { model.workspace?.untitledPrompt != nil },
                                 set: { if !$0 { model.workspace?.untitledPrompt?.answer(.cancel) } })) {

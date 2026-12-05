@@ -246,7 +246,7 @@ final class QuickOpenModel {
     func open(_ index: Int? = nil, workspace: Workspace) {
         let i = index ?? selected
         guard rows.indices.contains(i) else { return }
-        workspace.requestOpen(rows[i])
+        workspace.requestOpen(rows[i], focus: true)
         hide()
     }
 
@@ -349,9 +349,12 @@ struct QuickOpenSource: RowSource {
 struct QuickOpenField<Source: RowSource>: Component {
     let source: Source
     @FocusState var focused: Bool
+    /// The field's own width: the overlay only knows the window, so the list is bounded by this instead.
+    @State var fieldWidth = QuickOpenList.maxWidth
 
     var content: some ElementGroup {
         let source = source
+        let listWidth = Pixels(Float(min(fieldWidth, QuickOpenList.maxWidth)))
         let query = Binding<String>(get: { source.query }, set: { source.setQuery($0) })
         let listModel = source.listModel
         let showRows = Binding<Bool>(get: { source.isShowing && (listModel != nil || !source.rows.isEmpty) }, set: { _ in })
@@ -380,11 +383,14 @@ struct QuickOpenField<Source: RowSource>: Component {
         }
         .padding(inset(12, 6))
         .background(.panelFill)
+        .onGeometryChange(for: Double.self, of: { Double($0.size.width.value) }) { new in
+            if new > 0, new != fieldWidth { fieldWidth = new }
+        }
         .suggestionOverlay(isPresented: showRows, edge: .bottom, alignment: .leading) {
             if let listModel {
-                ListPaletteList(model: listModel) { listModel.pick($0) }
+                ListPaletteList(model: listModel, width: listWidth) { listModel.pick($0) }
             } else {
-                QuickOpenList(rows: source.rows, selected: source.selected, rowPrefix: source.rowPrefix, listID: source.listID) { source.pick($0) }
+                QuickOpenList(rows: source.rows, selected: source.selected, rowPrefix: source.rowPrefix, listID: source.listID, width: listWidth) { source.pick($0) }
             }
         }
         .accessibilityElement(children: .contain)
@@ -404,15 +410,18 @@ struct QuickOpenList: Component {
     let selected: Int
     var rowPrefix = "quick-open-row"
     var listID = "quick-open-list"
+    /// The widest the list gets.
+    static let maxWidth = 420.0
+    var width = Pixels(Float(QuickOpenList.maxWidth))
     let onPick: (Int) -> Void
 
     var content: some ElementGroup {
-        let rows = rows, selected = selected, onPick = onPick, rowPrefix = rowPrefix, listID = listID
+        let rows = rows, selected = selected, onPick = onPick, rowPrefix = rowPrefix, listID = listID, width = width
         ScrollView {
             VStack(alignment: .leading, spacing: Pixels(0)) {
                 ForEach(Array(rows.enumerated()), id: \.element) { i, path in
                     HStack(spacing: Pixels(10)) {
-                        Text(verbatim: path).font(size: 12)
+                        Text(verbatim: path).font(size: 12).lineLimit(1).truncationMode(.middle)
                         Spacer()
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -426,7 +435,8 @@ struct QuickOpenList: Component {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier(listID)
         }
-        .frame(width: Pixels(420))
+        // Up to 420 wide, never wider than the field above it (Chat's right pane is narrow): it does not spill past it.
+        .frame(maxWidth: width)
         .frame(maxHeight: Pixels(320))
         .background(Color.panelFill)
         .cornerRadius(Pixels(8))

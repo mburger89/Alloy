@@ -89,4 +89,13 @@ import Testing
         let r2 = FuzzyMatch.topIndices(query: "ag", in: c, limit: 2) { $0 == 0 ? FuzzyMatch.recentBonus : 0 }
         #expect(r2.first?.index == 1)
     }
+
+    @Test func wordsMatchInAnyOrderAndTitleMatchesOutrankCategoryMatches() throws {
+        let r = try #require(FuzzyMatch.scoreWords("term new", in: "View: New Terminal"))
+        #expect(r.matched.count == 2)
+        #expect(FuzzyMatch.scoreWords("term zzz", in: "View: New Terminal") == nil)
+        let titles = ["Selection: Skip to Next Occurrence", "App: Settings…"]
+        let top = FuzzyMatch.topIndices(query: "set", in: titles, limit: 2, titleStart: { [11, 5][$0] })
+        #expect(top.first?.index == 1)
+    }
 }

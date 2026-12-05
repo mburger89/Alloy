@@ -37,12 +37,15 @@ final class CommandPaletteModel {
     private(set) var isShowing = false
     private(set) var query = ""
     private(set) var rows: [PaletteRow] = []
+    /// The highlighted row; -1 when none is (an empty query with no recents preselects nothing).
     var selected = 0
     /// With an empty query, the first `recentCount` rows are the recently used ones, under one heading.
     private(set) var recentCount = 0
 
     @ObservationIgnored private var entries: [PaletteEntry] = []
     @ObservationIgnored private var titles: [String] = []
+    /// Where each entry's title begins in its display title, after the "Category: " prefix.
+    @ObservationIgnored private var titleStarts: [Int] = []
     /// The recents as they were at show, newest first: every empty-query rank uses this order.
     @ObservationIgnored private var storedRecents: [String] = []
     @ObservationIgnored private weak var registry: CommandRegistry?
@@ -75,8 +78,8 @@ final class CommandPaletteModel {
                                 isEnabled: enabled, isRecent: recentSet.contains(d.id))
         }
         titles = entries.map(\.displayTitle)
+        titleStarts = entries.map { $0.displayTitle.utf8.count - $0.title.utf8.count }
         query = ""
-        selected = 0
         // A row picked before a removal that never fired `.onDisappear` must not run on a later close.
         pendingID = nil
         isShowing = true
@@ -90,6 +93,7 @@ final class CommandPaletteModel {
         rows = []
         entries = []
         titles = []
+        titleStarts = []
         storedRecents = []
         recentCount = 0
         selected = 0
@@ -98,7 +102,6 @@ final class CommandPaletteModel {
     func setQuery(_ new: String) {
         guard isShowing, new != query else { return }
         query = new
-        selected = 0
         rank()
     }
 
@@ -118,8 +121,9 @@ final class CommandPaletteModel {
     /// that it is still there and enabled (a stale row just closes the palette).
     func run(row index: Int) {
         guard rows.indices.contains(index) else { hide(); return }
-        // A disabled row only closes the palette (its flag is the one the user saw when the palette opened).
-        pendingID = rows[index].isEnabled ? rows[index].id : nil
+        // An unavailable command does nothing and the palette stays open (the flag is the one the user saw at open).
+        guard rows[index].isEnabled else { selected = index; return }
+        pendingID = rows[index].id
         hide()
     }
 
@@ -137,13 +141,21 @@ final class CommandPaletteModel {
     private func rank() {
         if query.isEmpty {
             rankEmpty(recents: storedRecents)
+            selected = recentCount > 0 ? 0 : -1
             return
         }
         recentCount = 0
-        let entries = entries
-        let hits = FuzzyMatch.topIndices(query: query, in: titles, limit: Self.rowLimit) { entries[$0].isRecent ? FuzzyMatch.recentBonus : 0 }
+        selected = 0
+        let entries = entries, starts = titleStarts
+        // Unavailable commands rank below every available one; a match in the title beats one that needs the category.
+        let hits = FuzzyMatch.topIndices(query: query, in: titles, limit: Self.rowLimit, bonus: {
+            (entries[$0].isRecent ? FuzzyMatch.recentBonus : 0) - (entries[$0].isEnabled ? 0 : Self.unavailablePenalty)
+        }, titleStart: { starts[$0] })
         rows = hits.map { row(entries[$0.index], matched: $0.matched) }
     }
+
+    /// Larger than any match score plus the title bonus.
+    nonisolated static let unavailablePenalty = 100_000
 
     /// Up to five recents (newest first, unknown ids skipped), then everything else by category and title.
     private func rankEmpty(recents: [String]) {
@@ -155,6 +167,7 @@ final class CommandPaletteModel {
             if let e = byID[id], seen.insert(id).inserted { lead.append(e) }
         }
         let rest = entries.filter { !seen.contains($0.id) }.sorted {
+            if $0.isEnabled != $1.isEnabled { return $0.isEnabled }
             if $0.category != $1.category { return $0.category < $1.category }
             return $0.title < $1.title
         }

@@ -1419,6 +1419,12 @@ struct CodePanel: Component {
             // The code view is rebuilt as the popover opens and closes; it takes the keys back.
             if !old && new { codeFocused = true }
         }
+        .onChange(of: workspace.pendingEditorFocus == view.pane, initial: true) { _, pending in
+            // A file opened through quick-open: its editor takes the keys.
+            guard pending, workspace.activeTab(in: view.pane) == path else { return }
+            workspace.pendingEditorFocus = nil
+            codeFocused = true
+        }
         .onChange(of: codeFocused) { old, new in
             workspace.codeFocusChanged(new, pane: view.pane)
             if !new { view.scheduler?.close() }

@@ -49,16 +49,19 @@ struct AgentPickers: Component {
             Picker("Mode", selection: mode) {
                 ForEach(session.modes) { m in Text(m.name).tag(m.id) }
             }
+            .labelsHidden()
             .buttonBorderShape(style.buttonShape)
             .accessibilityIdentifier("mode-picker")
         }
         if session.modelOptions.count > 1 {
             let current = session.modelOptions.first { $0.id == session.model }?.name ?? session.model ?? "Model"
-            Menu(current) {
+            Menu {
                 for choice in session.modelOptions {
                     Button(choice.name) { model.setModel(choice.id) }
                         .accessibilityIdentifier("model-choice-\(choice.id)")
                 }
+            } label: {
+                Text(verbatim: current).lineLimit(1)
             }
             .buttonBorderShape(style.buttonShape)
             .accessibilityIdentifier("model-menu")
@@ -100,20 +103,24 @@ struct ComposerView: Component {
                             Text(m.displayName).tag(m)
                         }
                     }
+                    .labelsHidden()
                     .buttonBorderShape(style.buttonShape)
                     .accessibilityIdentifier("mode-picker")
-                    Menu(session.model ?? "Model") {
+                    Menu {
                         Button("Sonnet") { model.setModel("sonnet") }
                             .accessibilityIdentifier("model-choice-sonnet")
                         Button("Opus") { model.setModel("opus") }
                             .accessibilityIdentifier("model-choice-opus")
                         Button("Haiku") { model.setModel("haiku") }
                             .accessibilityIdentifier("model-choice-haiku")
+                    } label: {
+                        // The friendly name the session row shows ("Opus"), not the raw id.
+                        Text(verbatim: session.model.map(modelShortName) ?? "Model").lineLimit(1)
                     }
                     .menuPresented(pickerOpen)   // `/model` with no name opens it (G9)
                     .buttonBorderShape(style.buttonShape)
                     .accessibilityIdentifier("model-menu")
-                    Menu(Self.effortLabel(session.effort)) {
+                    Menu {
                         Button("Default") { model.setEffort(nil) }
                             .accessibilityIdentifier("effort-choice-default")
                         Button("Low") { model.setEffort("low") }
@@ -126,6 +133,8 @@ struct ComposerView: Component {
                             .accessibilityIdentifier("effort-choice-xhigh")
                         Button("Max") { model.setEffort("max") }
                             .accessibilityIdentifier("effort-choice-max")
+                    } label: {
+                        Text(verbatim: Self.effortLabel(session.effort)).lineLimit(1)
                     }
                     .buttonBorderShape(style.buttonShape)
                     .accessibilityIdentifier("effort-menu")
@@ -161,6 +170,16 @@ struct ComposerView: Component {
                     .focused($fieldFocused)
                     .onChange(of: fieldFocused) { _, new in model.hasFocus = new }
                     .onChange(of: model.focusRequest) { _, _ in fieldFocused = true }
+                    // A session the user just started (⌘N, +): its composer takes the focus.
+                    .onChange(of: workspace.composerFocusRequest) { _, id in
+                        if id == sessionID { fieldFocused = true; workspace.composerFocusRequest = nil }
+                    }
+                    .onAppear {
+                        if workspace.composerFocusRequest == sessionID { fieldFocused = true; workspace.composerFocusRequest = nil }
+                    }
+                    // Stop gives the messages it took out of the queue back: they join the draft.
+                    .onChange(of: session.recalledMessages.count) { _, _ in model.takeRecalled() }
+                    .onAppear { model.takeRecalled() }
                     .onDisappear { model.hasFocus = false }
                     .onKeyPress(phases: [.down, .repeat]) { press in model.handleKey(press) }
                     // ⌘V is offered here before the field (G10). The validator declines whenever the clipboard also holds

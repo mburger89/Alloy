@@ -197,7 +197,7 @@ extension SidebarTests {
         try await window.runUntil { (try? window.element(identifier: "session-row-\(a.id.uuidString)")) != nil }
         let row = try window.element(identifier: "session-row-\(a.id.uuidString)")
         let texts = descendants(of: row, in: window).compactMap { $0.value ?? $0.label }
-        #expect(texts.contains("Idle") && texts.contains("$1.23") && texts.contains("12.3k tok"), "\(texts)")
+        #expect(texts.contains("Idle") && texts.contains("$1.23") && texts.contains("10.3k tok"), "\(texts)")  // cache reads (1,955) are not counted
         #expect(texts.contains("Opus") && texts.contains("Plan"), "\(texts)")
     }
 
@@ -258,7 +258,7 @@ private func settle(_ condition: @MainActor () -> Bool) async {
         try window.click(window.element(identifier: "session-menu-\(s.id.uuidString)"))
         window.tick()
         let menu = try #require(window.presentedMenu)
-        #expect(menu.items.map(\.title) == ["Fork", "Rename"])
+        #expect(menu.items.map(\.title) == ["Fork", "Rename", "", "Close Session", "Delete Session\u{2026}"])
         let fork = try #require(menu.item(accessibilityIdentifier: "fork-\(s.id.uuidString)"))
         #expect(fork.isEnabled && fork.help == nil || fork.help == "")
         #expect(menu.item(accessibilityIdentifier: "session-rename-\(s.id.uuidString)")?.title == "Rename")
@@ -283,7 +283,7 @@ private func settle(_ condition: @MainActor () -> Bool) async {
         try window.click(window.element(identifier: "session-menu-\(s.id.uuidString)"))
         window.tick()
         let menu = try #require(window.presentedMenu)
-        #expect(menu.items.map(\.title) == ["Fork", "Rename"])
+        #expect(menu.items.map(\.title) == ["Fork", "Rename", "", "Close Session", "Delete Session\u{2026}"])
         let fork = try #require(menu.item(accessibilityIdentifier: "fork-\(s.id.uuidString)"))
         #expect(fork.isEnabled == false)
         #expect(fork.help == "Nothing to fork yet")

@@ -148,7 +148,7 @@ struct HoverPanelTests {
         let r = IntelRig(rig: rig, script: hoverReply())
         do {
             await rig.workspace.open("login.swift", mode: .sideBySide)
-            let window = try alloyWindow(rig.workspace)
+            let window = try alloyWindow(rig.workspace, filePanelWidth: 495)
             try await window.runUntil { r.exists(window, "sbs-right") && r.exists(window, "sbs-left") }
             try await window.runUntil { r.coordinator.features(for: "login.swift") != FeatureSet() }
             for _ in 0..<10 { window.tick(); await Task.yield() }

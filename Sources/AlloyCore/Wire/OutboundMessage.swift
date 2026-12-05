@@ -11,6 +11,8 @@ public enum ControlSubtype: Sendable, Equatable {
     /// `apply_flag_settings` with `effortLevel`; nil clears it (JSON null).
     case setEffort(String?)
     case initialize
+    /// `cancel_async_message`: takes a message that waits behind the running turn back out of the CLI's queue.
+    case cancelAsyncMessage(UUID)
 }
 
 /// One block of a user message.
@@ -80,6 +82,8 @@ public enum OutboundMessage: Sendable, Equatable {
             switch subtype {
             case .interrupt: req = ["subtype": .string("interrupt")]
             case .initialize: req = ["subtype": .string("initialize")]
+            case .cancelAsyncMessage(let uuid):
+                req = ["subtype": .string("cancel_async_message"), "message_uuid": .string(uuid.uuidString.lowercased())]
             case .setModel(let m): req = ["subtype": .string("set_model"), "model": .string(m)]
             case .setEffort(let level):
                 req = ["subtype": .string("apply_flag_settings"),

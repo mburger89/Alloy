@@ -53,7 +53,7 @@ public final class CodeSidebarModel {
         if panel.operation == .rebase { return "Rebase in progress: continue it in a terminal" }
         if !panel.conflicts.isEmpty { return "Resolve the conflicts first" }
         if amend && panel.isUnborn { return "There is nothing to amend yet" }
-        if !amend && panel.staged.isEmpty { return "Stage changes to commit" }
+        if panel.staged.isEmpty { return "Stage changes to commit" }
         if message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Write a commit message" }
         return nil
     }

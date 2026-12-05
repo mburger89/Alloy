@@ -39,16 +39,18 @@ final class SessionUIStore {
         init(composer: ComposerModel, metrics: BarMetrics) { self.composer = composer; self.metrics = metrics }
     }
 
-    private var entries: [Session.ID: Entry] = [:]
+    private(set) var entries: [Session.ID: Entry] = [:]
 
     func entry(for session: Session, workspace: Workspace) -> Entry {
         if let existing = entries[session.id] { return existing }
+        // Wired here, not at init: `AlloyScreen.init` runs every frame and builds stores MetalUI then discards, so only
+        // a store that actually serves a column may take the callback.
+        workspace.onSessionRemoved = { [weak self] in self?.forget($0) }
         let made = Entry(composer: ComposerModel(workspace: workspace, sessionID: session.id), metrics: metrics)
         entries[session.id] = made
         return made
     }
 
-    /// Drops a session's state, for when sessions can be deleted. Nothing calls it yet: `Workspace` has no session
-    /// deletion path. Wire it in when one exists. (Code-block items of vanished blocks are pruned by `TranscriptView`.)
+    /// Drops a session's state once it is closed or deleted (`Workspace.onSessionRemoved`). (Code-block items of vanished blocks are pruned by `TranscriptView`.)
     func forget(_ id: Session.ID) { entries.removeValue(forKey: id) }
 }

@@ -300,6 +300,25 @@ private func userTexts(_ t: ScriptedTransport, at index: Int = 0) async -> [Stri
         await ws.stopAll()
     }
 
+    @Test @MainActor func aForkClosedAfterTalkingReopensWithItsOwnHistoryNotItsSources() async throws {
+        let root = tempDir(), home = tempDir()
+        let h = FHarness()
+        let ws = workspace(h, root: root, home: home)
+        let source = await talked(ws, h)
+        try installTranscript(home: home, root: root, cliSessionID: source.cliSessionID)
+        let fork = try #require(await ws.fork(source.id, name: nil))
+        await h.transports[1].emit(fixture: Fixture.lines("fork-init"))
+        await waitUntil("adopted") { fork.cliSessionID == "129f2805-bc01-450e-8564-7881aede1a69" }
+        await waitUntil("history") { fork.transcript.blocks.count >= 7 }
+        await ws.closeSession(fork.id)
+        ws.reopenSession(fork.id)
+        let reopened = try #require(ws.sessions.first { $0.id == fork.id })
+        await ws.loadHistory(reopened.id)
+        // The fork's own file isn't installed: it must not fall back to the source's transcript.
+        #expect(!kinds(reopened).contains("tool"), "\(kinds(reopened))")
+        await ws.stopAll()
+    }
+
     @Test @MainActor func restoredUnsentForkReplaysTheSourcesHistory() async throws {
         let root = tempDir(), home = tempDir(), support = tempDir()
         let h1 = FHarness()

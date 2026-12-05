@@ -167,6 +167,13 @@ import Testing
         try await t.window.runUntil { (try? t.window.element(identifier: "theme-row-dracula"))?.isSelected == true }
     }
 
+    @Test func backToDraculaIsDisabledWhileDraculaIsAlreadySelected() async throws {
+        let t = try await setup()
+        defer { t.controller.stop() }
+        #expect(t.controller.currentSettings.theme == "dracula" && t.controller.currentSettings.themeMode == .single)
+        #expect(try !t.window.element(identifier: "settings-back-to-dracula").isEnabled)
+    }
+
     @Test func makeThemeButtonStartsAThemeSession() async throws {
         let t = try await setup()
         defer { t.controller.stop() }

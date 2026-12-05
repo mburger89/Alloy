@@ -153,6 +153,21 @@ import Testing
         #expect(e.ws.ledger.files["u.txt"] == nil)
     }
 
+    /// A file staged in a repository with no commit yet (or added since the last commit) is tracked too: a shell edit
+    /// of it is the session's, against the staged text. `git diff` compares with the index in the same way.
+    @Test func stagedFileWithoutHeadUsesTheIndexBaseline() async throws {
+        let e = Env(); defer { e.cleanup() }
+        e.write("t.txt", "head\nline\n")
+        try git(e.root, "init", "-q")
+        try git(e.root, "add", "t.txt")
+        let s = await e.startBash()
+        e.write("t.txt", "head\nline\nadded\n")
+        await e.fire(["t.txt"])
+        let file = try #require(e.ws.ledger.files["t.txt"])
+        #expect(e.lineAuthors("t.txt") == [nil, nil, .session(s.id)])
+        #expect(file.text.text == "head\nline\nadded\n")
+    }
+
     @Test func gitHeadTreatsNonRepoAndUntrackedAsNil() async throws {
         let e = Env(); defer { e.cleanup() }
         e.write("a.txt", "x\n")

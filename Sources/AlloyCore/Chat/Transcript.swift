@@ -17,10 +17,14 @@ public struct ToolBlock: Sendable, Equatable {
     public var endedAt: Date?
     /// The CLI's raw `tool_use_result`, once the call finished.
     public var result: JSONValue?
+    /// A permission prompt for this call is still open: the call has not started, whatever its status says.
+    public var awaitingApproval: Bool
 
     public init(toolUseID: String, name: String, kind: ToolKind, summary: String,
                 status: Status = .running, resultText: String = "", editIDs: [UUID] = [],
-                input: JSONValue = .null, startedAt: Date? = nil, endedAt: Date? = nil, result: JSONValue? = nil) {
+                input: JSONValue = .null, startedAt: Date? = nil, endedAt: Date? = nil, result: JSONValue? = nil,
+                awaitingApproval: Bool = false) {
+        self.awaitingApproval = awaitingApproval
         self.toolUseID = toolUseID; self.name = name; self.kind = kind; self.summary = summary
         self.status = status; self.resultText = resultText; self.editIDs = editIDs
         self.input = input; self.startedAt = startedAt; self.endedAt = endedAt; self.result = result
@@ -173,6 +177,7 @@ public struct Transcript: Sendable, Equatable {
     private var expectedReechoes: [String: Int] = [:]
     private var deniedToolIDs: Set<String> = []
     private var cancelledToolIDs: Set<String> = []      // permission withdrawn (interrupt) before a result
+    private var approvalToolIDs: Set<String> = []       // tool calls with a permission prompt still open
     private var currentThinkingID: String?
     private var carriedThinkingTokens = 0
     private var anonymousTools = 0
@@ -229,6 +234,7 @@ public struct Transcript: Sendable, Equatable {
         guard case .permission(var p) = blocks[i], p.state == .pending else { return }
         p.state = allowed ? .allowed : .denied
         blocks[i] = .permission(p)
+        if let tid = p.toolUseID { endApproval(tid) }
         if !allowed, let tid = p.toolUseID {
             deniedToolIDs.insert(tid)
             mutateTool(tid) { if $0.status == .running { $0.status = .denied } }
@@ -268,7 +274,9 @@ public struct Transcript: Sendable, Equatable {
             var text = r.text
             if r.isError, case .message(let m) = r.result, !m.isEmpty { text = m }
             let root = projectRoot
+            approvalToolIDs.remove(r.toolUseID)
             mutateTool(r.toolUseID) {
+                $0.awaitingApproval = false
                 $0.endedAt = now
                 if $0.input["acpKind"] == nil {
                     $0.summary = ToolSummary.line(toolName: $0.name, input: $0.input, projectRoot: root, result: r.raw)
@@ -331,14 +339,25 @@ public struct Transcript: Sendable, Equatable {
                     return
                 }
                 let summary = ToolSummary.line(toolName: name, input: input, projectRoot: projectRoot)
-                push(.permission(PermissionBlock(requestID: req.requestID, toolName: name,
-                    summary: summary.isEmpty ? (desc ?? name) : summary, input: input, toolUseID: tid)))
+                let card = ChatBlock.permission(PermissionBlock(requestID: req.requestID, toolName: name,
+                    summary: summary.isEmpty ? (desc ?? name) : summary, input: input, toolUseID: tid))
+                if let tid {
+                    approvalToolIDs.insert(tid)
+                    mutateTool(tid) { $0.awaitingApproval = true }
+                }
+                // The request came first: its card goes in front of the call it gates.
+                if let tid, let at = indexOf(tid), case .tool = blocks[at] {
+                    blocks.insert(card, at: at)
+                    reindex()
+                } else {
+                    push(card)
+                }
             }
         case .controlCancel(let rid):
             if let i = permissionIndex(rid), case .permission(var p) = blocks[i], p.state == .pending {
                 p.state = .cancelled
                 blocks[i] = .permission(p)
-                if let tid = p.toolUseID { cancelledToolIDs.insert(tid) }
+                if let tid = p.toolUseID { cancelledToolIDs.insert(tid); endApproval(tid) }
             } else if let i = indexOf("q-\(rid)"), case .question(var q) = blocks[i], q.state == .pending {
                 q.state = .cancelled
                 blocks[i] = .question(q)
@@ -367,7 +386,7 @@ public struct Transcript: Sendable, Equatable {
             push(.notice(id: UUID(), kind: .reset, text: "Conversation cleared"))
         case .commandsChanged, .statusChanged, .controlResponse, .agentState: break
         case .notice(let kind, let text): push(.notice(id: UUID(), kind: kind, text: text))
-        case .systemInit, .ignored, .unknown: break
+        case .systemInit, .ignored, .unknown, .usageUpdate: break
         }
     }
 
@@ -376,6 +395,24 @@ public struct Transcript: Sendable, Equatable {
         for i in blocks.indices {
             if case .tool(var t) = blocks[i], t.status == .running { t.status = .interrupted; blocks[i] = .tool(t) }
         }
+    }
+
+    /// Stop was pressed: the calls running now are cut short, so a rejection that arrives for them is a stop, not a failure.
+    public mutating func noteStopRequested() {
+        for case .tool(let t) in blocks where t.status == .running { cancelledToolIDs.insert(t.toolUseID) }
+    }
+
+    /// Takes the user messages still waiting behind the running turn out of the chat and returns them (in order), so
+    /// the composer can offer them again. Their echoes are no longer expected.
+    public mutating func recallQueued() -> [(id: UUID, text: String, imageCount: Int)] {
+        var recalled: [(id: UUID, text: String, imageCount: Int)] = []
+        for case .user(let id, let text, let n, .queued) in blocks { recalled.append((id, text, n)) }
+        guard !recalled.isEmpty else { return [] }
+        let ids = Set(recalled.map(\.id))
+        blocks.removeAll { if case .user(let id, _, _, _) = $0 { ids.contains(id) } else { false } }
+        pendingEchoes.removeAll { ids.contains($0.id) }
+        reindex()
+        return recalled
     }
 
     /// Marks every pending permission prompt cancelled (the process that asked is gone).
@@ -447,6 +484,7 @@ public struct Transcript: Sendable, Equatable {
             switch blocks[i] {
             case .permission(var p) where p.state == .pending && drops(p.requestID):
                 p.state = .cancelled; blocks[i] = .permission(p); cancelled.append(p.requestID)
+                if let tid = p.toolUseID { endApproval(tid) }
             case .question(var q) where q.state == .pending && drops(q.requestID):
                 q.state = .cancelled; blocks[i] = .question(q); cancelled.append(q.requestID)
             case .plan(var p) where p.state == .pending && drops(p.requestID):
@@ -457,11 +495,17 @@ public struct Transcript: Sendable, Equatable {
         return cancelled
     }
 
+    private mutating func endApproval(_ toolUseID: String) {
+        approvalToolIDs.remove(toolUseID)
+        mutateTool(toolUseID) { $0.awaitingApproval = false }
+    }
+
     private mutating func cancelPendingPrompts() {
         for i in blocks.indices {
             switch blocks[i] {
             case .permission(var p) where p.state == .pending:
                 p.state = .cancelled; blocks[i] = .permission(p)
+                if let tid = p.toolUseID { endApproval(tid) }
             case .question(var q) where q.state == .pending:
                 q.state = .cancelled; blocks[i] = .question(q)
             case .plan(var p) where p.state == .pending:
@@ -580,7 +624,8 @@ public struct Transcript: Sendable, Equatable {
                 toolUseID: id, name: name, kind: ToolKind(acpKind: acp) ?? ToolKind.classify(name),
                 summary: acp != nil ? (input["acpSummary"]?.stringValue ?? name)
                                     : ToolSummary.line(toolName: name, input: input, projectRoot: projectRoot),
-                status: denied ? .denied : .running, input: input, startedAt: now)))
+                status: denied ? .denied : .running, input: input, startedAt: now,
+                awaitingApproval: approvalToolIDs.contains(id))))
         }
     }
 

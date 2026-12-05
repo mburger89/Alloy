@@ -55,6 +55,9 @@ import Testing
         case .permissionDenied: return [.permissionDenied(toolName: "t", toolUseID: "u", message: "m")]
         case .compactBoundary: return [.compactBoundary(preTokens: 9, postTokens: 1), .compactBoundary(preTokens: nil, postTokens: nil)]
         case .compactSummary: return [.compactSummary]
+        case .usageUpdate:
+            return [.usageUpdate(messageID: "m", input: 1, cacheCreation: 2, output: 3),
+                    .usageUpdate(messageID: nil, input: nil, cacheCreation: nil, output: nil)]
         case .thinkingTokens: return [.thinkingTokens(12)]
         case .commandsChanged:
             return [.commandsChanged([SlashCommandInfo(name: "n", description: "d", argumentHint: "h"),
@@ -89,6 +92,7 @@ import Testing
             .controlRequest(ControlRequest(requestID: "", kind: .other(subtype: "", body: .null))),
             .controlCancel(requestID: ""), .permissionDenied(toolName: "", toolUseID: "", message: ""),
             .compactBoundary(preTokens: nil, postTokens: nil), .compactSummary, .thinkingTokens(0), .commandsChanged([]),
+            .usageUpdate(messageID: nil, input: nil, cacheCreation: nil, output: nil),
             .statusChanged(permissionMode: nil), .conversationReset(newSessionID: ""), .localCommandOutput(text: ""),
             .controlResponse(requestID: "", result: .success(.null)), .notice(kind: .error, text: ""),
             .agentState(.usage(SessionUsage())), .ignored(type: ""), .unknown(type: ""),
@@ -131,6 +135,7 @@ import Testing
             .control(requestID: "r", .interrupt), .control(requestID: "r", .initialize),
             .control(requestID: "r", .setPermissionMode("plan")), .control(requestID: "r", .setModel("m")),
             .control(requestID: "r", .setEffort("high")), .control(requestID: "r", .setEffort(nil)),
+            .control(requestID: "r", .cancelAsyncMessage(id)),
             .controlError(requestID: "r", message: "m"),
         ]
         for message in messages {

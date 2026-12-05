@@ -305,6 +305,9 @@ struct RenameServiceTests {
     @Test func theOldTextPaneOfSideBySideNeverReachesTheServer() async throws {
         try await IntelRig.run(script: script(rename: #"{"result":null}"#)) { r in
             let f = try await fixture(r)
+            // A narrow pane shows Side by side as Inline; the old-text pane exists only in a pane wide enough.
+            try f.window.widenFilePanel(to: 495)
+            for _ in 0..<4 { f.window.tick() }
             r.rig.workspace.setPresentation(.sideBySide, of: "main.rs", in: f.view.pane)
             guard case .refused = await f.service.prepare(view: f.view) else { Issue.record("expected refusal"); return }
             #expect(r.count("textDocument/prepareRename") == 0)

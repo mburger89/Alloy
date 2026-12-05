@@ -58,7 +58,7 @@ private let longNew = (1...200).map { $0 == 100 ? "let value100 = 30000" : "let 
 
     private func sideBySide(_ rig: Rig) async throws -> TestWindow {
         await rig.workspace.open("login.swift", mode: .sideBySide)
-        let window = try alloyWindow(rig.workspace)
+        let window = try alloyWindow(rig.workspace, filePanelWidth: 495)
         try await window.runUntil { (try? window.element(identifier: "sbs-left")) != nil && (try? window.element(identifier: "sbs-right")) != nil }
         try await window.runUntil { rig.workspace.sideBySideBuilds >= 1 }
         window.tick()
@@ -68,7 +68,7 @@ private let longNew = (1...200).map { $0 == 100 ? "let value100 = 30000" : "let 
     @Test func sideBySideButtonOpensMode() async throws {
         let rig = try await rigWithEdit(old: panelOldText, new: panelNewText)
         rig.workspace.openFilePath = "login.swift"
-        let window = try alloyWindow(rig.workspace)
+        let window = try alloyWindow(rig.workspace, filePanelWidth: 495)
         try await window.runUntil { (try? window.element(identifier: "code-view")) != nil }
         let doc = try #require(rig.workspace.document("login.swift"))
         #expect(rig.workspace.presentation(of: doc.path, in: .chat) == .inline)
@@ -134,6 +134,15 @@ private let longNew = (1...200).map { $0 == 100 ? "let value100 = 30000" : "let 
 
     @Test func aLedgerChangeRebuildsTheModel() async throws {
         let rig = try await rigWithEdit(old: panelOldText, new: panelNewText)
+        // A second live edit, so keeping the first changes the ledger while the file still has changes to compare.
+        let url = rig.root.appendingPathComponent("login.swift")
+        let second = "let a = 2\nlet role = \"root\"\nlet c = 3\n"
+        try second.write(to: url, atomically: true, encoding: .utf8)
+        await rig.transports[0].emit(.toolResult(ToolResultMessage(
+            toolUseID: "t2", isError: false, text: "ok",
+            result: .edit(filePath: url.path, originalFile: panelNewText, hunks: [
+                PatchHunk(oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ["-let a = 1", "+let a = 2"])]))))
+        for _ in 0..<200_000 where rig.workspace.ledger.files["login.swift"]?.edits.count != 2 { await Task.yield() }
         let window = try await sideBySide(rig)
         let builds = rig.workspace.sideBySideBuilds
         let id = try #require(rig.workspace.ledger.files["login.swift"]?.edits.first?.id)
@@ -170,7 +179,7 @@ private let longNew = (1...200).map { $0 == 100 ? "let value100 = 30000" : "let 
             result: .edit(filePath: url.path, originalFile: panelOldText, hunks: [
                 PatchHunk(oldStart: 2, oldLines: 1, newStart: 2, newLines: 1,
                           lines: ["-let role = \"admin\"", "+let role = \"root\""])]))))
-        let window = try alloyWindow(rig.workspace)
+        let window = try alloyWindow(rig.workspace, filePanelWidth: 495)
         for _ in 0..<200_000 where rig.workspace.ledger.files["login.swift"] == nil { await Task.yield() }
         let id = try #require(rig.workspace.ledger.files["login.swift"]?.edits.first?.id)
         try await window.runUntil { (try? window.element(identifier: "open-in-file-\(id.uuidString)")) != nil }
@@ -325,7 +334,7 @@ extension SideBySideTests {
     @Test func openingFindShiftsTheCodeByTheFindBarHeight() async throws {
         let rig = try await rigWithEdit()
         rig.workspace.openFilePath = "login.swift"
-        let window = try alloyWindow(rig.workspace)
+        let window = try alloyWindow(rig.workspace, filePanelWidth: 495)
         try await window.runUntil { (try? window.element(identifier: "code-view")) != nil }
         for _ in 0..<6 { window.tick(); await Task.yield() }
         let code = try window.element(identifier: "code-view").frame

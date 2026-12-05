@@ -199,6 +199,9 @@ import Testing
     /// The side-by-side right pane runs on the pane's state too.
     @Test func typingInTheSideBySideRightPaneLandsAtThePanesCaret() async throws {
         let s = try await setup()
+        // Wide enough that the group holds two readable columns.
+        s.window.resize(to: Size(width: Pixels(2400), height: Pixels(800)))
+        for _ in 0..<4 { s.window.tick() }
         s.rig.workspace.setPresentation(.sideBySide, of: "big.swift", in: s.b)
         guard case .group(let g) = s.b else { return }
         try await s.window.runUntil { (try? s.window.element(identifier: "sbs-right-\(g)")) != nil }

@@ -22,6 +22,13 @@ final class TerminalPanelStore {
     @ObservationIgnored let workspace: Workspace
     /// True while a terminal pane has keyboard focus. Set by the pane's focus change, not by keys.
     var hasFocus = false
+    /// The panes whose view reports keyboard focus; `hasFocus` is true while it is not empty. Ordering-proof: a blur
+    /// arriving after the layout already moved its focused pane (a split) still clears that pane's mark.
+    @ObservationIgnored private var focusedPanes: Set<MountedPane> = []
+
+    /// One mounted view of a pane. A remount of the same pane is a different view, so the old one disappearing after the
+    /// new one took the keyboard does not clear the mark.
+    private struct MountedPane: Hashable { var pane: UUID; var view: UUID }
 
     /// Per-pane transient state. Plain storage plus one observed `revision`, bumped only when a value changes, so repeating
     /// a title (or spamming alternating ones inside one frame) costs at most one rerun.
@@ -121,7 +128,7 @@ final class TerminalPanelStore {
             self.manager = manager
             // A remote window's shells survive its close, so there is nothing to confirm on quit.
             if remote == nil { workspace.busyTerminalCount = { manager.busyPanes().count } }
-            workspace.onTerminalHidden = { [weak self] in self?.hasFocus = false }
+            workspace.onTerminalHidden = { [weak self] in self?.focusedPanes = []; self?.hasFocus = false }
             workspace.onTerminalFocusRequested = { [weak self] in self?.requestTerminalFocus() }
             workspace.terminalFocusActions = TerminalFocusActions(
                 isFocused: { [weak self] in self.map { $0.workspace.mode == .code && $0.hasFocus } ?? false },
@@ -568,7 +575,10 @@ final class TerminalPanelStore {
         guard !layout.tabs.isEmpty else { return }
         let current = layout.activeTab.flatMap { id in layout.tabs.firstIndex { $0.id == id } } ?? (step > 0 ? -1 : 0)
         let count = layout.tabs.count
+        let hadFocus = hasFocus
         mutate { $0.selectTab(at: ((current + step) % count + count) % count) }
+        // The old tab's pane view goes away with the keyboard; the new tab's pane takes it, so the next ⌃Tab still cycles.
+        if hadFocus { requestTerminalFocus() }
     }
 
     func selectTab(_ id: UUID) { mutate { $0.selectTab(id) } }
@@ -576,13 +586,26 @@ final class TerminalPanelStore {
 
     /// A pane gained or lost keyboard focus (its wrapper's focus-within state). Gaining focus makes it the layout's focused
     /// pane; losing it clears `hasFocus` only when the blurring pane is the focused one, so a switch A to B never ends false.
-    func paneDidChangeFocus(_ pane: UUID, focused: Bool) {
+    func paneDidChangeFocus(_ pane: UUID, focused: Bool, view: UUID = UUID(uuid: UUID_NULL)) {
+        let mounted = MountedPane(pane: pane, view: view)
         if focused {
             if workspace.terminalLayout.active?.focusedPane != pane { focusPane(pane) }
+            focusedPanes.insert(mounted)
             if !hasFocus { hasFocus = true }
-        } else if workspace.terminalLayout.active?.focusedPane == pane, hasFocus {
-            hasFocus = false
+        } else {
+            // A blur of a pane that neither held the keyboard nor is the layout's focused one changes nothing.
+            let held = focusedPanes.remove(mounted) != nil
+            if (held || workspace.terminalLayout.active?.focusedPane == pane), focusedPanes.isEmpty, hasFocus { hasFocus = false }
         }
+    }
+
+    /// A pane's view went away (a split remounts it) without reporting a blur: it no longer holds the keyboard.
+    /// `view` names the mount that went away; without it every mount of the pane did.
+    func paneViewDisappeared(_ pane: UUID, view: UUID? = nil) {
+        let before = focusedPanes.count
+        if let view { focusedPanes.remove(MountedPane(pane: pane, view: view)) } else { focusedPanes = focusedPanes.filter { $0.pane != pane } }
+        guard focusedPanes.count != before else { return }
+        if focusedPanes.isEmpty, hasFocus { hasFocus = false }
     }
     func closeTab(_ id: UUID) { mutate { $0.closeTab(id) }; prune(); if !visible { hide() } }
     func closePane(_ id: UUID) { mutate { $0.closePane(id) }; prune(); if !visible { hide() } }
@@ -629,6 +652,7 @@ final class TerminalPanelStore {
     func newTab() { workspace.newTerminalTab() }
 
     private func hide() {
+        focusedPanes = []
         hasFocus = false
         workspace.focusGroup(id: workspace.codeLayout.focusedGroupID)
     }

@@ -186,7 +186,7 @@ import Testing
         try window.click(window.element(identifier: "code-toggle-cap1-output"))
         try await window.runUntil { (try? window.element(label: "r500")) != nil }
         #expect((try? window.element(label: "r501")) == nil)
-        #expect((try? window.element(label: "Copy to get all 700 lines")) != nil)
+        #expect((try? window.element(label: "200 more lines (copy to get all)")) != nil)
     }
 
     @Test func readNoteOpensTheFileAtTheFirstHiddenLine() async throws {

@@ -177,6 +177,9 @@ public enum InboundMessage: Sendable, Equatable {
     /// The CLI's own "This session is being continued..." summary line (`isCompactSummary`), never a user message.
     case compactSummary
     case thinkingTokens(Int)
+    /// Token counts the stream reports mid-turn (`message_start`, `message_delta`). `messageID` is nil for a delta, which
+    /// belongs to the message the last start opened. A field the event does not carry is nil.
+    case usageUpdate(messageID: String?, input: Int?, cacheCreation: Int?, output: Int?)
     case commandsChanged([SlashCommandInfo])
     case statusChanged(permissionMode: String?)
     /// `/clear`: the conversation continues under a new session id.
@@ -312,8 +315,16 @@ public enum InboundDecoder {
             default:
                 return .ignored(type: "stream_event/content_block_delta")
             }
+        case "message_start":
+            let m = event["message"], u = m?["usage"]
+            return .usageUpdate(messageID: m?["id"]?.stringValue ?? "", input: u?["input_tokens"]?.intValue,
+                                cacheCreation: u?["cache_creation_input_tokens"]?.intValue, output: u?["output_tokens"]?.intValue)
+        case "message_delta":
+            let u = event["usage"]
+            return .usageUpdate(messageID: nil, input: u?["input_tokens"]?.intValue,
+                                cacheCreation: u?["cache_creation_input_tokens"]?.intValue, output: u?["output_tokens"]?.intValue)
         default:
-            // message_start, message_delta, message_stop and anything newer.
+            // message_stop and anything newer.
             return .ignored(type: "stream_event/\(type)")
         }
     }

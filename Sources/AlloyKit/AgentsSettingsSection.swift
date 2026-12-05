@@ -8,7 +8,7 @@ import MetalUI
 /// on Save and is cleared at once; it is never shown, logged or kept.
 /// It exists only while Settings is open, so a closed Settings costs nothing per frame.
 struct AgentsSettingsSection: Component {
-    static let secretEntryCaption = "Kept in your Keychain. Saving a name that exists replaces its value."
+    static let secretEntryCaption = "Saving a name that exists replaces its value."
     static let invalidNameMessage = "Use capital letters, digits and underscores, not starting with a digit."
 
     let workspace: Workspace

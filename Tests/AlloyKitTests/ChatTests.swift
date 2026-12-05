@@ -60,7 +60,7 @@ import Testing
         }
         try await window.runUntil { ((try? labels("user-state-").count) ?? 0) == 2 }
         #expect(try labels("user-images-").sorted() == ["1 image", "2 images"])
-        #expect(try labels("user-state-").sorted() == ["Queued", "Steering"])
+        #expect(try labels("user-state-").sorted() == ["Queued", "Queued"])
     }
 
     @Test func userBubbleHelpers() {
@@ -69,7 +69,7 @@ import Testing
         #expect(UserBubble.imageCaption(3) == "3 images")
         #expect(UserBubble.stateLabel(.sent) == nil)
         #expect(UserBubble.stateLabel(.queued(.later)) == "Queued")
-        #expect(UserBubble.stateLabel(.queued(.next)) == "Steering")
+        #expect(UserBubble.stateLabel(.queued(.next)) == "Queued")
     }
 
     @Test func blankComposerDoesNotSend() async throws {

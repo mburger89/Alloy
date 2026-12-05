@@ -9,7 +9,7 @@ import Testing
 /// The app's real root element in a headless 1200x800 window, settled so lists have built their rows.
 @MainActor
 func alloyWindow(_ workspace: Workspace, terminal: TerminalPanelStore? = nil,
-                 height: Double = 800) throws -> TestWindow {
+                 height: Double = 800, filePanelWidth: Float? = nil) throws -> TestWindow {
     // Scripted ptys, so a test that opens the panel never starts a real shell.
     let store = terminal ?? TerminalPanelStore(workspace: workspace, spawner: ScriptedPtySpawner())
     let window = try TestWindow(size: Size(width: Pixels(1200), height: Pixels(Float(height)))) {
@@ -19,10 +19,23 @@ func alloyWindow(_ workspace: Workspace, terminal: TerminalPanelStore? = nil,
     window.installAlloyMenu(workspace)
     window.tick()
     window.tick()
+    // Side by side needs a pane wide enough for two columns; the default Chat panel is narrower.
+    if let filePanelWidth { try window.widenFilePanel(to: filePanelWidth) }
     return window
 }
 
 extension TestWindow {
+    /// Drags the divider between the chat and the file panel left until the file panel is at least `width` wide (a
+    /// default Chat panel is too narrow for Side by side). The drag autosaves the split into this process's defaults;
+    /// the key is removed again at once so no other test window starts with it.
+    func widenFilePanel(to width: Float) throws {
+        defer { UserDefaults.standard.removeObject(forKey: "MetalUI.SplitView.alloy-main") }
+        let chat = try element(identifier: "island-chat").frame, files = try element(identifier: "island-files").frame
+        let grab = Point(x: Pixels((chat.maxX.value + files.minX.value) / 2), y: Pixels(chat.origin.y.value + chat.size.height.value / 2))
+        drag(from: grab, to: Point(x: Pixels(grab.x.value - (width - files.size.width.value + 20)), y: grab.y))
+        tick()
+    }
+
     /// Every rect the last frame draws: the scene's own and, recursively, those of each offscreen group (the islands'
     /// clipped content is drawn in groups), as `allGlyphs` does for text.
     var allRects: [MUIRect] {

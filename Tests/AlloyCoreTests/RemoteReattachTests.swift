@@ -216,6 +216,58 @@ private actor StopFails: DetachingTransport {
         if case .exited = e.session.status {} else { Issue.record("the retry did not stop it: \(e.session.status)") }
     }
 
+    private func errorNotices(_ s: Session) -> [String] {
+        s.transcript.blocks.compactMap { b -> String? in if case .notice(_, .error, let text) = b { text } else { nil } }
+    }
+
+    /// A Close whose stop the host did not take must not orphan the agent still running there: the session stays in the sidebar.
+    @Test func aCloseWhoseStopFailsKeepsTheSession() async throws {
+        let e = try await env()
+        defer { withExtendedLifetime(e.support) {} }
+        let transport = StopFails()
+        await e.ws.attachRemoteSession(e.session.id, transport: transport)
+        await waitUntil("attached") { e.session.status != .dormant }
+        let id = e.session.id
+        let status = e.session.status
+        let closed = await e.ws.closeSession(id)
+        #expect(!closed, "a failed stop reported the close as done")
+        #expect(e.ws.sessions.contains { $0.id == id }, "a failed stop removed the session from the sidebar")
+        #expect(e.ws.closedSessions.isEmpty)
+        #expect(e.ws.records.first { $0.id == id }?.closedAt == nil, "a failed stop marked the record closed")
+        #expect(e.session.status == status)
+        #expect(errorNotices(e.session).contains { $0.contains("Could not stop") && $0.contains("The link is down.") })
+        #expect(await transport.terminated == 1)
+        // Once the host takes the stop, the retry closes it.
+        await transport.recover()
+        #expect(await e.ws.closeSession(id))
+        #expect(!e.ws.sessions.contains { $0.id == id })
+    }
+
+    /// A Delete whose stop the host did not take removes nothing, from any store.
+    @Test func aDeleteWhoseStopFailsRemovesNothing() async throws {
+        let e = try await env()
+        defer { withExtendedLifetime(e.support) {} }
+        let transport = StopFails()
+        await e.ws.attachRemoteSession(e.session.id, transport: transport)
+        await waitUntil("attached") { e.session.status != .dormant }
+        let id = e.session.id
+        e.ws.told[id] = [:]
+        let history = ACPHistory.url(directory: e.ws.projectStoreDirectory.appendingPathComponent("acp-history", isDirectory: true), sessionID: id)
+        try FileManager.default.createDirectory(at: history.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: history)
+        let recordCount = e.ws.records.count
+        let deleted = await e.ws.deleteSession(id)
+        #expect(!deleted, "a failed stop reported the delete as done")
+        #expect(e.ws.sessions.contains { $0.id == id }, "a failed stop removed the session from the sidebar")
+        #expect(e.ws.records.count == recordCount && e.ws.records.contains { $0.id == id }, "a failed stop removed the record")
+        #expect(e.ws.told[id] != nil, "a failed stop dropped what Alloy told the session")
+        #expect(FileManager.default.fileExists(atPath: history.path), "a failed stop removed the history file")
+        #expect(errorNotices(e.session).contains { $0.contains("Could not stop") && $0.contains("The link is down.") })
+        await transport.recover()
+        #expect(await e.ws.deleteSession(id))
+        #expect(!e.ws.sessions.contains { $0.id == id })
+    }
+
     @Test func userStopThenAFailedStartStillStopsTheHostSession() async throws {
         let e = try await env()
         defer { withExtendedLifetime(e.support) {} }

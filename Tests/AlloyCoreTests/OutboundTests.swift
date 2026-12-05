@@ -35,6 +35,9 @@ private func json(_ s: String) throws -> JSONValue {
     }
 
     @Test func controlShapes() throws {
+        let uuid = UUID()
+        #expect(try decode(OutboundMessage.control(requestID: "r3", .cancelAsyncMessage(uuid)).line())
+                == json(#"{"type":"control_request","request_id":"r3","request":{"subtype":"cancel_async_message","message_uuid":"\#(uuid.uuidString.lowercased())"}}"#))
         #expect(try decode(OutboundMessage.control(requestID: "r2", .interrupt).line()) == json(#"{"type":"control_request","request_id":"r2","request":{"subtype":"interrupt"}}"#))
         #expect(try decode(OutboundMessage.control(requestID: "r2", .setModel("sonnet")).line()) == json(#"{"type":"control_request","request_id":"r2","request":{"subtype":"set_model","model":"sonnet"}}"#))
         #expect(try decode(OutboundMessage.control(requestID: "r3", .setEffort("high")).line()) == json(#"{"type":"control_request","request_id":"r3","request":{"subtype":"apply_flag_settings","settings":{"effortLevel":"high"}}}"#))

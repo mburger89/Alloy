@@ -167,7 +167,7 @@ import Testing
         #expect(try window.element(identifier: "command-palette-row-0").value == "unavailable")
     }
 
-    @Test func disabledRowIsMutedAndReturnOnlyCloses() async throws {
+    @Test func disabledRowIsMutedAndReturnKeepsThePaletteOpen() async throws {
         let rig = Rig()
         let window = try alloyWindow(rig.workspace)
         try await open(window)
@@ -175,11 +175,147 @@ import Testing
         try await window.runUntil { self.rowText(window, 0) == "View: Split Right" }
         let row = try window.element(identifier: "command-palette-row-0")
         #expect(row.value == "unavailable")
+        let caption = try window.element(identifier: "command-palette-row-0-unavailable")
+        #expect(caption.value ?? caption.label == "Unavailable", "an unavailable row says so on screen")
         let groups = rig.workspace.codeLayout.groups.count
         window.typeKey(.return)
-        try await window.runUntil { !self.exists(window, "command-palette-field") }
+        window.tick(); window.tick()
+        #expect(exists(window, "command-palette-field"), "running an unavailable command must not silently close the palette")
         #expect(rig.workspace.codeLayout.groups.count == groups)
         #expect(!rig.workspace.recentCommands.contains("view.splitRight"))
+    }
+
+    @Test func unavailableCommandsRankBelowAvailableOnes() async throws {
+        let (_, window) = try await codeRig()
+        try await open(window)
+        window.typeText("term")
+        try await window.runUntil { self.rowText(window, 1) != nil }
+        var sawUnavailable = false
+        for i in 0..<20 {
+            guard let row = try? window.element(identifier: "command-palette-row-\(i)") else { break }
+            if row.value == "unavailable" { sawUnavailable = true } else { #expect(!sawUnavailable, "row \(i) is available below an unavailable one") }
+        }
+        #expect(sawUnavailable)
+        #expect(try window.element(identifier: "command-palette-row-0").value != "unavailable")
+    }
+
+    @Test func clearingTheQueryResetsScrollAndSelection() async throws {
+        let rig = Rig()
+        rig.workspace.noteCommandRun(id: "view.chatMode")
+        let window = try alloyWindow(rig.workspace)
+        try await open(window)
+        window.typeText("e")
+        try await window.runUntil { self.rowText(window, 5) != nil }
+        for _ in 0..<12 { window.typeKey(.downArrow) }
+        let list = try window.element(identifier: "command-palette-row-3").frame
+        let inList = Point(x: list.origin.x + Pixels(20), y: list.origin.y + Pixels(5))
+        window.scroll(at: inList, byDeltaX: 0, deltaY: -400)
+        window.tick(); window.tick()
+        let field = try window.element(identifier: "command-palette-field")
+        let top = field.frame.origin.y.value + field.frame.size.height.value - 1
+        let scrolledAway = (try? window.element(identifier: "command-palette-row-0"))?.frame.origin.y.value ?? -1000
+        #expect(scrolledAway < top, "the list really scrolled away from row 0 before the clear")
+        window.typeKey(.delete)
+        try await window.runUntil { self.rowText(window, 0) == "View: Chat Mode" }
+        window.tick(); window.tick()
+        let row = try window.element(identifier: "command-palette-row-0")
+        #expect(row.isSelected)
+        #expect(row.frame.origin.y.value >= top, "row 0 is scrolled into view")
+    }
+
+    @Test func arrowingPastTheVisibleRowsScrollsTheSelectionIntoView() async throws {
+        let rig = Rig()
+        let window = try alloyWindow(rig.workspace)
+        try await open(window)
+        window.typeText("e")
+        try await window.runUntil { self.rowText(window, 5) != nil }
+        for _ in 0..<20 { window.typeKey(.downArrow) }
+        window.tick(); window.tick()
+        let panel = try window.element(identifier: "command-palette").frame
+        // The list is lazy: only rows near the viewport exist, so the selected one is found by scanning.
+        let selected = (0..<50).compactMap { try? window.element(identifier: "command-palette-row-\($0)") }.first { $0.isSelected }
+        let row = try #require(selected, "the selected row is realized, so it is on screen")
+        #expect(row.frame.origin.y.value + row.frame.size.height.value <= panel.origin.y.value + panel.size.height.value + 1,
+                "the selected row is inside the panel")
+    }
+
+    @Test func anEmptyPaletteWithNoRecentsPreselectsNothing() async throws {
+        let rig = Rig()
+        var closed = 0
+        testCenter(for: rig.workspace).closeKeyWindow = { closed += 1 }
+        let window = try alloyWindow(rig.workspace)
+        try await open(window)
+        for i in 0..<3 { #expect(try !window.element(identifier: "command-palette-row-\(i)").isSelected) }
+        let groupsBefore = rig.workspace.codeLayout.groups.count
+        window.typeKey(.return)
+        try await window.runUntil { !self.exists(window, "command-palette-field") }
+        window.tick(); window.tick()
+        #expect(closed == 0, "Return on an empty palette must not run App: Close Window")
+        #expect(rig.workspace.codeLayout.groups.count == groupsBefore)
+        #expect(rig.workspace.recentCommands.isEmpty, "Return on an empty palette runs nothing")
+    }
+
+    @Test func aTitleMatchOutranksACategoryMatch() async throws {
+        let rig = Rig()
+        let window = try alloyWindow(rig.workspace)
+        try await open(window)
+        window.typeText("set")
+        try await window.runUntil { self.rowText(window, 0) != nil }
+        #expect(rowText(window, 0) == "App: Settings…")
+    }
+
+    @Test func wordsMatchInAnyOrder() async throws {
+        let rig = Rig()
+        let window = try alloyWindow(rig.workspace)
+        try await open(window)
+        window.typeText("term new")
+        try await window.runUntil { self.rowText(window, 0) != nil }
+        #expect(rowText(window, 0) == "View: New Terminal")
+    }
+
+    private func center(of element: TestElement) -> Point<Pixels> {
+        Point(x: element.frame.origin.x + Pixels(40), y: element.frame.origin.y + Pixels(Float(element.frame.size.height.value / 2)))
+    }
+
+    @Test func rowsHighlightUnderThePointerWithoutMovingTheSelection() async throws {
+        let rig = Rig()
+        let window = try alloyWindow(rig.workspace)
+        try await open(window)
+        window.typeText("mode")
+        try await window.runUntil { self.rowText(window, 1) != nil }
+        #expect(try window.element(identifier: "command-palette-row-0").isSelected)
+        try window.hover(window.element(identifier: "command-palette-row-1"))
+        window.tick(); window.tick()
+        #expect(try window.element(identifier: "command-palette-row-1").value == "hovered")
+        #expect(try window.element(identifier: "command-palette-row-1").isSelected == false, "hover is a tint, not the selection")
+        #expect(try window.element(identifier: "command-palette-row-0").isSelected)
+    }
+
+    @Test func aStillPointerNeverTakesTheSelectionWhileTyping() async throws {
+        let rig = Rig()
+        let window = try alloyWindow(rig.workspace)
+        try await open(window)
+        window.hover(at: center(of: try window.element(identifier: "command-palette-row-3")))
+        window.tick(); window.tick()
+        window.typeText("e")
+        try await window.runUntil { self.rowText(window, 5) != nil }
+        window.typeText("n")
+        window.tick(); window.tick()
+        #expect(try window.element(identifier: "command-palette-row-0").isSelected, "typing under a resting pointer keeps row 0 selected")
+        #expect(try window.element(identifier: "command-palette-row-3").isSelected == false)
+    }
+
+    @Test func reopeningUnderAStillPointerPreselectsNothing() async throws {
+        let rig = Rig()
+        let window = try alloyWindow(rig.workspace)
+        try await open(window)
+        window.hover(at: center(of: try window.element(identifier: "command-palette-row-3")))
+        window.tick(); window.tick()
+        window.typeKey(.escape)
+        try await window.runUntil { !self.exists(window, "command-palette-field") }
+        try await open(window)
+        window.tick(); window.tick()
+        for i in 0..<6 { #expect(try !window.element(identifier: "command-palette-row-\(i)").isSelected) }
     }
 
     @Test func settingOffHidesDisabledButNeverEnabledCommands() async throws {

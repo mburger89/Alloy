@@ -154,7 +154,7 @@ import Testing
     @Test func ledgerSideBySideUnchanged() async throws {
         let (rig, _) = try await editedRig()
         await rig.workspace.open("login.swift", mode: .sideBySide)
-        let window = try alloyWindow(rig.workspace)
+        let window = try alloyWindow(rig.workspace, filePanelWidth: 495)
         try await window.runUntil { (try? window.element(identifier: "sbs-left")) != nil }
         let doc = try #require(rig.workspace.document("login.swift"))
         let view = try #require(CodePanelStore.existingView(for: doc))
