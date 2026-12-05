@@ -219,6 +219,8 @@ public actor LSPManager {
     /// path -> server id -> the set that server last published (already converted with v1's version mapping).
     private var diagnostics: [String: [String: ServerSet]] = [:]
     private let probe: ConfigProbe
+    /// The project host's filesystem. `fs.isLocal` is the one test for "this Mac": a local project reads directly.
+    let fs: any HostFileSystem
     /// (folder, server id) -> whether the linter's config files exist; cleared on `reload`.
     private var probed: [String: Bool] = [:]
     /// Servers whose command could not be found, reported once until the next `reload`.
@@ -246,7 +248,8 @@ public actor LSPManager {
     func hasEntry(id: String) -> Bool { entries[id] != nil }
 
     public init(root: URL, registry: ServerRegistry, locator: ServerLocator, launcher: ServerLauncher,
-                probe: ConfigProbe = .live, linterIdleDelay: Duration = .seconds(10)) {
+                probe: ConfigProbe = .live, fs: any HostFileSystem, linterIdleDelay: Duration = .seconds(10)) {
+        self.fs = fs
         self.linterIdleDelay = linterIdleDelay
         self.probe = probe
         self.root = root
@@ -430,9 +433,16 @@ public actor LSPManager {
         let unknown = candidates.filter { !$0.requiresConfigFiles.isEmpty && probed[key($0)] == nil }
         if !unknown.isEmpty {
             let probe = probe, root = root, generation = resolveGeneration
-            let found = await Task.detached(priority: .userInitiated) {
-                unknown.map { ($0.id, probe.hasConfig(for: path, names: $0.requiresConfigFiles, root: root)) }
-            }.value
+            let found: [(String, Bool)]
+            if probe.isLocal {
+                found = await Task.detached(priority: .userInitiated) {
+                    unknown.map { ($0.id, probe.hasConfig(for: path, names: $0.requiresConfigFiles, root: root)) }
+                }.value
+            } else {
+                var answers: [(String, Bool)] = []
+                for c in unknown { answers.append((c.id, await probe.hasConfigAsync(for: path, names: c.requiresConfigFiles, root: root))) }
+                found = answers
+            }
             if generation == resolveGeneration {
                 for (id, hit) in found { probed[folder + "\u{0}" + id] = hit }
             }
@@ -767,7 +777,7 @@ public actor LSPManager {
     private func resolveCommand(_ command: String) async -> String? {
         if let hit = resolvedCommands[command] { return hit }
         let locator = locator, generation = resolveGeneration
-        let found = await Task.detached(priority: .userInitiated) { locator.resolve(command) }.value
+        let found = await locator.resolveAsync(command)
         if let found, generation == resolveGeneration { resolvedCommands[command] = found }
         return found
     }
@@ -893,7 +903,7 @@ public actor LSPManager {
     /// A `publishDiagnostics` of `entry`'s server: mapped with the snapshot of the version it names and reported.
     private func publish(_ params: JSONValue, from entry: Entry) async {
         entry.pushed = true
-        guard let text = params["uri"]?.stringValue, let url = URL(string: text)?.standardizedFileURL,
+        guard let text = params["uri"]?.stringValue, let url = (URL(string: text)).map(standard),
               let path = tracked.first(where: { $0.value.members.contains(entry.config.id) && uri($0.key) == url })?.key else { return }
         await deliver(params["diagnostics"]?.arrayValue ?? [], version: params["version"]?.intValue, path: path, entry: entry)
     }
@@ -1064,8 +1074,14 @@ public actor LSPManager {
     /// The buffer version of the text the manager last passed on for `path`; nil when it does not track the path.
     public func syncedVersion(path: String) -> Int? { tracked[path].map { Int($0.snapshot.version) } }
 
+    /// This Mac's standardisation for a local project; a project on a host normalises lexically.
+    private func standard(_ url: URL) -> URL {
+        // host-local: `standardizedFileURL` consults this Mac's disk, so only a local project (`fs.isLocal`) gets it.
+        fs.isLocal ? url.standardizedFileURL : url.standardized
+    }
+
     private func uri(_ path: String) -> URL {
-        if path.hasPrefix("/") { return URL(fileURLWithPath: path).standardizedFileURL }
-        return root.appendingPathComponent(path).standardizedFileURL
+        if path.hasPrefix("/") { return standard(URL.hostPath(path)) }
+        return standard(root.appendingHostPath(path))
     }
 }

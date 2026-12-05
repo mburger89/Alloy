@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds build/Alloy.app from a release build: the executable, MetalUI's
+# Builds build/Alloy.app from a release build: the executable, the alloy-host daemon in Contents/Helpers, MetalUI's
 # resource bundles (shaders, highlight queries) in Contents/Resources, an .icns when
 # Packaging/icon-1024.png exists, any Contents/Frameworks/*.framework signed
 # inside-out. The steps are MetalUI's docs/packaging.md.
@@ -50,6 +50,10 @@ APP="build/$NAME.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN/$NAME" "$APP/Contents/MacOS/"
+# The remote-workspace daemon, installed on servers over ssh: Contents/Helpers/alloy-host (arm64, same release build).
+swift build -c release --arch arm64 --product alloy-host
+mkdir -p "$APP/Contents/Helpers"
+cp "$BIN/alloy-host" "$APP/Contents/Helpers/"
 
 # The linker leaves absolute build-machine paths (the Xcode toolchain, the build directory) as LC_RPATH entries.
 # They are useless in a shipped app and leak local paths, so they are deleted; @executable_path and @loader_path
@@ -67,6 +71,7 @@ RPATHS
 }
 # END strip_build_rpaths
 strip_build_rpaths "$APP/Contents/MacOS/$NAME"
+strip_build_rpaths "$APP/Contents/Helpers/alloy-host"
 
 # Licence of Alloy itself and the third-party notices (the Acknowledgements menu item opens the latter).
 for f in LICENSE THIRD-PARTY-NOTICES.md; do
@@ -120,6 +125,10 @@ else
     sign() { codesign --force --sign - "$@"; }
     sign_app() { sign "$@"; }
 fi
+
+# Contents/Helpers/alloy-host is signed (hardened runtime and timestamp with an identity, ad hoc otherwise) before the app
+# seals it. Alloy installs it on remote servers; it is not part of the app's own code path. No --deep.
+sign "$APP/Contents/Helpers/alloy-host" || { echo "error: codesign failed for $APP/Contents/Helpers/alloy-host" >&2; exit 1; }
 
 # Frameworks (Sparkle) are signed inside-out: nested helpers and XPC services
 # first, then the framework, then the app. No --deep.

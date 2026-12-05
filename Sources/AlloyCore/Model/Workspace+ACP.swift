@@ -25,12 +25,15 @@ extension Workspace {
             return
         }
         if stoppedDuringLaunch.contains(s.id) || isShuttingDown { markStopped(s); return }
-        let detector = agentDetector, secrets = agentSecrets, loginPATH = self.loginPATH
+        let detector = agentDetector, secrets = agentSecrets, loginPATH = self.loginPATH, host = self.host
+        // A session on another host runs with that host's own logins: this Mac's Keychain is never read for it.
+        let remote = host.id != .local
         // Off the main actor: the login-shell lookup and the Keychain can each take a while.
         let prepared = await Task.detached { () -> (URL, [String], [String: String], [String], String?)? in
-            guard case .installed(let url) = detector.detect([definition])[0] else { return nil }
-            let resolved = definition.resolveEnvironment(store: secrets)
-            return (url, detector.launchArgs(for: definition, executable: url), resolved.env, resolved.missing, loginPATH())
+            guard case .installed(let url) = await detector.detect([definition], host: host)[0] else { return nil }
+            let resolved = remote ? (env: definition.plainEnvironment, missing: [String]()) : definition.resolveEnvironment(store: secrets)
+            let login = host.id == .local ? loginPATH() : await host.processes.loginPATH()
+            return (url, await detector.launchArgs(for: definition, executable: url, host: host), resolved.env, resolved.missing, login)
         }.value
         guard let (executable, args, env, missing, login) = prepared else {
             let hint = definition.installHint.map { " Install it with: \($0)" } ?? ""
@@ -49,30 +52,56 @@ extension Workspace {
         var scopes: Set<MCPToolScope> = settings.shareKnowledge ? [.shared] : []
         if isTheme { scopes.insert(.theme) }
         scopes.formUnion(pluginToolScopes())
-        if !scopes.isEmpty, let token = await mcpToken(for: s.id, scopes: scopes), let url = serverURL {
-            mcp = ACPMCPDescriptor(name: "alloy", url: url.absoluteString, token: token)
+        // On another host the host serves the tools (stdio, tunnelled back here): no token and no descriptor, only the request.
+        var remoteTools: AlloyToolsRequest?
+        if !scopes.isEmpty {
             var texts: [String] = []
             if settings.shareKnowledge {
                 texts.append(Guidance.text(shareKnowledge: settings.shareKnowledge, shareAcrossProjects: settings.shareAcrossProjects))
             }
             if isTheme { texts.append(ThemeGuidance.acpText) }
-            if !texts.isEmpty { guidance = texts.joined(separator: "\n\n") }
+            if remote {
+                remoteTools = AlloyToolsRequest(mcp: true, hooks: false, guidance: texts.isEmpty ? nil : texts.joined(separator: "\n\n"))
+            } else if let token = await mcpToken(for: s.id, scopes: scopes), let url = serverURL {
+                mcp = ACPMCPDescriptor(name: "alloy", url: url.absoluteString, token: token)
+                if !texts.isEmpty { guidance = texts.joined(separator: "\n\n") }
+            }
         }
         if stoppedDuringLaunch.contains(s.id) || isShuttingDown { markStopped(s); return }
         s.beginProcess()
         sessionRunEnded.remove(s.id)
         let sessionID = s.id
+        let policy = remote ? await ACPPathPolicy.make(root: projectRoot, fs: host.fs) : ACPPathPolicy(root: projectRoot)
+        if stoppedDuringLaunch.contains(s.id) || isShuttingDown { markStopped(s); return }
+        // Recorded only now that no abort check can end this launch before the agent starts.
+        let priorRemoteScopes = remoteLaunchScopes[s.id]
+        if remoteTools != nil { remoteLaunchScopes[s.id] = scopes; persistSessions() }
         var configuration = ACPLaunchConfiguration(
             agent: definition, executable: executable, arguments: args, projectDirectory: projectRoot,
             sessionID: s.id, acpSessionID: s.acpSessionID, resume: s.acpSessionID == nil ? .new : .resume,
             env: env, loginPATH: login, mcp: mcp, systemPrompt: guidance,
-            fileService: ACPSessionFiles(workspace: self, session: s.id, root: projectRoot))
-        configuration.history = ACPHistory(directory: acpHistoryDirectory, sessionID: s.id)
-        configuration.autoAllowAlloyTools = mcp != nil && settings.shareKnowledge && !settings.askBeforeSharedNotes
+            fileService: ACPSessionFiles(workspace: self, session: s.id, policy: policy, fs: host.fs))
+        configuration.history = ACPHistory(directory: acpHistoryDirectory, sessionID: s.id, fs: host.fs,
+                                           writable: remote ? { @MainActor [weak self] in
+                                               // A workspace that is gone writes nothing.
+                                               guard let self else { return false }
+                                               return self.remoteReadOnlyReason == nil
+                                           } : nil)
+        if remote {
+            let fs = host.fs
+            configuration.realProjectRoot = policy.realRoot
+            configuration.readFile = { url in
+                guard let stamp = await fs.stamp(url), stamp.size <= 4_000_000 else { return nil }
+                return try? await fs.read(url, limit: nil)
+            }
+        }
+        configuration.alloyTools = remoteTools
+        let toolsOn = mcp != nil || remoteTools != nil
+        configuration.autoAllowAlloyTools = toolsOn && settings.shareKnowledge && !settings.askBeforeSharedNotes
         if isTheme {
             // The theme tools are pre-approved like a Claude theme session's; an agent that cannot take them gets the
             // file-writing prompt and a notice instead (set even when the server is not running).
-            configuration.autoAllowThemeTools = mcp != nil && !settings.askBeforeSharedNotes
+            configuration.autoAllowThemeTools = toolsOn && !settings.askBeforeSharedNotes
             let folder = themeWorkshop?.themesFolderPath ?? ThemeLibrary.userDirectory(appSupport: appSupport).path
             configuration.promptWithoutTools = ThemeGuidance.fileModeText(themesFolder: folder)
             configuration.toolsUnavailableNotice = "\(definition.name) can't use Alloy's theme tools, so it will write the theme "
@@ -80,18 +109,28 @@ extension Workspace {
         }
         configuration.leadingContext = { [weak self] in await self?.takeACPOverlapContext(for: sessionID) }
         let transport = factory(configuration)
+        if host.id != .local, transport is any LocalProcessTransport {
+            failLaunch(s, Self.remoteAgentsUnavailable)
+            return
+        }
         let stream: AsyncStream<ProcessEvent>
         do { stream = try await transport.start() } catch {
             failLaunch(s, "Could not start \(definition.name): \(error.localizedDescription)")
             return
         }
         if stoppedDuringLaunch.contains(s.id) || isShuttingDown {
-            await transport.stopAndWait(timeout: .seconds(3))
+            await release(transport, sessionID: s.id)
             markStopped(s)
             return
         }
-        announceSlowStart(of: s, agent: definition.name)
-        await runSession(s, transport: transport, stream: stream, initialStatus: .starting)
+        let attachedRunning = host.id != .local ? await attachedToRunning(transport) : false
+        if attachedRunning {
+            restorePriorRemoteScopes(priorRemoteScopes, for: s)
+            guard await reloadAttachedChat(s, transport: transport) else { return }
+        } else {
+            announceSlowStart(of: s, agent: definition.name)
+        }
+        await runSession(s, transport: transport, stream: stream, initialStatus: attachedRunning ? .idle : .starting, initializing: !attachedRunning)
     }
 
     /// An agent's first launch can take minutes (OpenCode sets itself up) with nothing to show: one timer on the
@@ -109,7 +148,7 @@ extension Workspace {
 
 extension Workspace {
     /// Where Alloy keeps the history files of ACP sessions (the translated wire lines), beside the other per-project state.
-    var acpHistoryDirectory: URL { storeDirectory.appendingPathComponent("acp-history", isDirectory: true) }
+    var acpHistoryDirectory: URL { storeDirectory.appendingHostPath("acp-history", isDirectory: true) }
 
     /// Send now: the queued message `messageID` goes first and the running turn is cancelled so it starts at once.
     public func sendNow(_ messageID: UUID, in id: Session.ID) async {
@@ -181,9 +220,9 @@ extension Workspace {
             ClaudeLocator.resetLoginShellCache()
             detectedAgents = [:]
         }
-        let defs = agentDefinitions().filter { detectedAgents[$0.id] == nil }, detector = agentDetector
+        let defs = agentDefinitions().filter { detectedAgents[$0.id] == nil }, detector = agentDetector, host = self.host
         if defs.isEmpty { return }
-        let statuses = await Task.detached { detector.detect(defs) }.value
+        let statuses = await Task.detached { await detector.detect(defs, host: host) }.value
         var found = detectedAgents
         for (d, s) in zip(defs, statuses) { found[d.id] = s }
         detectedAgents = found

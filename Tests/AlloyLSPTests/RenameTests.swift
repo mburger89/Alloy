@@ -173,7 +173,7 @@ struct RenameRequestTests {
             let root = URL(fileURLWithPath: "/p")
             // Overlapping edits are refused.
             #expect(throws: EditRejection.self) {
-                try WorkspaceEditParsing.normalize(answer.edit, root: root, encoding: answer.encoding, snapshot: { _ in snapshot })
+                try WorkspaceEditParsing.normalize(answer.edit, root: root, encoding: answer.encoding, resolvingSymlinks: true, snapshot: { _ in snapshot })
             }
         }
     }
@@ -193,20 +193,20 @@ struct RenameEditNormalizeTests {
     @Test func overlapIsRefused() {
         let s = snap("abcdef\n")
         #expect(throws: EditRejection.self) {
-            try WorkspaceEditParsing.normalize(doc([edit(0, 3), edit(2, 4)]), root: root, encoding: .utf16, snapshot: { _ in s })
+            try WorkspaceEditParsing.normalize(doc([edit(0, 3), edit(2, 4)]), root: root, encoding: .utf16, resolvingSymlinks: true, snapshot: { _ in s })
         }
     }
 
     @Test func surrogatePairRangeIsRefused() {
         let s = snap("a😀b\n")
         #expect(throws: EditRejection.self) {
-            try WorkspaceEditParsing.normalize(doc([edit(2, 3)]), root: root, encoding: .utf16, snapshot: { _ in s })
+            try WorkspaceEditParsing.normalize(doc([edit(2, 3)]), root: root, encoding: .utf16, resolvingSymlinks: true, snapshot: { _ in s })
         }
     }
 
     @Test func rangePastEndClamps() throws {
         let s = snap("ab\ncd")
-        let out = try WorkspaceEditParsing.normalize(doc([edit(99, 99, 9, 9)]), root: root, encoding: .utf16, snapshot: { _ in s })
+        let out = try WorkspaceEditParsing.normalize(doc([edit(99, 99, 9, 9)]), root: root, encoding: .utf16, resolvingSymlinks: true, snapshot: { _ in s })
         #expect(out.first?.edits == [ByteEdit(range: 5..<5, text: "X")])
     }
 
@@ -214,7 +214,7 @@ struct RenameEditNormalizeTests {
         let s = snap("a\n")
         let op: JSONValue = .object(["documentChanges": .array([.object(["kind": .string("delete"), "uri": .string("file:///p/a.x")])])])
         #expect(throws: EditRejection.resourceOperation) {
-            try WorkspaceEditParsing.normalize(op, root: root, encoding: .utf16, snapshot: { _ in s })
+            try WorkspaceEditParsing.normalize(op, root: root, encoding: .utf16, resolvingSymlinks: true, snapshot: { _ in s })
         }
     }
 }

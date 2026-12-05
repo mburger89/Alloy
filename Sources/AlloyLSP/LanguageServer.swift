@@ -126,6 +126,7 @@ public enum LanguageServerError: Error, Equatable {
 public actor LanguageServer {
     public typealias Channel = any RPCByteChannel & ServerExitObserving
 
+    private static let log = AlloyLog.logger(.lsp)
     public static let maxRestarts = 3
     public static let restartWindow: Duration = .seconds(300)
 
@@ -278,8 +279,15 @@ public actor LanguageServer {
         let gen = generation
         let channel: Channel
         do { channel = try launcher() } catch {
-            if case ServerProcessError.notInstalled(let command) = error { setState(.notInstalled(command: command)) }
-            else { setState(.failed(reason: "\(error)")) }
+            if case ServerProcessError.notInstalled(let command) = error {
+                if state != .notInstalled(command: command) {
+                    Self.log.error("server \(self.config.id, privacy: .public) not installed: \(command)")
+                }
+                setState(.notInstalled(command: command))
+            } else {
+                if state != .failed(reason: "\(error)") { Self.log.error("server \(self.config.id, privacy: .public) failed to start: \(error)") }
+                setState(.failed(reason: "\(error)"))
+            }
             return gen
         }
         let rpc = JSONRPCConnection(channel: channel)
@@ -319,6 +327,7 @@ public actor LanguageServer {
                 return gen
             }
             let reason = "initialize failed: \(error)"
+            Self.log.error("server \(self.config.id, privacy: .public) initialize failed: \(error)")
             generation += 1  // the exit watcher must not restart a server we gave up on
             self.rpc = nil
             self.channel = nil
@@ -348,10 +357,12 @@ public actor LanguageServer {
         guard restartTimes.count < Self.maxRestarts else {
             generation += 1
             let reason = stderrLine.flatMap { $0.isEmpty ? nil : $0 } ?? closeReason ?? "server exited with status \(code)"
+            Self.log.error("server \(self.config.id, privacy: .public) exited with status \(code) and is not restarted: restart limit reached")
             setState(.failed(reason: reason))
             return
         }
         restartTimes.append(instant)
+        Self.log.error("server \(self.config.id, privacy: .public) exited with status \(code); restart \(self.restartTimes.count) of \(Self.maxRestarts)")
         setState(.starting)
         let attempt = await launchAttempt()
         // Only a restart that reached ready, and is still the live one, counts.

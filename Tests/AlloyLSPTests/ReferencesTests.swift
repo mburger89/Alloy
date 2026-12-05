@@ -17,7 +17,7 @@ struct ReferenceParsingTests {
 
     private func parse(_ text: String, current: String = "cur.rs", snapshot: String = "x\n",
                        read: @escaping (String, Set<Int>) -> [Int: String] = { _, _ in [:] }) -> ReferenceResult {
-        ReferenceParsing.parse(json(text), root: root, currentPath: current, currentSnapshot: snap(snapshot), readLines: read)
+        ReferenceParsing.parse(json(text), root: root, currentPath: current, currentSnapshot: snap(snapshot), resolvingSymlinks: true, readLines: read)
     }
 
     @Test func hitsAreSortedAndOutsideRootCounted() {
@@ -41,7 +41,7 @@ struct ReferenceParsingTests {
     @Test func twelveThousandHitsAreCapped() {
         let text = "[" + (0..<12_000).map { location("file:///work/proj/big.rs", line: $0) }.joined(separator: ",") + "]"
         var reads = 0
-        let result = ReferenceParsing.parse(json(text), root: root, currentPath: "cur.rs", currentSnapshot: snap("x\n"),
+        let result = ReferenceParsing.parse(json(text), root: root, currentPath: "cur.rs", currentSnapshot: snap("x\n"), resolvingSymlinks: true,
                                             readLines: { _, lines in reads += 1; return Dictionary(uniqueKeysWithValues: lines.map { ($0, "l") }) })
         #expect(result.hits.count == 10_000)
         #expect(result.truncated)

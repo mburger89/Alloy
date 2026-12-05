@@ -27,7 +27,7 @@ struct TabRig {
         if commit { try git(rig.root, "add", "-A"); try git(rig.root, "commit", "-qm", "init") }
         for (rel, text) in worktree { try writeFile(rig.root, rel, text) }
         try prepare?(rig.root)
-        let service = runner.map { GitService(root: rig.root, clock: rig.clock, runner: $0) }
+        let service = runner.map { GitService(root: rig.root, clock: rig.clock, host: LocalHost(), runner: $0) }
         let coordinator = GitCoordinator.install(on: rig.workspace, service: service)
         await coordinator.service.refreshNow()
         await rig.workspace.restoreUIState()
@@ -372,7 +372,7 @@ struct TabRig {
     @Test func unusableGitShowsOneLine() async throws {
         let rig = Rig()
         let runner: GitRunner = { _, _, _, _, _, _ in GitResult(status: 127, stdout: Data(), stderr: Data(), timedOut: false) }
-        let service = GitService(root: rig.root, clock: rig.clock, runner: runner)
+        let service = GitService(root: rig.root, clock: rig.clock, host: LocalHost(), runner: runner)
         let coordinator = GitCoordinator.install(on: rig.workspace, service: service)
         coordinator.panel.apply(GitUpdate(status: GitStatus(), state: .noGit("git was not found")))
         await rig.workspace.restoreUIState()

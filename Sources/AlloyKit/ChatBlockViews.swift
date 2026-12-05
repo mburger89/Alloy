@@ -361,12 +361,12 @@ struct ToolBlockView: Component, @MainActor Equatable {
     }
 
     /// The project-relative file a read, edit or write block names (its title then opens the file).
-    static func openablePath(_ tool: ToolBlock, root: URL) -> String? {
+    static func openablePath(_ tool: ToolBlock, root: URL, host: any ProjectHost) -> String? {
         guard tool.kind == .read || tool.kind == .edit || tool.kind == .write,
               let file = tool.input["file_path"]?.stringValue, !file.isEmpty else { return nil }
         // Only files inside the project open: a path outside would leave a junk tab with an error message.
-        let standardRoot = root.standardizedFileURL.path
-        let url = URL(fileURLWithPath: file).standardizedFileURL
+        let standardRoot = root.standardized(for: host).path
+        let url = URL.hostPath(file).standardized(for: host)
         guard url.path.hasPrefix(standardRoot.hasSuffix("/") ? standardRoot : standardRoot + "/") else { return nil }
         return ToolSummary.relativePath(file, root: root)
     }
@@ -379,12 +379,12 @@ struct ToolBlockView: Component, @MainActor Equatable {
     var content: some ElementGroup {
         let _ = BodyProbe.hit("ToolBlockView")
         let workspace = workspace, tool = tool
-        let openFile: ((Int?) -> Void)? = Self.openablePath(tool, root: workspace.projectRoot).map { path in
+        let openFile: ((Int?) -> Void)? = Self.openablePath(tool, root: workspace.projectRoot, host: workspace.host).map { path in
             { line in workspace.requestOpen(path, line: line) }
         }
         BlockChrome(kind: ToolBodies.chromeKind(tool), title: ToolBodies.title(tool), trailing: ToolBodies.trailing(for: tool),
                     collapsed: collapsed, id: tool.toolUseID,
-                    openPath: Self.openablePath(tool, root: workspace.projectRoot).map { path in
+                    openPath: Self.openablePath(tool, root: workspace.projectRoot, host: workspace.host).map { path in
                         { workspace.requestOpen(path, edit: tool.editIDs.first, line: Self.firstLine(tool)) }
                     }) {
             if tool.status != .failed && (tool.kind == .edit || tool.kind == .write) {

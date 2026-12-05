@@ -99,7 +99,7 @@ public enum WorkspaceEditParsing {
     /// Reads a `WorkspaceEdit` into per-file byte edits, in the order the files first appear. Only text edits are
     /// supported: any file operation is `.resourceOperation`, a URI outside `root` is `.outsideRoot`. Annotations are
     /// ignored. `snapshot` gives the text of a project-relative path (nil when it cannot be read).
-    public static func normalize(_ edit: JSONValue, root: URL, encoding: PositionEncoding,
+    public static func normalize(_ edit: JSONValue, root: URL, encoding: PositionEncoding, resolvingSymlinks: Bool,
                                  snapshot: (String) -> CodeSnapshot?) throws(EditRejection) -> [FileEdits] {
         var order: [String] = []
         var versions: [String: Int] = [:]
@@ -107,7 +107,7 @@ public enum WorkspaceEditParsing {
 
         func add(uri: String, version: Int?, edits: [JSONValue]) throws(EditRejection) {
             guard let url = URL(string: uri), url.isFileURL else { throw .invalid("not a file URI") }
-            guard let path = DefinitionParsing.relativePath(of: url, root: root) else { throw .outsideRoot(uri) }
+            guard let path = DefinitionParsing.relativePath(of: url, root: root, resolvingSymlinks: resolvingSymlinks) else { throw .outsideRoot(uri) }
             if pending[path] == nil { order.append(path) }
             pending[path, default: []].append(contentsOf: edits)
             if let version { versions[path] = version }

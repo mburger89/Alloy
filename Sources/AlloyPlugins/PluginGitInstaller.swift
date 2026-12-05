@@ -79,11 +79,14 @@ public struct LivePluginGitRunner: PluginGitRunner {
             while process.isRunning, Date() < killAt { Thread.sleep(forTimeInterval: 0.05) }
             if process.isRunning { kill(process.processIdentifier, SIGKILL) }
         }
-        process.waitUntilExit()
+        // The loop above already waited out (or terminated and killed) the child; 5 s only bounds Foundation's own exit
+        // bookkeeping, which has been seen to never finish for a child that had exited.
+        let exited = process.waitUntilExit(timeout: 5)
         group.wait()
         // A clone can finish between two polls; the cap holds for what it left behind too.
         if !timedOut, !tooLarge, let sizeCap, let watch, directorySize(watch) > sizeCap { tooLarge = true }
         if tooLarge { return GitResult(status: PluginGitRunnerStatus.sizeCapExceeded, stdout: outBuffer.data, stderr: errBuffer.data) }
+        if !exited { return GitResult(status: -1, stdout: outBuffer.data, stderr: errBuffer.data, timedOut: true) }
         return GitResult(status: process.terminationStatus, stdout: outBuffer.data, stderr: errBuffer.data, timedOut: timedOut)
     }
 

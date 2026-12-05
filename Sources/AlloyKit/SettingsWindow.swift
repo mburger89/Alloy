@@ -52,21 +52,25 @@ public struct SettingsWindowRoot: Component {
 /// style (the traffic lights close the window). Laid out as ``TitleIsland`` is, without its pills.
 struct SettingsTitleIsland: Component, Equatable {
     let style: AppearanceStyle
+    /// The Connect window's title island is this one with its own words and ids.
+    var title = "Settings"
+    var textIdentifier = "settings-title"
+    var islandIdentifier = "island-settings-title"
     @Environment(\.titleBarInsets) var titleBarInsets
 
-    nonisolated static func == (a: Self, b: Self) -> Bool { a.style == b.style }
+    nonisolated static func == (a: Self, b: Self) -> Bool { a.style == b.style && a.title == b.title }
 
     var content: some ElementGroup {
-        let style = style
+        let style = style, title = title, textIdentifier = textIdentifier, islandIdentifier = islandIdentifier
         VStack(spacing: 0) {
             HStack(spacing: 0) {
                 Spacer().frame(width: Pixels(Float(style.titleLightsSpacer(rightEdge: Double(titleBarInsets.left.value)))))
-                Text("Settings").font(size: 13).accessibilityIdentifier("settings-title")
+                Text(verbatim: title).font(size: 13).accessibilityIdentifier(textIdentifier)
                 Spacer()
             }
             .frame(maxWidth: .infinity)
             .frame(height: Pixels(Float(style.titleIslandHeight)))
-            .island(style: style, identifier: "island-settings-title")
+            .island(style: style, identifier: islandIdentifier)
         }
         .padding(style.gutterInsets)
     }

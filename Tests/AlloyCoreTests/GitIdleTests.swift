@@ -7,7 +7,7 @@ import Testing
     @Test func idleServiceSpawnsNothing() async throws {
         let root = try makeRepo(files: ["a.txt": "one\n"]); defer { try? FileManager.default.removeItem(at: root) }
         let clock = ManualClock()
-        let service = GitService(root: root, clock: clock)
+        let service = GitService(root: root, clock: clock, host: LocalHost())
         let updates = await collectUpdates(service)
         await service.refreshNow()
         let spawned = service.spawnCount, seen = updates.all.count

@@ -3,6 +3,8 @@ import Foundation
 /// Which project a launch opens, decided from the command line and the stored last project.
 public enum ProjectChoice: Equatable, Sendable {
     case open(root: URL, file: String?)
+    /// `alloy-remote://<alias><path>`: a folder on a server. Opened by the remote window, not resolved on this Mac.
+    case openRemote(RemoteTarget)
     case askUser
 
     /// Resolves symlinks of an absolute path (the real file system's by default).
@@ -41,6 +43,11 @@ public enum ProjectChoice: Equatable, Sendable {
         }
         func ask(_ reason: String?) -> (ProjectChoice, String?) { (.askUser, reason) }
 
+        // A remote argument is parsed before anything touches this Mac's disk.
+        if let first = arguments.first, first.hasPrefix(RemoteTarget.scheme) {
+            if let target = RemoteTarget(argument: first) { return (.openRemote(target), nil) }
+            return ask("That server address isn't valid.")
+        }
         guard let dir = arguments.first else {
             guard let last = settings.lastProjectPath, !last.isEmpty else { return ask(nil) }
             let root = real(absolute(last, base: cwd))

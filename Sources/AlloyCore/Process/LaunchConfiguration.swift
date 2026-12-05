@@ -24,6 +24,8 @@ public struct LaunchConfiguration: Sendable, Equatable {
     public var resumeSessionAt: String?
     /// The CLI effort level (`--effort`); nil passes no flag.
     public var effort: String?
+    /// What the host must offer the CLI when this session runs on a remote host (nil when it runs on this Mac).
+    public var alloyTools: AlloyToolsRequest?
 
     public init(executable: URL, projectDirectory: URL, sessionID: UUID, resume: Bool, resumeID: String? = nil,
                 settingsArgument: String? = nil, mcpConfigArgument: String? = nil, loginPATH: String? = nil,
@@ -57,5 +59,49 @@ public struct LaunchConfiguration: Sendable, Equatable {
         if let effort { args += ["--effort", effort] }
         if !allowedTools.isEmpty { args += ["--allowedTools", allowedTools.joined(separator: ",")] }
         return args
+    }
+}
+
+/// Wire form for the host daemon: URLs travel as plain paths (they are paths on the host that runs the agent). Explicit
+/// keys keep the format stable; add new optional fields with `decodeIfPresent`.
+extension LaunchConfiguration: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case executable, projectDirectory, sessionID, resume, resumeID, settingsArgument, mcpConfigArgument, loginPATH
+        case appendSystemPrompt, allowedTools, forkSession, resumeSessionAt, effort, alloyTools
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(executable: URL.hostPath(try c.decode(String.self, forKey: .executable)),
+                  projectDirectory: URL.hostPath(try c.decode(String.self, forKey: .projectDirectory)),
+                  sessionID: try c.decode(UUID.self, forKey: .sessionID), resume: try c.decode(Bool.self, forKey: .resume),
+                  resumeID: try c.decodeIfPresent(String.self, forKey: .resumeID),
+                  settingsArgument: try c.decodeIfPresent(String.self, forKey: .settingsArgument),
+                  mcpConfigArgument: try c.decodeIfPresent(String.self, forKey: .mcpConfigArgument),
+                  loginPATH: try c.decodeIfPresent(String.self, forKey: .loginPATH),
+                  appendSystemPrompt: try c.decodeIfPresent(String.self, forKey: .appendSystemPrompt),
+                  allowedTools: try c.decodeIfPresent([String].self, forKey: .allowedTools) ?? [],
+                  forkSession: try c.decodeIfPresent(Bool.self, forKey: .forkSession) ?? false)
+        resumeSessionAt = try c.decodeIfPresent(String.self, forKey: .resumeSessionAt)
+        effort = try c.decodeIfPresent(String.self, forKey: .effort)
+        alloyTools = try c.decodeIfPresent(AlloyToolsRequest.self, forKey: .alloyTools)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(executable.path, forKey: .executable)
+        try c.encode(projectDirectory.path, forKey: .projectDirectory)
+        try c.encode(sessionID, forKey: .sessionID)
+        try c.encode(resume, forKey: .resume)
+        try c.encodeIfPresent(resumeID, forKey: .resumeID)
+        try c.encodeIfPresent(settingsArgument, forKey: .settingsArgument)
+        try c.encodeIfPresent(mcpConfigArgument, forKey: .mcpConfigArgument)
+        try c.encodeIfPresent(loginPATH, forKey: .loginPATH)
+        try c.encodeIfPresent(appendSystemPrompt, forKey: .appendSystemPrompt)
+        try c.encode(allowedTools, forKey: .allowedTools)
+        try c.encode(forkSession, forKey: .forkSession)
+        try c.encodeIfPresent(resumeSessionAt, forKey: .resumeSessionAt)
+        try c.encodeIfPresent(effort, forKey: .effort)
+        try c.encodeIfPresent(alloyTools, forKey: .alloyTools)
     }
 }

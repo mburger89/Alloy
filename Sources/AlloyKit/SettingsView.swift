@@ -476,10 +476,9 @@ struct LanguageServersSection: Component {
         let locator = locator
         let commands = servers.map { ($0.id, $0.command) }
         Task {
-            let result: [String: Bool] = await Task.detached {
-                locator.invalidate()
-                return Dictionary(uniqueKeysWithValues: commands.map { ($0.0, locator.resolve($0.1) != nil) })
-            }.value
+            await Task.detached { locator.invalidate() }.value
+            var result: [String: Bool] = [:]
+            for (id, command) in commands { result[id] = await locator.resolveAsync(command) != nil }
             found = result
         }
     }

@@ -39,7 +39,7 @@ private let fakeClaude: @Sendable (String?) throws -> URL = { _ in URL(fileURLWi
 private func makeWorkspace(root: URL, appSupport: URL, harness: Harness,
                            locate: @escaping @Sendable (String?) throws -> URL = fakeClaude,
                            home: URL = FileManager.default.homeDirectoryForCurrentUser,
-                           writer: @escaping @Sendable (Data, URL, () -> Bool) throws -> Bool = { d, u, _ in try d.write(to: u, options: .atomic); return false }) -> Workspace {
+                           writer: @escaping @Sendable (Data, URL, FileStamp?) throws -> Bool = { d, u, _ in try d.write(to: u, options: .atomic); return false }) -> Workspace {
     // These tests script an edit's ledger text and write the disk later, so they run without "Follow edits"
     // (which would open the file against a disk that does not match yet).
     var settings = AlloySettings()
@@ -534,9 +534,10 @@ private let original = "import Foundation\n\nfunc login(user: String, password: 
     @Test func stopAllDuringExecutableLookupLeavesNothingRunning() async {
         let h = Harness()
         let entered = Box(false); let release = DispatchSemaphore(value: 0)
+        // Typed as a plain synchronous function: the semaphore wait is not allowed in an async closure.
+        let blockingLocate: @Sendable (String?) throws -> URL = { _ in entered.value = true; release.wait(); return URL(fileURLWithPath: "/fake/claude") }
         let ws = Workspace(projectRoot: dirs.make(), appSupport: dirs.make(), settings: AlloySettings(),
-                           locate: { _ in entered.value = true; release.wait(); return URL(fileURLWithPath: "/fake/claude") },
-                           makeTransport: h.factory)
+                           locate: blockingLocate, makeTransport: h.factory)
         let launch = Task { @MainActor in await ws.newSession(name: "A") }
         while !entered.value { await Task.yield() }
         let stopDone = Box(false)

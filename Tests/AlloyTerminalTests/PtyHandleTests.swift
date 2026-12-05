@@ -87,6 +87,31 @@ struct PtyHandleTests {
         #expect(status == .exited(5))
         #expect(String(decoding: collected.bytes, as: UTF8.self).contains("hi"))
     }
+
+    /// `close` is idempotent and safe against a concurrent `read` (MetalUI's `PseudoTerminal` guards both with its lock):
+    /// the daemon's `hangUp` (any thread) and `finish` (reader queue) can race.
+    @Test func closeRacingReadsAndCloseIsSafe() async throws {
+        for _ in 0 ..< 20 {
+            let pty = try PseudoTerminal.spawn(executable: "/bin/sh", argv: ["sh", "-c", "exec yes"], env: ["PATH": "/usr/bin:/bin"],
+                                               cwd: "/", size: TerminalSize(cols: 80, rows: 24))
+            let reading = Task.detached { () -> [Int] in
+                var buffer = [UInt8](repeating: 0, count: 4096)
+                return (0 ..< 200).map { _ in buffer.withUnsafeMutableBytes { pty.read(into: $0) } }
+            }
+            await withTaskGroup(of: Void.self) { group in
+                for _ in 0 ..< 4 { group.addTask { pty.signalGroup(.hangup); pty.close() } }
+            }
+            let results = await reading.value
+            // Reads that returned data or "nothing now" came before the close took effect; from the first end of file on, every
+            // read is end of file (a closed pty never hands out bytes again).
+            let beforeClose = results.prefix { $0 >= 0 }.count
+            #expect(results.dropFirst(beforeClose).allSatisfy { $0 == -1 }, "a read after the close returned \(results.dropFirst(beforeClose).first { $0 != -1 } ?? 0)")
+            pty.close()
+            var buffer = [UInt8](repeating: 0, count: 16)
+            #expect(buffer.withUnsafeMutableBytes { pty.read(into: $0) } == -1)
+            _ = await pty.exitStatus
+        }
+    }
 }
 
 private final class OnceFlag: @unchecked Sendable {

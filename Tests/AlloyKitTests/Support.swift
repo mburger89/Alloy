@@ -58,6 +58,17 @@ extension TestWindow {
         settingsRigs[ObjectIdentifier(testApp)] = rig
         // The center's built-in commands read these through closures, so installing again swaps them.
         testSettingsControllers[ObjectIdentifier(center)] = controller
+        let connectLog = WindowLog()
+        let connect = ConnectWindowController(
+            opener: { title, size, minSize, root in
+                let opened = try testApp.openWindow(title: title, size: size, minSize: minSize, windowStyle: .hiddenTitleBar) { connectWindowElement(root) }
+                opened.tick()
+                connectLog.items.append(opened)
+                return opened.window
+            },
+            browsing: FakeRemoteBrowsing(), sshConfig: { [] }, recents: { [] }, launch: { _ in }, openTerminal: { _ in })
+        connectRigs[ObjectIdentifier(testApp)] = ConnectRig(controller: connect, windows: connectLog)
+        testConnectControllers[ObjectIdentifier(center)] = connect
         testThemeControllers[ObjectIdentifier(center)] = themes
         center.standardMenuClaims = { [app = testApp.app] in app.standardMenuShortcuts() }
         testApp.app.commands { alloyCommands(center: center) }
@@ -102,13 +113,28 @@ func testCenter(for model: LauncherModel) -> CommandCenter {
 /// The Settings controller and theme controller a center's built-in commands use, keyed by the center; set by `installAlloyMenu`.
 @MainActor private var testSettingsControllers: [ObjectIdentifier: SettingsWindowController] = [:]
 @MainActor private var testThemeControllers: [ObjectIdentifier: ThemeController] = [:]
+@MainActor private var testConnectControllers: [ObjectIdentifier: ConnectWindowController] = [:]
+
+/// The Connect windows a test app opened, in order.
+@MainActor
+final class ConnectRig {
+    let controller: ConnectWindowController
+    let windows: WindowLog
+    init(controller: ConnectWindowController, windows: WindowLog) { self.controller = controller; self.windows = windows }
+}
+@MainActor private var connectRigs: [ObjectIdentifier: ConnectRig] = [:]
+
+extension TestWindow {
+    /// The Connect windows this test app's File > Connect to Server… opened.
+    var connectRig: ConnectRig { connectRigs[ObjectIdentifier(testApp)]! }
+}
 
 @MainActor
 private func makeTestCenter(launcher: LauncherModel) -> CommandCenter {
     let center = CommandCenter(launcher: launcher)
     let id = ObjectIdentifier(center)
     BuiltinCommands.register(into: center, launcher: launcher, settings: { testSettingsControllers[id] },
-                             themes: { testThemeControllers[id] })
+                             themes: { testThemeControllers[id] }, connect: { testConnectControllers[id] })
     return center
 }
 
@@ -153,16 +179,25 @@ final class Rig {
     /// Delivers file-system events by hand, so a test decides when an outside change arrives.
     let changes = ScriptedChangeSource()
     let secrets: any AgentSecretStore
+    /// Where the project's files really are: `root` itself, or for a remote-host rig the tripwire folder behind its virtual root.
+    let realRoot: URL
 
     /// `followEdits` is off by default: the UI tests drive the panel by hand and expect it to stay where they put it.
     init(followEdits: Bool = false, branch: String? = nil, agents: [AgentDefinition]? = nil, defaultAgentID: String? = nil,
-         secrets: any AgentSecretStore = InMemorySecretStore(), detector customDetector: AgentDetector? = nil) {
+         secrets: any AgentSecretStore = InMemorySecretStore(), detector customDetector: AgentDetector? = nil,
+         remote: (host: any ProjectHost, virtual: URL, real: URL)? = nil) {
         self.secrets = secrets
         var settings = AlloySettings()
         settings.followEdits = followEdits
         settings.defaultAgentID = defaultAgentID
-        root = TempFiles.url("alloy-ui").resolvingSymlinksInPath()
-        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        if let remote {
+            root = remote.virtual
+            realRoot = remote.real
+        } else {
+            root = TempFiles.url("alloy-ui").resolvingSymlinksInPath()
+            realRoot = root
+            try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        }
         appSupport = TempFiles.url("alloy-ui-support").resolvingSymlinksInPath()
         if let branch {
             try? FileManager.default.createDirectory(at: root.appendingPathComponent(".git"), withIntermediateDirectories: true)
@@ -180,7 +215,7 @@ final class Rig {
             return out
         }
         let detector = customDetector ?? AgentDetector(resolve: found, isExecutable: { _ in true }, home: "/nohome", helpRunner: { _ in nil })
-        workspace = Workspace(projectRoot: root, appSupport: appSupport, settings: settings,
+        workspace = Workspace(projectRoot: root, appSupport: appSupport, settings: settings, host: remote?.host ?? LocalHost(),
                               locate: { _ in URL(fileURLWithPath: "/fake/claude") },
                               makeTransport: { _ in bag.make() }, makeACPTransport: acpFactory,
                               agentDefinitions: { definitions }, agentSecrets: secrets,

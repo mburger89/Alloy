@@ -171,4 +171,41 @@ import Testing
         let p = try ACPProcess(command: "my-agent", arguments: [], environment: env, currentDirectory: s.url, loginPATH: bin.path)
         #expect(p.processIdentifier > 0)
     }
+
+    // MARK: waitFile is bounded (A4)
+
+    /// A `waitFile` for a file nobody makes ends the agent at its limit instead of polling for good.
+    @Test func waitFileGivesUpAtItsLimit() async throws {
+        let s = Scratch()
+        let script = s.script([#"{"waitFile":"\#(s.url.appendingPathComponent("never").path)"}"#])
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: fakeAgentPath)
+        process.environment = ["FAKE_ACP_SCRIPT": script, "FAKE_ACP_WAIT_LIMIT": "0.5"]
+        process.standardInput = FileHandle.nullDevice
+        try process.run()
+        defer { if process.isRunning { process.terminate() } }
+        #expect(await waitUntil { !process.isRunning }, "still polling for a file that never comes")
+        if !process.isRunning { #expect(process.terminationStatus == 3) }
+    }
+
+    /// A `waitFile` agent whose parent is gone (the daemon died, or a test failed first) exits at once instead of waiting out its limit.
+    @Test func waitFileEndsWhenItsParentIsGone() async throws {
+        let s = Scratch()
+        let script = s.script([#"{"waitFile":"\#(s.url.appendingPathComponent("never").path)"}"#])
+        let launcher = Process()
+        launcher.executableURL = URL(fileURLWithPath: "/bin/sh")
+        // The shell starts the agent in the background, prints its pid and exits: the agent is orphaned.
+        launcher.arguments = ["-c", "\"$0\" </dev/null >/dev/null 2>&1 & echo $!", fakeAgentPath]
+        launcher.environment = ["FAKE_ACP_SCRIPT": script]
+        let out = Pipe()
+        launcher.standardOutput = out
+        try launcher.run()
+        launcher.waitUntilExit()
+        let pid = try #require(pid_t(String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)))
+        let gone = await waitUntil { kill(pid, 0) != 0 }
+        #expect(gone, "the orphaned agent is still polling")
+        // Killed only if it is still there (a pid that is gone may be another process's by now).
+        if !gone { kill(pid, SIGKILL) }
+    }
 }

@@ -74,7 +74,7 @@ struct TextEditsTests {
     @Test func normalizesChangesAndDocumentChanges() throws {
         let one = edit(0, 0, 0, 1, "X")
         let changes: JSONValue = .object(["changes": .object([uri("b.rs"): .array([one]), uri("a.rs"): .array([one])])])
-        let a = try WorkspaceEditParsing.normalize(changes, root: root, encoding: .utf16, snapshot: texts())
+        let a = try WorkspaceEditParsing.normalize(changes, root: root, encoding: .utf16, resolvingSymlinks: true, snapshot: texts())
         #expect(a.map(\.path) == ["a.rs", "b.rs"])
         #expect(a.allSatisfy { $0.version == nil })
 
@@ -82,7 +82,7 @@ struct TextEditsTests {
             .object(["textDocument": .object(["uri": .string(uri("x.rs")), "version": .number(7)]), "edits": .array([one])]),
             .object(["textDocument": .object(["uri": .string(uri("y.rs")), "version": .null]), "edits": .array([one])]),
         ])])
-        let b = try WorkspaceEditParsing.normalize(doc, root: root, encoding: .utf16, snapshot: texts())
+        let b = try WorkspaceEditParsing.normalize(doc, root: root, encoding: .utf16, resolvingSymlinks: true, snapshot: texts())
         #expect(b == [FileEdits(path: "x.rs", version: 7, edits: [ByteEdit(range: 0..<1, text: "X")]),
                       FileEdits(path: "y.rs", version: nil, edits: [ByteEdit(range: 0..<1, text: "X")])])
     }
@@ -91,11 +91,11 @@ struct TextEditsTests {
         let rename: JSONValue = .object(["documentChanges": .array([
             .object(["kind": .string("rename"), "oldUri": .string(uri("a.rs")), "newUri": .string(uri("b.rs"))])])])
         #expect(throws: EditRejection.resourceOperation) {
-            try WorkspaceEditParsing.normalize(rename, root: root, encoding: .utf16, snapshot: texts())
+            try WorkspaceEditParsing.normalize(rename, root: root, encoding: .utf16, resolvingSymlinks: true, snapshot: texts())
         }
         let outside: JSONValue = .object(["changes": .object(["file:///elsewhere/a.rs": .array([edit(0, 0, 0, 1, "X")])])])
         #expect(throws: EditRejection.self) {
-            try WorkspaceEditParsing.normalize(outside, root: root, encoding: .utf16, snapshot: texts())
+            try WorkspaceEditParsing.normalize(outside, root: root, encoding: .utf16, resolvingSymlinks: true, snapshot: texts())
         }
     }
 
@@ -107,7 +107,7 @@ struct TextEditsTests {
             "documentChanges": .array([.object(["textDocument": .object(["uri": .string(uri("a.rs")), "version": .null]),
                                                 "edits": .array([annotated])])]),
         ])
-        let out = try WorkspaceEditParsing.normalize(value, root: root, encoding: .utf16, snapshot: texts())
+        let out = try WorkspaceEditParsing.normalize(value, root: root, encoding: .utf16, resolvingSymlinks: true, snapshot: texts())
         #expect(out.first?.edits == [ByteEdit(range: 0..<1, text: "X")])
     }
 }

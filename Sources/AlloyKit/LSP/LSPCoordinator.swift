@@ -28,6 +28,8 @@ public final class LSPCoordinator {
     private let root: URL
     let builtIn: [ServerConfig]
     let locator: ServerLocator
+    /// The project host's filesystem; `hostFS.isLocal` for a project on this Mac.
+    let hostFS: any HostFileSystem
     private let launcher: ServerLauncher
     private var registry: ServerRegistry
     /// The user's overrides and the enabled plugins' servers; the registry is built from both (user fields win).
@@ -63,7 +65,8 @@ public final class LSPCoordinator {
 
     public init(root: URL, builtIn: [ServerConfig] = ServerRegistry.builtIn,
                 overrides: [String: ServerConfigOverride] = [:], pluginServers: [String: ServerConfigOverride] = [:],
-                locator: ServerLocator, launcher: ServerLauncher) {
+                locator: ServerLocator, launcher: ServerLauncher, hostFS: any HostFileSystem) {
+        self.hostFS = hostFS
         self.root = root
         self.builtIn = builtIn
         self.locator = locator
@@ -76,11 +79,14 @@ public final class LSPCoordinator {
     /// Creates the coordinator for `workspace` and wires the workspace's save, settings and quit hooks to it.
     @discardableResult
     public static func install(on workspace: Workspace, builtIn: [ServerConfig] = ServerRegistry.builtIn,
-                               locator: ServerLocator = .live, launcher: ServerLauncher) -> LSPCoordinator {
+                               locator: ServerLocator? = nil, launcher: ServerLauncher) -> LSPCoordinator {
+        let host = workspace.host
+        let isLocal = host.id == .local
+        let locator = locator ?? (isLocal ? .live : ServerLocator(processes: host.processes))
         let coordinator = LSPCoordinator(root: workspace.projectRoot, builtIn: builtIn,
                                          overrides: workspace.settings.languageServers,
                                          pluginServers: (workspace.pluginServices as? PluginCoordinator)?.effectiveServers ?? [:],
-                                         locator: locator, launcher: launcher)
+                                         locator: locator, launcher: launcher, hostFS: host.fs)
         workspace.languageServices = coordinator
         workspace.onSaved = { [weak coordinator] path in coordinator?.documentSaved(path) }
         workspace.onLanguageServersChanged = { [weak coordinator] overrides in coordinator?.reload(overrides: overrides) }
@@ -88,10 +94,13 @@ public final class LSPCoordinator {
         return coordinator
     }
 
-    /// The production wiring: real processes, found through the login shell's PATH.
+    /// The production wiring: real processes, found through the login shell's PATH. A project on another host is refused
+    /// (nothing is installed, nothing spawns): its servers would start on this Mac, in a folder that is not the project's,
+    /// as `Workspace` refuses a local agent process for one.
     @discardableResult
-    public static func installLive(on workspace: Workspace, loginPATH: @escaping @Sendable () -> String?) -> LSPCoordinator {
-        install(on: workspace, launcher: .live(loginPATH: loginPATH))
+    public static func installLive(on workspace: Workspace, loginPATH: @escaping @Sendable () -> String?) throws -> LSPCoordinator {
+        guard !workspace.remoteToolsOff else { throw RemoteFeatureRefused.languageServers }
+        return install(on: workspace, launcher: .live(loginPATH: loginPATH))
     }
 
     /// Whether the manager (and so any server machinery) exists yet.
@@ -366,7 +375,8 @@ public final class LSPCoordinator {
 
     /// Makes the manager, its command pump and its result reader.
     private func start() {
-        let manager = LSPManager(root: root, registry: registry, locator: locator, launcher: launcher)
+        let manager = LSPManager(root: root, registry: registry, locator: locator, launcher: launcher,
+                                 probe: hostFS.isLocal ? .live : ConfigProbe(fs: hostFS), fs: hostFS)
         self.manager = manager
         let (stream, continuation) = AsyncStream<Command>.makeStream()
         commands = continuation

@@ -189,6 +189,12 @@ public final class TerminalSession: @unchecked Sendable {
     /// Closes the pty without signalling (after exit).
     public func close() { pty.close() }
 
+    /// Lets go of the pty without signalling it: a remote shell keeps running on its server. Nothing more is reported.
+    public func detach() {
+        state.withLock { callbacks = nil; exitDelivered = true }
+        pty.close()
+    }
+
     // MARK: Reading (reader queue)
 
     private func wakeup() {

@@ -48,7 +48,7 @@ final class UpdateBox: @unchecked Sendable {
     @Test func firstRefreshReadsBranchAndEntries() async throws {
         let root = try makeRepo(files: ["a.txt": "one\n", "b.txt": "two\n"]); defer { cleanup(root) }
         try writeFile(root, "a.txt", "changed\n"); try writeFile(root, "new.txt", "n\n")
-        let service = GitService(root: root, clock: ManualClock())
+        let service = GitService(root: root, clock: ManualClock(), host: LocalHost())
         let updates = await collectUpdates(service)
         await service.refreshNow()
         let status = try #require(await service.status)
@@ -64,7 +64,7 @@ final class UpdateBox: @unchecked Sendable {
 
     @Test func updateReportsOnlyChangedPathsAndHeadChange() async throws {
         let root = try makeRepo(files: ["a.txt": "one\n", "d/b.txt": "two\n"]); defer { cleanup(root) }
-        let service = GitService(root: root, clock: ManualClock())
+        let service = GitService(root: root, clock: ManualClock(), host: LocalHost())
         let updates = await collectUpdates(service)
         try writeFile(root, "a.txt", "x\n")
         await service.refreshNow()
@@ -82,7 +82,7 @@ final class UpdateBox: @unchecked Sendable {
     @Test func hundredIndexEventsMakeAtMostTwoStatusRuns() async throws {
         let root = try makeRepo(files: ["a.txt": "one\n"]); defer { cleanup(root) }
         let clock = ManualClock(), probe = RunnerProbe()
-        let service = GitService(root: root, clock: clock, runner: probe.runner)
+        let service = GitService(root: root, clock: clock, host: LocalHost(), runner: probe.runner)
         await service.refreshNow()
         let baseline = service.spawnCount
         for _ in 0..<100 { await service.requestRefresh() }
@@ -95,7 +95,7 @@ final class UpdateBox: @unchecked Sendable {
     @Test func requestDuringRunGivesExactlyOneFollowUp() async throws {
         let root = try makeRepo(files: ["a.txt": "one\n"]); defer { cleanup(root) }
         let clock = ManualClock(), probe = RunnerProbe()
-        let service = GitService(root: root, clock: clock, runner: probe.runner)
+        let service = GitService(root: root, clock: clock, host: LocalHost(), runner: probe.runner)
         await service.refreshNow()
         let baseline = probe.count("status")
         await service.requestRefresh()
@@ -113,7 +113,7 @@ final class UpdateBox: @unchecked Sendable {
         try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-100)], ofItemAtPath: root.appendingPathComponent("a.txt").path)
         let before = try Data(contentsOf: index)
         let mtime = try FileManager.default.attributesOfItem(atPath: index.path)[.modificationDate] as? Date
-        let service = GitService(root: root, clock: ManualClock())
+        let service = GitService(root: root, clock: ManualClock(), host: LocalHost())
         for _ in 0..<3 { await service.refreshNow(); try writeFile(root, "a.txt", "one\n") }
         #expect(try Data(contentsOf: index) == before)
         #expect(try FileManager.default.attributesOfItem(atPath: index.path)[.modificationDate] as? Date == mtime)
@@ -123,7 +123,7 @@ final class UpdateBox: @unchecked Sendable {
     @Test func ignoredPathsDoNotRequestRefresh() async throws {
         let root = try makeRepo(files: [".gitignore": "dist/\n", "src/a.swift": "x\n"]); defer { cleanup(root) }
         try writeFile(root, "dist/a.js", "1\n")
-        let service = GitService(root: root, clock: ManualClock())
+        let service = GitService(root: root, clock: ManualClock(), host: LocalHost())
         await service.refreshNow()
         #expect(await service.shouldRefresh(forWorktreePaths: ["dist/a.js"]) == false)
         #expect(await service.shouldRefresh(forWorktreePaths: ["src/a.swift"]))
@@ -133,7 +133,7 @@ final class UpdateBox: @unchecked Sendable {
     @Test func projectBelowRepoTopStripsPrefix() async throws {
         let repo = try makeRepo(files: ["app/a.txt": "one\n", "other/b.txt": "two\n"]); defer { cleanup(repo) }
         try writeFile(repo, "app/a.txt", "x\n"); try writeFile(repo, "other/b.txt", "y\n")
-        let service = GitService(root: repo.appendingPathComponent("app"), clock: ManualClock())
+        let service = GitService(root: repo.appendingPathComponent("app"), clock: ManualClock(), host: LocalHost())
         await service.refreshNow()
         let status = try #require(await service.status)
         #expect(status.entries.keys.sorted() == ["a.txt"])
@@ -148,7 +148,7 @@ final class UpdateBox: @unchecked Sendable {
         let wt = repo.deletingLastPathComponent().appendingPathComponent("wt-" + UUID().uuidString); defer { cleanup(wt) }
         try git(repo, "worktree", "add", "-q", wt.path, "-b", "side")
         try writeFile(wt, "a.txt", "changed\n")
-        let service = GitService(root: wt, clock: ManualClock())
+        let service = GitService(root: wt, clock: ManualClock(), host: LocalHost())
         await service.refreshNow()
         let status = try #require(await service.status)
         #expect(status.branch == "side")
@@ -158,7 +158,7 @@ final class UpdateBox: @unchecked Sendable {
 
     @Test func unbornBranch() async throws {
         let root = try makeRepo(files: ["a.txt": "one\n"], commit: false); defer { cleanup(root) }
-        let service = GitService(root: root, clock: ManualClock())
+        let service = GitService(root: root, clock: ManualClock(), host: LocalHost())
         await service.refreshNow()
         let status = try #require(await service.status)
         #expect(status.isUnborn)
@@ -169,7 +169,7 @@ final class UpdateBox: @unchecked Sendable {
         let dir = TempFiles.url("alloy-norepo")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true); defer { cleanup(dir) }
         let probe = RunnerProbe()
-        let service = GitService(root: dir, clock: ManualClock(), runner: probe.runner)
+        let service = GitService(root: dir, clock: ManualClock(), host: LocalHost(), runner: probe.runner)
         await service.refreshNow()
         #expect(await service.state == .notARepo)
         #expect(await service.status == nil)
@@ -187,7 +187,7 @@ final class UpdateBox: @unchecked Sendable {
     @Test func timeoutPausesUntilManualRefresh() async throws {
         let root = try makeRepo(files: ["a.txt": "one\n"]); defer { cleanup(root) }
         let clock = ManualClock(), probe = RunnerProbe()
-        let service = GitService(root: root, clock: clock, runner: probe.runner)
+        let service = GitService(root: root, clock: clock, host: LocalHost(), runner: probe.runner)
         let updates = await collectUpdates(service)
         await service.refreshNow()
         probe.override = { args in args.contains("status") ? GitResult(status: -1, timedOut: true) : nil }
@@ -205,7 +205,7 @@ final class UpdateBox: @unchecked Sendable {
     @Test func blobCacheFetchesOncePerOid() async throws {
         let root = try makeRepo(files: ["a.txt": "one\n"]); defer { cleanup(root) }
         let probe = RunnerProbe()
-        let service = GitService(root: root, clock: ManualClock(), runner: probe.runner)
+        let service = GitService(root: root, clock: ManualClock(), host: LocalHost(), runner: probe.runner)
         await service.refreshNow()
         let oid = try #require(await service.status?.entries["a.txt"]?.headOID ?? (try git(root, "rev-parse", "HEAD:a.txt")).trimmingCharacters(in: .whitespacesAndNewlines))
         async let a = service.headText(oid: oid), b = service.headText(oid: oid), c = service.indexText(oid: oid)
@@ -217,7 +217,7 @@ final class UpdateBox: @unchecked Sendable {
     @Test func atMostTwoConcurrentCatFiles() async throws {
         let root = try makeRepo(files: (0..<6).reduce(into: [:]) { $0["f\($1).txt"] = "content \($1)\n" }); defer { cleanup(root) }
         let probe = RunnerProbe(); probe.catDelay = 50_000_000
-        let service = GitService(root: root, clock: ManualClock(), runner: probe.runner)
+        let service = GitService(root: root, clock: ManualClock(), host: LocalHost(), runner: probe.runner)
         await service.refreshNow()
         let oids = try (0..<6).map { try git(root, "rev-parse", "HEAD:f\($0).txt").trimmingCharacters(in: .whitespacesAndNewlines) }
         await withTaskGroup(of: Void.self) { group in
@@ -230,7 +230,7 @@ final class UpdateBox: @unchecked Sendable {
 
     @Test func blobsEvictedWhenNotRetained() async throws {
         let root = try makeRepo(files: ["a.txt": "one\n", "b.txt": "two\n"]); defer { cleanup(root) }
-        let service = GitService(root: root, clock: ManualClock())
+        let service = GitService(root: root, clock: ManualClock(), host: LocalHost())
         await service.refreshNow()
         let a = try git(root, "rev-parse", "HEAD:a.txt").trimmingCharacters(in: .whitespacesAndNewlines)
         let b = try git(root, "rev-parse", "HEAD:b.txt").trimmingCharacters(in: .whitespacesAndNewlines)

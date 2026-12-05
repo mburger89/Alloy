@@ -87,4 +87,16 @@ import Testing
         #expect(!otool.contains("/Library/Developer"))
         #expect(otool.contains("@executable_path/../Frameworks"))
     }
+
+    /// The real bundler is not run here (it needs a release build); its text must build, de-path, sign and place the helper.
+    @Test func bundlerBuildsStripsAndSignsTheHelperBeforeTheApp() throws {
+        let script = try read("scripts/bundle-macos.sh")
+        #expect(script.contains("swift build -c release --arch arm64 --product alloy-host"))
+        #expect(script.contains("strip_build_rpaths \"$APP/Contents/Helpers/alloy-host\""))
+        let helperSign = try #require(script.range(of: "sign \"$APP/Contents/Helpers/alloy-host\""))
+        let appSign = try #require(script.range(of: "sign_app \"$APP\" ||"))
+        #expect(helperSign.lowerBound < appSign.lowerBound)
+        #expect(!script.contains("--deep \"$IDENTITY"), "signing never uses --deep")
+        #expect(script.contains("--options runtime --timestamp"))
+    }
 }

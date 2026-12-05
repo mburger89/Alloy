@@ -2,18 +2,20 @@ import AlloyCore
 import Foundation
 import MetalUI
 
-/// The island across the top: room for the traffic lights, the project's folder name and branch, then the New Session
-/// and Quick Open pills. Equatable on the workspace, the quick-open model and the style, so the bodies that
-/// read them (the branch) are its only reasons to re-run. The spacer reserves the lights' cluster up front and grows
+/// The island across the top: room for the traffic lights, a remote project's host (`title-host`: a server icon and the
+/// alias), the project's folder name and branch, then the New Session and Quick Open pills. Equatable on the workspace,
+/// the quick-open model, the host and the style, so the bodies that read them (the branch) are its only reasons to re-run. The spacer reserves the lights' cluster up front and grows
 /// only for a wider reported one, so insets that arrive a frame late and fit the reserve move nothing.
 struct TitleIsland: Component, Equatable {
     let workspace: Workspace
     let quickOpen: QuickOpenModel
     let style: AppearanceStyle
+    /// The alias of a remote project's host; nil for a local project.
+    let hostAlias: String?
     @Environment(\.titleBarInsets) var titleBarInsets
 
     nonisolated static func == (a: Self, b: Self) -> Bool {
-        a.workspace === b.workspace && a.quickOpen === b.quickOpen && a.style == b.style
+        a.workspace === b.workspace && a.quickOpen === b.quickOpen && a.style == b.style && a.hostAlias == b.hostAlias
     }
 
     var content: some ElementGroup {
@@ -22,6 +24,16 @@ struct TitleIsland: Component, Equatable {
         VStack(spacing: 0) {
         HStack(spacing: 0) {
             Spacer().frame(width: Pixels(Float(style.titleLightsSpacer(rightEdge: Double(titleBarInsets.left.value)))))
+            if let hostAlias {
+                HStack(spacing: Pixels(4)) {
+                    Image(systemName: "server.rack").font(.system(size: 11)).foregroundColor(.mutedInk).accessibilityHidden(true)
+                    Text(verbatim: hostAlias).font(size: 13).foregroundColor(.mutedInk)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("Server \(hostAlias)")
+                .accessibilityIdentifier("title-host")
+                Spacer().frame(width: Pixels(8))
+            }
             Text(workspace.projectRoot.lastPathComponent).font(size: 13)
                 .accessibilityIdentifier("title-project")
             if let branch = workspace.branchName, let coordinator = workspace.gitServices as? GitCoordinator {
@@ -43,10 +55,19 @@ struct TitleIsland: Component, Equatable {
             .accessibilityIdentifier("mode-switch")
             Spacer()
             HStack(spacing: Pixels(6)) {
-                pill(style, label: "New Session", id: "title-new-session") {
-                    Text("New Session").font(size: 11)
-                } action: {
-                    workspace.startNewSession()
+                if workspace.remoteAgentsOff {
+                    Button {} label: { HStack(spacing: 0) { Text("New Session").font(size: 11) } }
+                        .buttonStyle(PillButtonStyle(style: style))
+                        .disabled(true)
+                        .help(workspace.remoteAgentsOffNotice)
+                        .accessibilityLabel("New Session")
+                        .accessibilityIdentifier("title-new-session")
+                } else {
+                    pill(style, label: "New Session", id: "title-new-session") {
+                        Text("New Session").font(size: 11)
+                    } action: {
+                        workspace.startNewSession()
+                    }
                 }
                 pill(style, label: "Quick Open", id: "title-quick-open") {
                     Text("Quick Open").font(size: 11)

@@ -117,9 +117,14 @@ final class CodeActionService {
     /// computation was for; every other open file it touches is pinned to its version right now.
     private func applyWorkspaceEdit(_ edit: JSONValue, encoding: PositionEncoding, pinned: [String: UInt64]) async -> String? {
         let files: [FileEdits]
+        // A remote project's files are read ahead through the host; a local one is read as before, in place.
+        let remote = workspace.host.id != .local
+        let ahead = remote ? await workspace.readEditTargets(edit) : [:]
         do {
-            files = try WorkspaceEditParsing.normalize(edit, root: workspace.projectRoot, encoding: encoding) { [workspace] path in
+            files = try WorkspaceEditParsing.normalize(edit, root: workspace.projectRoot, encoding: encoding, resolvingSymlinks: workspace.host.id == .local) { [workspace] path in
                 if let doc = workspace.document(path) { return doc.buffer.snapshot() }
+                if remote { return ahead[path].map { CodeBuffer(utf8: [UInt8]($0)).snapshot() } }
+                // host-local: local project only: a remote project's closed files were read ahead through the host above
                 guard let data = try? Data(contentsOf: workspace.projectRoot.appendingPathComponent(path)) else { return nil }
                 return CodeBuffer(utf8: [UInt8](data)).snapshot()
             }
@@ -137,5 +142,33 @@ final class CodeActionService {
     private func fail(_ message: String, _ view: OpenDocumentView) -> CodeActionResult {
         if !view.closed { view.intelMessage(message, seconds: Self.messageSeconds) }
         return .failed(message)
+    }
+}
+
+extension Workspace {
+    /// The project-relative paths a `WorkspaceEdit` names (lexically; a URI outside the root is left for the parser to reject).
+    func editTargetPaths(_ edit: JSONValue) -> [String] {
+        var uris: [String] = []
+        if let changes = edit["documentChanges"]?.arrayValue {
+            uris = changes.compactMap { $0["textDocument"]?["uri"]?.stringValue }
+        } else if let changes = edit["changes"]?.objectValue {
+            uris = Array(changes.keys)
+        }
+        let base = projectRoot.standardized(for: host).path
+        let prefix = base.hasSuffix("/") ? base : base + "/"
+        return uris.compactMap { uri in
+            guard let url = URL(string: uri), url.isFileURL else { return nil }
+            let path = url.standardized(for: host).path
+            return path.hasPrefix(prefix) && path.count > prefix.count ? String(path.dropFirst(prefix.count)) : nil
+        }
+    }
+
+    /// The disk text of every closed file `edit` touches, read through the host (a remote project's files are not on this Mac).
+    func readEditTargets(_ edit: JSONValue) async -> [String: Data] {
+        var out: [String: Data] = [:]
+        for path in editTargetPaths(edit) where out[path] == nil && document(path) == nil {
+            if let data = try? await host.fs.read(projectRoot.appendingHostPath(path), limit: nil) { out[path] = data }
+        }
+        return out
     }
 }

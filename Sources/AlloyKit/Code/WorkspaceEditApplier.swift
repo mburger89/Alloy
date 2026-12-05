@@ -45,6 +45,7 @@ final class WorkspaceEditApplier {
         }
         let stale = ApplyOutcome(applied: [], failed: [:], message: "File changed, \(label) not applied", group: group)
         var targets: [Target] = []
+        let host = workspace.host, remote = host.id != .local
         for file in files {
             if let doc = workspace.document(file.path) {
                 guard doc.state == .editable else {
@@ -60,7 +61,9 @@ final class WorkspaceEditApplier {
                 guard doc.buffer.version == bufferVersion, Self.fits(file.edits, in: doc.buffer.snapshot().utf8Count) else { return stale }
                 targets.append(.open(doc, bufferVersion: bufferVersion))
             } else {
-                guard let stamp = FileStamp.read(workspace.projectRoot.appendingPathComponent(file.path).path) else { return stale }
+                let closedURL = workspace.projectRoot.appendingHostPath(file.path)
+                // host-local: a local project's stamp is read in place; a project on another host asks the host.
+                guard let stamp = remote ? await host.fs.stamp(closedURL) : FileStamp.read(closedURL.path) else { return stale }
                 targets.append(.closed(stamp: stamp))
             }
         }
@@ -71,8 +74,11 @@ final class WorkspaceEditApplier {
             case .open(let doc, let bufferVersion):
                 guard workspace.document(file.path) === doc, doc.buffer.version == bufferVersion else { return stale }
             case .closed(let stamp):
+                // A remote file cannot be looked at again without suspending; `applyToClosedFile` checks its stamp on the host.
+                // host-local: the second look at a local file, without suspending.
                 guard workspace.document(file.path) == nil,
-                      FileStamp.read(workspace.projectRoot.appendingPathComponent(file.path).path) == stamp else { return stale }
+                      // host-local: the second no-suspend look at a local file; a remote file is re-checked on the host by applyToClosedFile
+                      remote || FileStamp.read(workspace.projectRoot.appendingPathComponent(file.path).path) == stamp else { return stale }
             }
         }
 

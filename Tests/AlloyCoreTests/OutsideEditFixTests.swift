@@ -519,7 +519,7 @@ import Testing
         var cutOff = false
         for _ in 0..<3 where !cutOff {
             let start = Date()
-            let out = await Workspace.gitRun(["-c", "alias.hang=!sleep 2", "hang"], in: e.root, terminateAfter: 0.1, killAfter: 0.3)
+            let out = await Workspace.gitRun(["-c", "alias.hang=!sleep 2", "hang"], in: e.root, host: LocalHost(), terminateAfter: 0.1, killAfter: 0.3)
             #expect(out == nil)
             cutOff = Date().timeIntervalSince(start) < 1.9
         }

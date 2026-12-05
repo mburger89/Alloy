@@ -86,6 +86,51 @@ private func translator(_ disk: Disk = Disk()) -> ACPTranslator {
                                    originalFile: "first\nsecond line\n", hunks: []))
     }
 
+    @Test func hostReadFeedsEditAttribution() async {
+        let disk = Disk()
+        let path = root.appendingPathComponent("a.txt").path
+        disk.set(path, "first\nsecond line\n")
+        var t = ACPTranslator(projectRoot: root, readFile: { _ in Issue.record("disk read"); return nil })
+        t.read = { disk.get($0.path).map { Data($0.utf8) } }
+        func feed(_ json: String) async -> [InboundMessage] {
+            let u = update(json)
+            t.use(fetched: await t.fetch(t.pathsToFetch(for: u)))
+            return t.translate(u)
+        }
+        _ = await feed(#"{"sessionUpdate":"tool_call","toolCallId":"e1","title":"Edit a.txt","kind":"edit","status":"in_progress","locations":[{"path":"\#(path)"}],"content":[{"type":"diff","path":"\#(path)","oldText":"second line\n","newText":"second line\nthird line\n"}]}"#)
+        disk.set(path, "first\nsecond line\nthird line\n")
+        let done = await feed(#"{"sessionUpdate":"tool_call_update","toolCallId":"e1","status":"completed"}"#)
+        guard case .toolResult(let r) = done.first else { Issue.record("no result"); return }
+        #expect(r.result == .write(filePath: path, isCreate: false, content: "first\nsecond line\nthird line\n",
+                                   originalFile: "first\nsecond line\n", hunks: []))
+    }
+
+    @Test func permissionBeforeToolCallGetsFreshBefore() async throws {
+        let disk = Disk()
+        let path = root.appendingPathComponent("a.txt").path
+        disk.set(path, "first\n")
+        var t = ACPTranslator(projectRoot: root, readFile: { _ in Issue.record("disk read"); return nil })
+        t.read = { disk.get($0.path).map { Data($0.utf8) } }
+        t.realProjectRoot = root.path
+        // An earlier, unrelated fetch must not leak into this one.
+        t.use(fetched: [path: "stale\n"])
+        let call = try JSONDecoder().decode(ACPToolCall.self, from: Data(#"{"toolCallId":"p1","title":"Edit a.txt","kind":"edit","locations":[{"path":"\#(path)"}]}"#.utf8))
+        let paths = t.pathsToFetch(for: .toolCall(call))
+        #expect(paths == [path])
+        t.use(fetched: await t.fetch(paths))
+        _ = t.permissionTool(call)
+        disk.set(path, "first\nsecond\n")
+        let done = update(#"{"sessionUpdate":"tool_call_update","toolCallId":"p1","status":"completed"}"#)
+        let again = t.pathsToFetch(for: done)
+        #expect(again == [path])   // after text on the terminal update; before is already captured
+        t.use(fetched: await t.fetch(again))
+        guard case .toolResult(let r) = t.translate(done).first else { Issue.record("no result"); return }
+        #expect(r.result == .write(filePath: path, isCreate: false, content: "first\nsecond\n", originalFile: "first\n", hunks: []))
+        // A streaming update after the before is captured fetches nothing.
+        let mid = update(#"{"sessionUpdate":"tool_call_update","toolCallId":"p1","status":"in_progress"}"#)
+        #expect(t.pathsToFetch(for: mid).isEmpty)
+    }
+
     @Test func creationDiffIsACreate() {
         let disk = Disk()
         let path = root.appendingPathComponent("new.txt").path

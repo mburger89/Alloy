@@ -14,11 +14,13 @@ extension Workspace {
     /// cannot be read or written, or an edit does not fit its text.
     public func applyToClosedFile(_ path: String, edits: [(range: Range<Int>, text: String)], expectedStamp: FileStamp,
                                   group: UUID?) async throws {
-        let target = projectRoot.appendingPathComponent(path).standardizedFileURL.resolvingSymlinksInPath()
+        try refuseWhileRemoteReadOnly()
+        let target = projectRoot.appendingHostPath(path).standardized(for: host)
         let changed = EditApplyError(message: "\(path) changed on disk")
-        let (old, new) = try await Task.detached { () -> (String, String) in
-            guard FileStamp.read(target.path) == expectedStamp else { throw changed }
-            var bytes = [UInt8](try Data(contentsOf: target))
+        let fs = host.fs, epoch = remoteEpoch
+        let (old, new) = try await hostCall(epoch: epoch) { try await Task.detached { () -> (String, String) in
+            guard await fs.stamp(target) == expectedStamp else { throw changed }
+            var bytes = [UInt8](try await fs.read(target, limit: nil))
             let original = String(decoding: bytes, as: UTF8.self)
             // Highest first, so every range is still in the coordinates of the original; equal starts apply last
             // to first, which leaves them in array order.
@@ -28,11 +30,11 @@ extension Workspace {
                 }
                 bytes.replaceSubrange(edit.range, with: Array(edit.text.utf8))
             }
-            let aborted = try Workspace.writeKeepingMode(Data(bytes), to: target,
-                                                         abortIf: { FileStamp.read(target.path) != expectedStamp })
-            if aborted { throw changed }
+            // A vanished file counts as moved too: replaceAtomically alone would write it anew.
+            guard await fs.stamp(target) == expectedStamp else { throw changed }
+            if case .moved = try await fs.replaceAtomically(Data(bytes), at: target, unlessMovedFrom: expectedStamp) { throw changed }
             return (original, String(decoding: bytes, as: UTF8.self))
-        }.value
+        }.value }
         await appendToLedger(path, saved: nil, baseline: old, edits: [(.user, new)], group: group)
     }
 }

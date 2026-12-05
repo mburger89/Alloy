@@ -22,7 +22,10 @@ extension PluginCoordinator {
     /// The registry items of one plugin's tasks. A task whose `cwd` leaves the project stays listed but disabled, with a row note.
     func taskItems(plugin id: String, tasks: [PluginTaskSpec], category: CommandCategory)
         -> [(descriptor: CommandDescriptor, isEnabled: @MainActor () -> Bool, run: @MainActor () -> Void)] {
-        tasks.map { task in
+        // A task runs in a terminal tab: listed, disabled, where the host's daemon has no ptys.
+        let remote = workspace?.remoteTerminalsOff ?? false
+        if remote, !tasks.isEmpty { commandNotes[id, default: []].append("Task commands need a terminal, and this server has none yet: \(RemoteGating.laterUpdate)") }
+        return tasks.map { task in
             let cwd = resolvedCwd(task.cwd)
             if cwd.outside { commandNotes[id, default: []].append("Task \(task.id) has a working directory outside the project") }
             if !Self.tasksSupported { commandNotes[id, default: []].append(Self.tasksUnsupportedNote) }
@@ -30,7 +33,7 @@ extension PluginCoordinator {
                                                source: .plugin(id: id))
             let line = ShellQuote.line(command: task.command, args: task.args, cwd: cwd.path)
             let title = task.title
-            return (descriptor, { !cwd.outside && Self.tasksSupported }, { [weak self] in self?.workspace?.runTerminalTask?(title, line) })
+            return (descriptor, { !remote && !cwd.outside && Self.tasksSupported }, { [weak self] in self?.workspace?.runTerminalTask?(title, line) })
         }
     }
 
@@ -66,12 +69,16 @@ extension PluginCoordinator {
     }
 
     private func resolvedCwd(_ cwd: String?) -> (path: String?, outside: Bool) {
-        guard let cwd, !cwd.isEmpty, let root = workspace?.projectRoot else { return (nil, false) }
+        guard let cwd, !cwd.isEmpty, let root = workspace?.projectRoot, let host = workspace?.host else { return (nil, false) }
         func inside(_ path: String, _ base: String) -> Bool { path == base || path.hasPrefix(base + "/") }
-        let url = (cwd.hasPrefix("/") ? URL(fileURLWithPath: cwd) : root.appendingPathComponent(cwd)).standardizedFileURL
-        guard inside(url.path, root.standardizedFileURL.path) else { return (nil, true) }
-        // An existing folder must not reach out of the project through a symlink either.
-        if FileManager.default.fileExists(atPath: url.path),
+        let url = (cwd.hasPrefix("/") ? URL.hostPath(cwd) : root.appendingHostPath(cwd)).standardized(for: host)
+        guard inside(url.path, root.standardized(for: host).path) else { return (nil, true) }
+        // An existing folder must not reach out of the project through a symlink either. A project on another host has no
+        // folder on this Mac's disk to look at; its cwd is compared lexically (the host's own permissions apply when the
+        // task's terminal changes into it).
+        // host-local: link resolution on this Mac's disk, for a local project only.
+        if workspace?.host.id == .local, FileManager.default.fileExists(atPath: url.path),
+           // host-local: link resolution on this Mac's disk, guarded by host.id == .local
            !inside(url.resolvingSymlinksInPath().path, root.resolvingSymlinksInPath().path) { return (nil, true) }
         return (url.path, false)
     }

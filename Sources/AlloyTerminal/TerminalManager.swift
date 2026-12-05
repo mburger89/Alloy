@@ -13,15 +13,22 @@ import MetalUITerminal
         /// Also used for a spawn failure, with status 127.
         public var exited: @MainActor @Sendable (UUID, Int32) -> Void
         public var notice: @MainActor @Sendable (UUID, String) -> Void
-
+        /// A shell that started after the host answered (a non-local fs only), so a view can pick up the new session.
+        public var spawned: @MainActor @Sendable (UUID) -> Void
+        /// Just before the spawner is asked for `pane`'s pty (a remote spawner needs to know which pane it serves).
+        public var willSpawn: @MainActor @Sendable (UUID) -> Void
         public init(title: @escaping @MainActor @Sendable (UUID, String) -> Void = { _, _ in },
                     workingDirectory: @escaping @MainActor @Sendable (UUID, String) -> Void = { _, _ in },
                     exited: @escaping @MainActor @Sendable (UUID, Int32) -> Void = { _, _ in },
-                    notice: @escaping @MainActor @Sendable (UUID, String) -> Void = { _, _ in }) {
+                    notice: @escaping @MainActor @Sendable (UUID, String) -> Void = { _, _ in },
+                    spawned: @escaping @MainActor @Sendable (UUID) -> Void = { _ in },
+                    willSpawn: @escaping @MainActor @Sendable (UUID) -> Void = { _ in }) {
             self.title = title
             self.workingDirectory = workingDirectory
             self.exited = exited
             self.notice = notice
+            self.spawned = spawned
+            self.willSpawn = willSpawn
         }
     }
 
@@ -34,6 +41,12 @@ import MetalUITerminal
     }
 
     private let spawner: any PtySpawner
+    /// Where the shell's cwd and executable are checked: this Mac's disk or the project's host.
+    private let fs: any HostFileSystem
+    /// `fs.isLocal`: the checks stay synchronous, exactly as before the host seam.
+    private let fsIsLocal: Bool
+    /// Panes whose host checks are in flight (non-local fs only), each with the token of its latest request.
+    private var pending: [UUID: Int] = [:]
     private let settings: @MainActor () -> TerminalSettings
     private let projectRoot: String
     private let environment: [String: String]
@@ -48,12 +61,19 @@ import MetalUITerminal
     private var failed: Set<UUID> = []
     private var generation = 0
     private var shutdownTask: Task<Void, Never>?
+    private var detached = false
 
-    public init(spawner: any PtySpawner = LivePtySpawner(), settings: @escaping @MainActor () -> TerminalSettings,
+    public init(spawner: any PtySpawner, fs: any HostFileSystem,
+                settings: @escaping @MainActor () -> TerminalSettings,
                 projectRoot: String, environment: [String: String] = ProcessInfo.processInfo.environment,
+                // host-local: fsIsLocal branch; a remote project asks the host about each path
                 home: String = NSHomeDirectory(), now: @escaping @Sendable () -> Date = Date.init,
                 graceBeforeKill: Duration = .seconds(1), delegate: Delegate) {
         self.spawner = spawner
+        self.fs = fs
+        // The local path must stay synchronous (no await between the checks and the spawn), so it is told apart up front.
+        // Asked of `fs.isLocal`: AlloyTerminal receives a file system, not a `ProjectHost`.
+        self.fsIsLocal = fs.isLocal
         self.settings = settings
         self.projectRoot = projectRoot
         self.environment = environment
@@ -64,16 +84,17 @@ import MetalUITerminal
     }
 
     /// Spawns the panes that have no session yet. Skips live, exited and failed panes and a shut-down manager.
-    public func spawnIfNeeded(_ panes: [(id: UUID, cwd: String?)]) {
-        guard shutdownTask == nil else { return }
-        for pane in panes where entries[pane.id] == nil && !failed.contains(pane.id) {
-            spawn(pane.id, cwd: pane.cwd)
+    /// `startupInput` is typed into a pane's shell once it runs (after the host's answer on a remote fs).
+    public func spawnIfNeeded(_ panes: [(id: UUID, cwd: String?)], startupInput: [UUID: [UInt8]] = [:]) {
+        guard shutdownTask == nil, !detached else { return }
+        for pane in panes where entries[pane.id] == nil && !failed.contains(pane.id) && pending[pane.id] == nil {
+            spawn(pane.id, cwd: pane.cwd, input: startupInput[pane.id])
         }
     }
 
     /// Closes the old session (if any) and spawns a fresh one.
     public func restart(_ pane: UUID, cwd: String?) {
-        guard shutdownTask == nil else { return }
+        guard shutdownTask == nil, !detached else { return }
         retire(pane)
         failed.remove(pane)
         spawn(pane, cwd: cwd)
@@ -97,6 +118,7 @@ import MetalUITerminal
     /// Terminates the sessions of panes no longer in the layout.
     public func retain(only live: Set<UUID>) {
         failed.formIntersection(live)
+        for pane in pending.keys where !live.contains(pane) { pending[pane] = nil }
         for pane in entries.keys where !live.contains(pane) { retire(pane) }
     }
 
@@ -120,26 +142,69 @@ import MetalUITerminal
         await task.value
     }
 
+    /// Drops every session and closes its handle without signalling: a remote shell keeps running on its server, to be attached
+    /// again. A remote window calls this on close and quit in place of `shutdown()`. Later spawns are no-ops. Idempotent.
+    public func detach() {
+        guard !detached else { return }
+        detached = true
+        pending = [:]
+        let sessions = entries.values.map(\.session)
+        entries = [:]
+        for session in sessions { session.detach() }
+    }
+
     // MARK: Private
 
     private func retire(_ pane: UUID) {
+        pending[pane] = nil
         guard let entry = entries.removeValue(forKey: pane) else { return }
         let grace = graceBeforeKill
         Task.detached { await entry.session.terminate(grace: grace) }
     }
 
-    private func spawn(_ pane: UUID, cwd: String?) {
-        let fileManager = FileManager.default
-        let launch = TerminalLaunchPlanner.plan(
-            settings: settings(), environment: environment, paneCwd: cwd, projectRoot: projectRoot, home: home,
-            isExecutable: { fileManager.isExecutableFile(atPath: $0) },
-            isDirectory: { path in
-                var isDir: ObjCBool = false
-                return fileManager.fileExists(atPath: path, isDirectory: &isDir) && isDir.boolValue
-            })
+    private func spawn(_ pane: UUID, cwd: String?, input: [UInt8]? = nil) {
+        if fsIsLocal {
+            // host-local: fsIsLocal branch; a remote project asks the host about each path
+            let fileManager = FileManager.default
+            launch(pane, TerminalLaunchPlanner.plan(
+                settings: settings(), environment: environment, paneCwd: cwd, projectRoot: projectRoot, home: home,
+                isExecutable: { fileManager.isExecutableFile(atPath: $0) },
+                isDirectory: { path in
+                    var isDir: ObjCBool = false
+                    // host-local: fsIsLocal branch; a remote project asks the host about each path
+                    return fileManager.fileExists(atPath: path, isDirectory: &isDir) && isDir.boolValue
+                }), input: input)
+            return
+        }
+        // The host answers asynchronously: ask about every path the planner may test, then plan with the answers.
+        generation += 1
+        let token = generation
+        pending[pane] = token
+        let fs = fs, settings = settings(), environment = environment, projectRoot = projectRoot, home = home
+        Task { [weak self] in
+            let wanted = Self.nonEmpty(settings.shellPath) ?? Self.nonEmpty(environment["SHELL"]) ?? "/bin/zsh"
+            var executable: [String: Bool] = [:]
+            for shell in Set([wanted, "/bin/zsh", "/bin/sh"]) { executable[shell] = await fs.isExecutable(URL.hostPath(shell)) }
+            var directory: [String: Bool] = [:]
+            for dir in Set([projectRoot] + [cwd].compactMap { $0 }) {
+                directory[dir] = await fs.kind(URL.hostPath(dir, isDirectory: true)) == .directory
+            }
+            guard let self, self.pending[pane] == token, self.shutdownTask == nil, !self.detached, self.entries[pane] == nil else { return }
+            self.pending[pane] = nil
+            self.launch(pane, TerminalLaunchPlanner.plan(
+                settings: settings, environment: environment, paneCwd: cwd, projectRoot: projectRoot, home: home,
+                isExecutable: { executable[$0] ?? false }, isDirectory: { directory[$0] ?? false }), input: input)
+            self.delegate.spawned(pane)
+        }
+    }
+
+    private nonisolated static func nonEmpty(_ value: String?) -> String? { (value?.isEmpty == false) ? value : nil }
+
+    private func launch(_ pane: UUID, _ launch: TerminalLaunch, input: [UInt8]?) {
         let request = PtySpawnRequest(executable: launch.executable, argv: launch.argv, env: launch.env,
                                       cwd: launch.cwd, size: Self.defaultSize)
         let pty: any PtyHandle
+        delegate.willSpawn(pane)
         do {
             pty = try spawner.spawn(request)
         } catch {
@@ -160,6 +225,7 @@ import MetalUITerminal
             onWorkingDirectory: { [weak self] path in if current(self) { delegate.workingDirectory(pane, path) } },
             onExit: { [weak self] status in if current(self) { delegate.exited(pane, status) } }))
         for notice in launch.notices { delegate.notice(pane, notice) }
+        if let input { session.write(input) }
     }
 }
 

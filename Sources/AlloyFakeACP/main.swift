@@ -8,6 +8,8 @@ import Foundation
 //   {"send": {...}}               write this object as a line; every string value "$id" is replaced by the id
 //                                 of the last expected request
 //   {"sleep": ms}                 sleep
+//   {"waitFile": "path"}          wait until this file exists (polled; a test makes it to let the agent go on); gives up (exit 3) after
+//                                 FAKE_ACP_WAIT_LIMIT seconds (default 60, as "sleep" steps are written) or when its parent is gone
 //   {"stray": "text"}             write a non-JSON line
 //   {"bigline": bytes}            write one notification line of about this many bytes (a long padding string)
 //   {"stderr": "text"}            write to stderr
@@ -49,6 +51,7 @@ func nextMessage() -> [String: Any]? {
     return nil
 }
 
+let startParent = getppid()
 var lastID: Any?
 for raw in scriptText.split(separator: "\n") {
     let line = raw.trimmingCharacters(in: .whitespaces)
@@ -73,6 +76,14 @@ for raw in scriptText.split(separator: "\n") {
         }
     } else if let ms = step["sleep"] as? Double {
         usleep(UInt32(ms * 1000))
+    } else if let path = step["waitFile"] as? String {
+        // Bounded, and gone with its parent: a test that failed before it made the file must not leave this process polling.
+        let limit = env["FAKE_ACP_WAIT_LIMIT"].flatMap(Double.init) ?? 60
+        let deadline = Date().addingTimeInterval(limit)
+        while !FileManager.default.fileExists(atPath: path) {
+            if getppid() != startParent || getppid() == 1 || Date() > deadline { exit(3) }
+            usleep(20_000)
+        }
     } else if let text = step["stray"] as? String {
         write(text)
     } else if let n = step["bigline"] as? Int {

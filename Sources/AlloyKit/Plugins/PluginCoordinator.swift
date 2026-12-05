@@ -18,6 +18,7 @@ private enum HostCommand: Sendable {
     case activate(String, ActivationReason, reply: (@Sendable (Bool) -> Void)?)
     case notify([String], String, JSONValue?)
     case workspace(URL?)
+    case refuseLaunches(String?)
     case setPanelOpen(String, Bool)
     case forgetDecorations(plugin: String?, uri: String)
     case stop(String)
@@ -127,6 +128,12 @@ public final class PluginCoordinator {
     private var startupNoted = false
     private var startupRan = false
     private var staleCleaned = false
+    /// The catalog was scanned for a remote project, with interpreters unresolved; a local project rescans it.
+    private(set) var scannedWithoutInterpreters = false
+    /// Bumped by each scan; only the latest one is adopted.
+    private var scanGeneration = 0
+    /// How many catalogs were adopted (tests wait on it).
+    private(set) var catalogAdoptions = 0
     /// False while Alloy cannot run scripted plugins end to end; then a plugin with `main` is listed but stays off.
     public let scriptedPluginsSupported: Bool
     /// What stands in for the platform's sandbox backend (a test passes its own; production leaves `.none`).
@@ -145,6 +152,7 @@ public final class PluginCoordinator {
                 clock: any AutosaveClock = SystemAutosaveClock(), probe: any PluginProcessProbe = LiveProcessProbe(),
                 limits: PluginLimits = PluginLimits(), scriptedPluginsSupported: Bool = false,
                 secrets: any AgentSecretStore = UnavailableSecretStore(),
+                // host-local: app-local: the plugin catalog and HOME of installed plugins are this Mac's, never a host's
                 home: String = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory(),
                 sandbox: PluginSandboxOverride = .none) {
         self.sandbox = sandbox
@@ -212,8 +220,24 @@ public final class PluginCoordinator {
             guard let self, let workspace, self.workspace === workspace else { return }
             await self.shutdown()
         }
+        hostPump?.commands.yield(.refuseLaunches(Self.launchRefusal(for: workspace)))
         if let previous, previous !== workspace { hostPump?.commands.yield(.workspace(workspace.projectRoot)) }
+        // A local project after a remote one in this process: its plugins may launch, so the catalog is scanned again with
+        // interpreters looked up, and nothing applies from the unresolved one meanwhile.
+        let rescanForLocal = scannedWithoutInterpreters && Self.launchRefusal(for: workspace) == nil
+        if rescanForLocal {
+            catalog = [:]
+            // The start-up hook waits for the resolved catalog, and runs for this project even if the remote one noted it.
+            scanned = false
+            startupRan = false
+        }
         recompute()
+        if rescanForLocal {
+            Task { [weak self] in
+                await self?.rescan()
+                self?.startScriptedOnStartup()
+            }
+        }
     }
 
     /// Scans the plugin folder off the main actor, then applies.
@@ -338,6 +362,7 @@ public final class PluginCoordinator {
                     reply?(ok)
                 case .notify(let ids, let method, let params): await host.notify(ids, method, params)
                 case .workspace(let root): await host.setWorkspace(root: root)
+                case .refuseLaunches(let reason): await host.refuseLaunches(reason)
                 case .setPanelOpen(let id, let open): await host.setPanelOpen(id, open)
                 case .forgetDecorations(let plugin, let uri): await host.forgetDecorations(plugin: plugin, uri: uri)
                 case .stop(let id): await host.stop(id)
@@ -353,8 +378,14 @@ public final class PluginCoordinator {
         let events = Task { @MainActor [weak self] in
             for await event in host.events { self?.handle(event) }
         }
+        commands.yield(.refuseLaunches(workspace.flatMap(Self.launchRefusal(for:))))
         commands.yield(.workspace(workspace?.projectRoot))
         return HostPump(host: host, commands: commands, pump: pump, events: events)
+    }
+
+    /// Why no plugin process may start for `workspace`'s project: one on another host has none (plugin processes do not run on the host yet).
+    static func launchRefusal(for workspace: Workspace) -> String? {
+        !workspace.remoteToolsOff ? nil : RemoteFeatureRefused.pluginProcesses.errorDescription
     }
 
     private nonisolated static func environment(pathDirs: [String], home: String) -> [String: String] {
@@ -402,17 +433,40 @@ public final class PluginCoordinator {
 
     private func rescan() async {
         let directory = paths.plugins, pathDirs = pathDirs
-        adopt(catalog: await Task.detached {
+        // A process that hosts a remote project launches no plugin process (they do not run on the host yet), so it never asks the login shell
+        // for PATH: interpreters stay unresolved and the manifests' declarative parts (themes, settings, servers) load.
+        let resolves = !hostsRemoteProject
+        scanGeneration += 1
+        let generation = scanGeneration
+        let entries = await Task.detached {
             // The login-shell PATH lookup can block, so it stays off the main actor and is skipped with no plugins.
+            // host-local: app-local: the plugin catalog and HOME of installed plugins are this Mac's, never a host's
             let contents = ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []).filter { !$0.hasPrefix(".") }
-            return PluginCatalog.scan(directory, pathDirs: contents.isEmpty ? [] : pathDirs())
-        }.value)
+            return PluginCatalog.scan(directory, pathDirs: contents.isEmpty || !resolves ? [] : pathDirs(), resolvesInterpreters: resolves)
+        }.value
+        // A scan that a newer one overtook (an unresolved one finishing after the local rescan began) is dropped.
+        guard generation == scanGeneration else { return }
+        // An unresolved scan that lands after a local project was bound: that project's plugins may launch, so scan again.
+        if !resolves, !hostsRemoteProject {
+            await rescan()
+            return
+        }
+        scannedWithoutInterpreters = !resolves
+        adopt(catalog: entries)
+    }
+
+    /// Whether this process hosts a remote project: the bound workspace is on another host or, before one is bound, the
+    /// window opens one (`CommandCenter.remote`, set before the plugins activate).
+    var hostsRemoteProject: Bool {
+        if let workspace { return Self.launchRefusal(for: workspace) != nil }
+        return center?.remote != nil
     }
 
     /// Uses `entries` as the installed-folder catalog and applies (also lets a test set up without awaiting).
     func adopt(catalog entries: [PluginCatalogEntry]) {
         catalog = Dictionary(entries.map { ($0.folderName, $0) }, uniquingKeysWith: { a, _ in a })
         scanned = true
+        catalogAdoptions += 1
         appliedThemeFiles = nil  // the files on disk may have changed under the same names
         backfillCommandHashes()
         recompute()
@@ -732,6 +786,7 @@ public final class PluginCoordinator {
             }
             if !m.contributes.taskCommands.isEmpty { taskSpecs[id] = m.contributes.taskCommands }
             for ref in m.contributes.themes {
+                // host-local: plugin theme files live in this Mac's plugin folders
                 themeFiles.append((id, entry.folder.appendingPathComponent(ref.path)))
             }
             for sid in m.contributes.languageServers.keys.sorted() {
@@ -781,6 +836,12 @@ public final class PluginCoordinator {
     private func applyScripted(_ configs: [PluginRuntimeConfig]) {
         scriptedOrder = configs.map(\.manifest.id)
         if configs.isEmpty { retire(); return }
+        // A project on another host runs no plugin process (they do not run on the host yet): no host, so no login-shell probe and no spawn; each
+        // plugin's row says why (`row`).
+        if let workspace, Self.launchRefusal(for: workspace) != nil {
+            retire()
+            return
+        }
         let next = Dictionary(configs.map { ($0.manifest.id, $0) }, uniquingKeysWith: { a, _ in a })
         if hostPump == nil { hostPump = makeHostPump() }
         guard next != appliedConfigs, let commands = hostPump?.commands else { return }
@@ -841,6 +902,8 @@ public final class PluginCoordinator {
                 state = .disabled
             } else if !missing.isEmpty || !commandsApproved(setting, m) {
                 state = .needsPermissions(missing)
+            } else if m.isScripted, let refusal = workspace.flatMap(Self.launchRefusal(for:)) {
+                state = .failedToStart(refusal)  // a remote project runs no plugin process (they do not run on the host yet)
             } else if m.isScripted {
                 state = Self.rowStatus(runStates[id])
             } else {

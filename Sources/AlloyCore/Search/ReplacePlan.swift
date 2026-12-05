@@ -105,16 +105,16 @@ public struct ReplacePlan: Sendable {
     }
 }
 
-public enum ReplaceOutcome: Sendable, Equatable {
+public enum ReplaceFileOutcome: Sendable, Equatable {
     case applied(edits: Int)
     case skipped(reason: String)
 }
 
 public struct ReplaceReport {
     public var group: UUID
-    public var perFile: [(path: String, outcome: ReplaceOutcome)]
+    public var perFile: [(path: String, outcome: ReplaceFileOutcome)]
 
-    public init(group: UUID, perFile: [(path: String, outcome: ReplaceOutcome)] = []) {
+    public init(group: UUID, perFile: [(path: String, outcome: ReplaceFileOutcome)] = []) {
         self.group = group
         self.perFile = perFile
     }

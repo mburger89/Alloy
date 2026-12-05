@@ -234,8 +234,7 @@ public final class SearchModel {
     private func execute(_ ticket: Int) async {
         guard let workspace else { return }
         if workspace.fileIndexStale {
-            workspace.fileIndexStale = false
-            await workspace.fileIndex.refresh()
+            _ = await workspace.refreshFileIndexIfStale()
             guard ticket == generation else { return }
         }
         let paths = await workspace.fileIndex.paths()
@@ -244,11 +243,17 @@ public final class SearchModel {
         indexTruncated = truncated
         var overlays: [String: CodeSnapshot] = [:]
         for doc in workspace.documents.values where !doc.isUntitled { overlays[doc.path] = doc.buffer.snapshot() }
-        let engine = SearchEngine(root: workspace.projectRoot, limits: limits)
-        await engine.setScanGate(scanGate)
-        let stream = await engine.run(query, paths: paths, indexTruncated: truncated, overlays: overlays,
+        let stream: AsyncStream<SearchBatch>
+        if workspace.host.fs.isLocal {
+            let engine = SearchEngine(root: workspace.projectRoot, fs: workspace.host.fs, limits: limits)
+            await engine.setScanGate(scanGate)
+            stream = await engine.run(query, paths: paths, indexTruncated: truncated, overlays: overlays,
                                       extraExclude: workspace.settings.searchExcludes,
                                       maxResults: workspace.settings.searchMaxResults)
+        } else {
+            stream = workspace.remoteSearch(query, paths: paths, indexTruncated: truncated, overlays: overlays,
+                                            limits: limits, scanGate: scanGate)
+        }
         for await batch in stream {
             guard ticket == generation, !Task.isCancelled else { return }
             if !batch.files.isEmpty {
@@ -361,9 +366,10 @@ public final class SearchModel {
 
     // MARK: Replace
 
-    /// Replace needs a finished, current result set for the query as typed.
+    /// Replace needs a finished, current result set for the query as typed, and a window that may write (not a remote
+    /// one offline or taken over).
     public var canReplace: Bool {
-        !isRunning && !isStale && !isStopped && !isReplacing && error == nil && facts != nil && !queryDirty
+        workspace?.remoteReadOnlyReason == nil && !isRunning && !isStale && !isStopped && !isReplacing && error == nil && facts != nil && !queryDirty
             && !groups.isEmpty && review == nil
     }
 

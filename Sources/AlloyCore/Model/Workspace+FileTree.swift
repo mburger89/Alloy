@@ -40,7 +40,11 @@ extension Workspace {
         let path = relativeEventPath(eventPath) ?? eventPath
         if path.split(separator: "/").contains(where: { FileIndex.skippedDirectories.contains(String($0)) }) { return false }
         let parent = FileTreeSnapshot.parentPath(path)
-        if fileTree.snapshot.children(of: parent).contains(where: { $0.path == path && !$0.isFolder }),
+        // The existence check is a synchronous stat, possible only on this Mac. Another host's event is taken as a
+        // change: the debounced rescan that follows is what lists the files, through the host.
+        if host.id == .local,
+           fileTree.snapshot.children(of: parent).contains(where: { $0.path == path && !$0.isFolder }),
+           // host-local: guarded by host.id == .local (a project on another host takes the host branch)
            FileManager.default.fileExists(atPath: projectRoot.appendingPathComponent(path).path) { return false }
         return true
     }
@@ -64,7 +68,13 @@ extension Workspace {
         fileTreeRefreshCount += 1
         updateFileTreeMarks()
         fileIndexStale = false
-        await fileIndex.refresh()
+        if host.id == .local {
+            await fileIndex.refresh()
+        } else if !(await refreshFileIndex()) {
+            // The host could not be used: the tree keeps what it shows, and the reconnect rescans.
+            fileIndexStale = true
+            return
+        }
         let paths = await fileIndex.paths(), truncated = await fileIndex.isTruncated
         await fileTree.update(paths: paths, truncated: truncated)
     }

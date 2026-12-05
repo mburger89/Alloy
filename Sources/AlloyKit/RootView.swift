@@ -1,4 +1,5 @@
 import AlloyCore
+import AlloyTerminal
 import Foundation
 import MetalUI
 
@@ -127,16 +128,19 @@ struct AlloyScreen: Component {
         self.workspace = workspace; self.themes = themes; self.updates = updates; self.center = center
         if workspace.onAddAgent == nil { workspace.onAddAgent = { [weak center] in _ = center?.registry.run(id: "app.settings") } }
         _splitStore = State(wrappedValue: UIStateSplitStore(workspace: workspace))
-        _terminal = State(wrappedValue: terminal ?? TerminalPanelStore(workspace: workspace))
+        _terminal = State(wrappedValue: terminal ?? TerminalPanelStore.forWindow(workspace: workspace))
     }
 
     var content: some ElementGroup {
         let _ = BodyProbe.hit("AlloyScreen")
         let workspace = workspace, quickOpen = center.quickOpen
         let style = themes?.style ?? .defaults
+        // A remote project's window: its connection, banner, badge and title. Nil for a local project.
+        let remote = center.remote.flatMap { $0.workspace === workspace ? $0 : nil }
         ZStack {
             VStack(spacing: 0) {
-                TitleIsland(workspace: workspace, quickOpen: quickOpen, style: style).equatable()
+                TitleIsland(workspace: workspace, quickOpen: quickOpen, style: style, hostAlias: remote?.alias).equatable()
+                if let remote { RemoteBanner(remote: remote, style: style).equatable() }
                 switch workspace.mode {
                 case .chat:
                     IslandRow(workspace: workspace, store: store, panel: panel, quickOpen: quickOpen, keymap: center.registry.keymap, themes: themes,
@@ -153,6 +157,7 @@ struct AlloyScreen: Component {
             GlobalKeys(workspace: workspace, registry: center.registry).equatable()
             HeldReconciler(workspace: workspace, panel: panel, quickOpen: quickOpen).equatable()
             PaletteLayer(model: center.palette, titleBandHeight: style.titleBandHeight).equatable()
+            if let remote { RemoteWindowChrome(remote: remote).equatable() }
         }
     }
 }

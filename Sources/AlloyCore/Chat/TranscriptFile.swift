@@ -8,15 +8,22 @@ public enum TranscriptFile {
     /// (the CLI uses the real path, so `/tmp` is `/private/tmp`).
     public static func url(cliSessionID: String, projectRoot: URL, home: URL) -> URL {
         // realpath, not resolvingSymlinksInPath: Foundation strips /private (/private/tmp/x -> /tmp/x), the CLI does not.
+        // host-local: local twin of url(cliSessionID:realProjectPath:home:); a remote project passes the host's real path
         let real = NotePath.realPath(projectRoot.path) ?? projectRoot.resolvingSymlinksInPath().path
+        return url(cliSessionID: cliSessionID, realProjectPath: real, home: home)
+    }
+
+    /// As `url(cliSessionID:projectRoot:home:)`, for a project on another host: its real path (from `fs.realpath`) and
+    /// that machine's home, since the transcript lives where the agent runs.
+    public static func url(cliSessionID: String, realProjectPath real: String, home: URL) -> URL {
         let slug = String(decoding: real.utf16.map { u -> UInt16 in
             switch u {
             case 0x30...0x39, 0x41...0x5A, 0x61...0x7A: return u
             default: return 0x2D
             }
         }, as: UTF16.self)
-        return home.appendingPathComponent(".claude").appendingPathComponent("projects")
-            .appendingPathComponent(slug).appendingPathComponent("\(cliSessionID).jsonl")
+        return home.appendingHostPath(".claude", isDirectory: true).appendingHostPath("projects", isDirectory: true)
+            .appendingHostPath(slug, isDirectory: true).appendingHostPath("\(cliSessionID).jsonl")
     }
 
     /// Maps transcript records to the messages the live stream would have given. See `forEachMessage`.

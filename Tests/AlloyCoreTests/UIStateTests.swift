@@ -17,6 +17,19 @@ import Testing
         try json.write(to: e.ws.uiStateURL, atomically: true, encoding: .utf8)
     }
 
+    /// U2: the shells a window closed but could not hang up are saved with it, tolerantly read, and capped.
+    @Test func pendingKillsRoundTripAndAreTolerant() throws {
+        let ids = (0 ..< 3).map { _ in UUID() }
+        let state = UIState(terminalPendingKills: ids)
+        let again = try JSONDecoder().decode(UIState.self, from: JSONEncoder().encode(state))
+        #expect(again.terminalPendingKills == ids)
+        #expect(try JSONDecoder().decode(UIState.self, from: Data(#"{"version":1}"#.utf8)).terminalPendingKills.isEmpty)
+        #expect(try JSONDecoder().decode(UIState.self, from: Data(#"{"version":1,"terminalPendingKills":"x"}"#.utf8)).terminalPendingKills.isEmpty)
+        let many = UIState(terminalPendingKills: (0 ..< UIState.pendingKillLimit + 10).map { _ in UUID() })
+        #expect(try JSONDecoder().decode(UIState.self, from: JSONEncoder().encode(many)).terminalPendingKills.count == UIState.pendingKillLimit)
+        #expect(!String(decoding: try JSONEncoder().encode(UIState()), as: UTF8.self).contains("terminalPendingKills"))
+    }
+
     @Test func noFileMeansChatMode() async {
         let e = Env(); defer { e.cleanup() }
         await e.ws.restoreUIState()

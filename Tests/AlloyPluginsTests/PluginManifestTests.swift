@@ -130,6 +130,18 @@ struct PluginManifestTests {
         #expect(failure(load(#""main":{"command":"node"}"#, pathDirs: [t.root.path])) == .mainNotFoundOnPath("node"))
     }
 
+    @Test func bareInterpreterLeftUnresolvedWhenNotResolving() throws {
+        // A remote project's process launches no plugin: the interpreter is not looked up, the rest still validates.
+        let dir = t.plugin("dev.example.tool", manifest: manifest(#""main":{"command":"node","args":["main.js"]}"#))
+        let m = try PluginManifestLoader.load(folder: dir, pathDirs: [], resolvesInterpreters: false).get()
+        #expect(m.main?.command == "node" && m.main?.args == ["main.js"])
+        // Every rule for a path in the folder still holds.
+        let outside = t.plugin("dev.example.out", manifest: manifest(#""main":{"command":"../x"}"#, id: "dev.example.out"))
+        #expect(failure(PluginManifestLoader.load(folder: outside, pathDirs: [], resolvesInterpreters: false)) == .mainOutsideFolder)
+        let missing = t.plugin("dev.example.miss", manifest: manifest(#""main":{"command":"./main.py"}"#, id: "dev.example.miss"))
+        #expect(failure(PluginManifestLoader.load(folder: missing, pathDirs: [], resolvesInterpreters: false)) == .mainMissing)
+    }
+
     @Test func commandsWithoutMainNeedMain() {
         #expect(failure(load(#""contributes":{"commands":[{"id":"a","title":"A"}]}"#)) == .needsMain("commands"))
     }

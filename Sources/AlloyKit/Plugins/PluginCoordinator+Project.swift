@@ -24,17 +24,32 @@ extension PluginCoordinator {
             return .failure(JSONRPCError(code: -32602, message: "path required"))
         }
         let target: URL
-        switch workspace.pluginResolve(path) {
+        switch await workspace.pluginResolveOnHost(path) {
         case .failure(let refusal): return failure(-32010, "read refused", reason: refusal.rawValue)
         case .success(let resolved): target = resolved.url
         }
         let limit = Self.maxReadBytes
+        let host = workspace.host
+        if host.id != .local {
+            // A remote project's file is read by the host; this Mac's disk has nothing at that path.
+            let fs = host.fs
+            guard await fs.kind(target) == .file, let stamp = await fs.stamp(target) else {
+                return failure(-32012, "cannot read", reason: "missing")
+            }
+            if stamp.size > limit { return failure(-32012, "cannot read", reason: "tooLarge") }
+            guard let data = try? await fs.read(target, limit: limit) else { return failure(-32012, "cannot read", reason: "missing") }
+            guard let text = String(data: data, encoding: .utf8) else { return failure(-32012, "cannot read", reason: "binary") }
+            return .success(.object(["text": .string(text)]))
+        }
         let outcome = await Task.detached { () -> ReadOutcome in
             // Regular files only (a link to one is followed): a FIFO or device would block this thread on open.
+            // host-local: guarded by host.id != .local above: only a local project reaches this local read/write
             let resolved = target.resolvingSymlinksInPath()
+            // host-local: guarded by host.id != .local above: only a local project reaches this local read/write
             guard let attributes = try? FileManager.default.attributesOfItem(atPath: resolved.path),
                   (attributes[.type] as? FileAttributeType) == .typeRegular else { return .unreadable("missing") }
             if ((attributes[.size] as? NSNumber)?.intValue ?? 0) > limit { return .unreadable("tooLarge") }
+            // host-local: guarded by host.id != .local above: only a local project reaches this local read/write
             guard let data = try? Data(contentsOf: target) else { return .unreadable("missing") }
             guard let text = String(data: data, encoding: .utf8) else { return .unreadable("binary") }
             return .text(text)
@@ -49,12 +64,25 @@ extension PluginCoordinator {
         guard let workspace, let path = pathParameter(params), let text = params?["text"]?.stringValue else {
             return .failure(JSONRPCError(code: -32602, message: "path and text required"))
         }
-        if let refusal = workspace.pluginWriteRefusal(for: path) { return failure(-32010, "write refused", reason: refusal.rawValue) }
-        guard case .success(let resolved) = workspace.pluginResolve(path) else { return failure(-32010, "write refused", reason: "outsideProject") }
+        if let refusal = await workspace.pluginWriteRefusalOnHost(for: path) { return failure(-32010, "write refused", reason: refusal.rawValue) }
+        guard case .success(let resolved) = await workspace.pluginResolveOnHost(path) else { return failure(-32010, "write refused", reason: "outsideProject") }
         let target = resolved.url
+        let host = workspace.host
+        if host.id != .local {
+            // Asked again after the resolve's awaits: the link may have dropped meanwhile.
+            if workspace.remoteReadOnlyReason != nil { return failure(-32010, "write refused", reason: PluginWriteRefusal.readOnly.rawValue) }
+            do {
+                try await workspace.hostCall(epoch: workspace.remoteEpoch) {
+                    try await Workspace.writeStoreFile(Data(text.utf8), to: target, host: host)
+                }
+                return .success(.object([:]))
+            } catch { return failure(-32012, "cannot write", reason: "writeFailed") }
+        }
         let wrote = await Task.detached { () -> Bool in
             do {
+                // host-local: guarded by host.id != .local above: only a local project reaches this local read/write
                 try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                // host-local: guarded by host.id != .local above: only a local project reaches this local read/write
                 try Data(text.utf8).write(to: target, options: .atomic)
                 return true
             } catch { return false }
@@ -66,7 +94,8 @@ extension PluginCoordinator {
     private func store() -> PluginStateStore? {
         guard let workspace else { return nil }
         if let stateStore, stateStoreWorkspace == ObjectIdentifier(workspace) { return stateStore }
-        let created = PluginStateStore(directory: workspace.projectStoreDirectory.appendingPathComponent("plugin-state", isDirectory: true),
+        // host-local: plugin state is app-local (localStoreDirectory)
+        let created = PluginStateStore(directory: workspace.localStoreDirectory.appendingPathComponent("plugin-state", isDirectory: true),
                                        limits: limits, clock: clock)
         stateStore = created
         stateStoreWorkspace = ObjectIdentifier(workspace)

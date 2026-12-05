@@ -160,11 +160,27 @@ public struct FileLedger: Codable, Sendable, Equatable {
 
     /// The one core path: line-diff the visible text against `newText`, character-diff each changed
     /// region and apply the resulting operations to the fragments.
+    /// Records `rec`'s change again on this ledger (a late store load merging what memory recorded): its hunks applied
+    /// to the current text, under its id unless this ledger already has that id. False when the hunks do not apply.
+    mutating func replay(_ rec: EditRecord) -> Bool {
+        var tl = TextLines(history.visibleText)
+        guard let patched = try? Patch.apply(rec.hunks, to: tl.lines) else { return false }
+        if tl.lines.isEmpty { tl.hasTrailingNewline = true }
+        tl.lines = patched
+        return record(rec.author, to: tl.text, hunks: rec.hunks, toolUseID: rec.toolUseID, date: rec.date, group: rec.group,
+                      id: rec.id) != nil
+    }
+
+    /// A merge's single edit bringing the text to `newText`, under `id` when this ledger does not have it yet.
+    mutating func recordMerged(author: Author, newText: String, toolUseID: String?, date: Date, group: UUID?, id: UUID?) {
+        _ = record(author, to: newText, hunks: nil, toolUseID: toolUseID, date: date, group: group, id: id)
+    }
+
     private mutating func record(_ author: Author, to newText: String, hunks: [PatchHunk]?,
-                                 toolUseID: String?, date: Date, group: UUID? = nil) -> EditRecord? {
+                                 toolUseID: String?, date: Date, group: UUID? = nil, id wanted: UUID? = nil) -> EditRecord? {
         let old = history.visibleText
         guard !TextDiff.same(old, newText) else { return nil }
-        let id = UUID()
+        let id = wanted.flatMap { w in edits.contains { $0.id == w } || history.seq(of: w) >= 0 ? nil : w } ?? UUID()
         history.register(id)
         history.apply(TextDiff.ops(old: old, new: newText), as: id)
         let rec = EditRecord(id: id, author: author, path: path, date: date, toolUseID: toolUseID,

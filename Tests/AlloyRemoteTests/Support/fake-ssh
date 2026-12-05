@@ -1,0 +1,69 @@
+#!/bin/sh
+# A stand-in for /usr/bin/ssh in tests: ignores ssh options, takes the alias, and runs the remote command with `sh -c`
+# locally, with HOME=$FAKE_SSH_HOME. It never touches the real ~/.ssh.
+#   FAKE_SSH_LOG=<file>      appends one line per invocation: <alias> TAB <remote command>
+#   FAKE_SSH_FAIL=auth|hostkey|hostkeychanged|unreachable|garbage   prints what real ssh -o BatchMode=yes would and exits
+#                            (255; garbage prints a non-handshake line and exits 0)
+#   FAKE_SSH_UNAME=<text>    what `uname` prints
+#   FAKE_SSH_SLEEP=<secs>    sleeps instead of running the command (never reads stdin); with FAKE_SSH_SLEEP_MATCH=<text>
+#                            only for commands containing that text
+#   FAKE_SSH_REPLY=<line>    prints that line (a handshake reply) and then sleeps FAKE_SSH_AFTER (default 30) s, never reading
+#   FAKE_SSH_LINGER=<secs>   after an upload (`cat >`) has been read and stored, waits this long before exiting
+#   FAKE_SSH_PIDFILE=<file>  receives this process's pid (the exec'd remote command keeps it)
+#   FAKE_SSH_GATE=<file>     before running the command (after the pid is recorded), waits until <file> exists (at most 10 s)
+#   FAKE_SSH_CORRUPT=1       appends a byte to anything piped into `cat >` (an upload that arrives damaged)
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) shift 2 ;;
+    --) shift; break ;;
+    -*) shift ;;
+    *) break ;;
+  esac
+done
+alias_="$1"; shift
+cmd="$*"
+[ -n "$FAKE_SSH_LOG" ] && printf '%s\t%s\n' "$alias_" "$cmd" >> "$FAKE_SSH_LOG"
+case "$FAKE_SSH_FAIL" in
+  auth) echo "$alias_: Permission denied (publickey)." >&2; exit 255 ;;
+  hostkey) echo "Host key verification failed." >&2; exit 255 ;;
+  hostkeychanged)
+    echo "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@" >&2
+    echo "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @" >&2
+    echo "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@" >&2
+    echo "The fingerprint for the ED25519 key sent by the remote host is" >&2
+    echo "SHA256:abc123fingerprint." >&2
+    echo "Host key verification failed." >&2; exit 255 ;;
+  unreachable) echo "ssh: Could not resolve hostname $alias_: nodename nor servname provided, or not known" >&2; exit 255 ;;
+  garbage) echo "this is not a handshake"; exit 0 ;;
+esac
+[ -n "$FAKE_SSH_PIDFILE" ] && echo $$ > "$FAKE_SSH_PIDFILE"
+if [ -n "$FAKE_SSH_GATE" ]; then
+  n=0
+  while [ ! -e "$FAKE_SSH_GATE" ] && [ $n -lt 500 ]; do sleep 0.02; n=$((n+1)); done
+fi
+if [ -n "$FAKE_SSH_REPLY" ]; then
+  printf '%s\n' "$FAKE_SSH_REPLY"
+  exec sleep "${FAKE_SSH_AFTER:-30}"
+fi
+if [ -n "$FAKE_SSH_SLEEP" ]; then
+  case "$cmd" in *"$FAKE_SSH_SLEEP_MATCH"*) exec sleep "$FAKE_SSH_SLEEP" ;; esac
+fi
+export HOME="$FAKE_SSH_HOME"
+if [ -n "$FAKE_SSH_UNAME" ]; then
+  shim="$(dirname "$0")/uname-shim"
+  mkdir -p "$shim"
+  printf '#!/bin/sh\necho "$FAKE_SSH_UNAME"\n' > "$shim/uname"
+  chmod +x "$shim/uname"
+  export PATH="$shim:$PATH"
+fi
+if [ -n "$FAKE_SSH_LINGER" ]; then
+  case "$cmd" in
+    *"cat >"*) sh -c "$cmd"; rc=$?; sleep "$FAKE_SSH_LINGER"; exit $rc ;;
+  esac
+fi
+if [ "$FAKE_SSH_CORRUPT" = 1 ]; then
+  case "$cmd" in
+    *"cat >"*) { cat; printf X; } | sh -c "$cmd"; exit $? ;;
+  esac
+fi
+exec sh -c "$cmd"

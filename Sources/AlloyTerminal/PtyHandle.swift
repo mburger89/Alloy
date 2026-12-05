@@ -29,6 +29,10 @@ public protocol PtyHandle: AnyObject, Sendable {
     /// Reads into `into`: bytes read, 0 when nothing is available now, -1 at end of file.
     func read(into: UnsafeMutableRawBufferPointer) -> Int
     func write(_ bytes: [UInt8])
+    /// `write` that calls `completion` once, in write order, never inside this call, when the bytes have been accepted (or
+    /// dropped because the pty closed). A child that does not read holds the completions back: that is the back-pressure a
+    /// daemon uses to stop reading client input.
+    func write(_ bytes: [UInt8], completion: @escaping @Sendable () -> Void)
     func resize(cols: Int, rows: Int)
     func signalGroup(_ signal: PseudoTerminal.Signal)
     func foregroundProcessGroup() -> Int32?

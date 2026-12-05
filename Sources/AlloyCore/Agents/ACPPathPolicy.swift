@@ -20,8 +20,21 @@ public struct ACPPathPolicy: Sendable {
     public let realRoot: String
 
     public init(root: URL) {
+        // host-local: local policy (init(root:) and the sync resolve); a remote project's policy comes from make(root:fs:) and resolve(_:fs:)
         self.root = root.standardizedFileURL
+        // host-local: local policy (init(root:) and the sync resolve); a remote project's policy comes from make(root:fs:) and resolve(_:fs:)
         self.realRoot = Self.realPath(root.path) ?? root.standardizedFileURL.path
+    }
+
+    /// A policy whose root was resolved by `realRoot`, for a project on a host whose files are not this Mac's.
+    public init(root: URL, realRoot: String) {
+        self.root = root.standardized
+        self.realRoot = realRoot
+    }
+
+    /// The policy for a project on `fs`: the root's real path is asked of the host.
+    public static func make(root: URL, fs: any HostFileSystem) async -> ACPPathPolicy {
+        ACPPathPolicy(root: root, realRoot: await fs.realpath(root.standardized).path)
     }
 
     /// Directories whose contents change what runs on the machine or how tools behave; any path with one of these as
@@ -42,13 +55,22 @@ public struct ACPPathPolicy: Sendable {
         let lexical = Self.lexical(path.hasPrefix("/") ? path : root.path + "/" + path)
         guard let real = Self.resolveExisting(lexical) else { return .failure(.outsideProject) }
         guard Self.isInside(real, root: realRoot) || Self.isInside(real, root: root.path) else { return .failure(.outsideProject) }
-        return .success(URL(fileURLWithPath: real))
+        return .success(URL(filePath: real, directoryHint: .notDirectory))
+    }
+
+    /// As `resolve(_:)`, with the symlink lookups asked of `fs` (the project's host).
+    public func resolve(_ path: String, fs: any HostFileSystem) async -> Result<URL, ACPPathError> {
+        guard !path.isEmpty, !path.contains("\0") else { return .failure(.empty) }
+        let lexical = Self.lexical(path.hasPrefix("/") ? path : root.path + "/" + path)
+        guard let real = await Self.resolveExisting(lexical, fs: fs) else { return .failure(.outsideProject) }
+        guard Self.isInside(real, root: realRoot) || Self.isInside(real, root: root.path) else { return .failure(.outsideProject) }
+        return .success(URL(filePath: real, directoryHint: .notDirectory))
     }
 
     /// The path with `.` and `..` resolved without looking at the disk, as a URL (for the protected check of the
     /// name the agent used, before symlinks).
     public func lexicalURL(_ path: String) -> URL {
-        URL(fileURLWithPath: Self.lexical(path.hasPrefix("/") ? path : root.path + "/" + path))
+        URL(filePath: Self.lexical(path.hasPrefix("/") ? path : root.path + "/" + path), directoryHint: .notDirectory)
     }
 
     /// Whether writing `url` needs the user's approval. Judges the components below the project root, so a project
@@ -93,24 +115,44 @@ public struct ACPPathPolicy: Sendable {
     private static func resolveExisting(_ lexical: String) -> String? {
         var existing = lexical
         var tail: [String] = []
+        // host-local: sync local twin of resolve(_:fs:); a remote project's policy takes the host variant
         while !FileManager.default.fileExists(atPath: existing) && lstatExists(existing) == false {
             guard existing != "/" else { break }
             tail.insert((existing as NSString).lastPathComponent, at: 0)
             existing = (existing as NSString).deletingLastPathComponent
             if existing.isEmpty { existing = "/" }
         }
+        // host-local: local policy (init(root:) and the sync resolve); a remote project's policy comes from make(root:fs:) and resolve(_:fs:)
         guard let real = realPath(existing) else { return nil }
+        return tail.isEmpty ? real : (real == "/" ? "" : real) + "/" + tail.joined(separator: "/")
+    }
+
+    /// `resolveExisting` through a host: the deepest ancestor that exists (a dangling link counts) is resolved by `fs`.
+    private static func resolveExisting(_ lexical: String, fs: any HostFileSystem) async -> String? {
+        var existing = lexical
+        var tail: [String] = []
+        while await fs.stamp(URL(filePath: existing, directoryHint: .notDirectory)) == nil, await fs.lstamp(URL(filePath: existing, directoryHint: .notDirectory)) == nil {
+            guard existing != "/" else { break }
+            tail.insert((existing as NSString).lastPathComponent, at: 0)
+            existing = (existing as NSString).deletingLastPathComponent
+            if existing.isEmpty { existing = "/" }
+        }
+        // Only a link is left (dangling or looping): `realpath` would hand the input back, so it is refused like the sync lookup.
+        guard await fs.stamp(URL(filePath: existing, directoryHint: .notDirectory)) != nil else { return nil }
+        let real = await fs.realpath(URL(filePath: existing, directoryHint: .notDirectory)).path
         return tail.isEmpty ? real : (real == "/" ? "" : real) + "/" + tail.joined(separator: "/")
     }
 
     /// True when the path exists as a link, even a dangling one (`fileExists` follows links).
     private static func lstatExists(_ path: String) -> Bool {
         var st = stat()
+        // host-local: local policy (init(root:) and the sync resolve); a remote project's policy comes from make(root:fs:) and resolve(_:fs:)
         return lstat(path, &st) == 0
     }
 
     static func realPath(_ path: String) -> String? {
         var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+        // host-local: sync local twin of resolve(_:fs:); a remote project's policy takes the host variant
         guard realpath(path, &buffer) != nil else { return nil }
         return String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
     }

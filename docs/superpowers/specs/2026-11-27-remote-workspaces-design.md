@@ -102,8 +102,9 @@ There is one `Host` per workspace, injected into `Workspace.init` next to the ex
 App-local state stays on the laptop and never goes through the Host seam: settings, themes, plugins and their installer, the knowledge pool (SQLite), frame timing, the project picker.
 
 **Per-project store (user decision: plan for several Macs).** Today it lives at `<appSupport>/Alloy/Projects/<sha256(root)>/`. For a remote project it splits in two:
-- **Shared, on the server**, at `~/.alloy/host/projects/<sha256(server root)>/`: `sessions.json`, the ledger, claims, overlap and told files, notes, the read index and generations, plus `acp-history/`.
-  - `Workspace` still writes these files, but through `HostFileSystem`, so any Mac that attaches sees the same sessions, edit history and notes.
+- **Shared, on the server**, at `~/.alloy/host/projects/<sha256(server root)>/`: `sessions.json`, the ledger, claims, overlap and told files and generations, plus `acp-history/`.
+  - **Decision, 2026-11-28:** notes and the read index stay in the laptop-local knowledge pool (SQLite) for now, as app-local state. Whether they ever move to the server is a question for a later plan.
+  - `Workspace` still writes these files, but through `HostFileSystem`, so any Mac that attaches sees the same sessions and edit history. Notes stay per Mac for now (see the decision above).
   - Only one client is attached at a time, so there's one writer. The daemon's own while-away write log is a separate file, which the attaching client merges into the ledger.
 - **Per Mac, on the laptop**, keyed by `remote:<host-alias>:<server path>`: `ui-state.json` (tabs, panes, folds, layout). Each Mac reopens to its own layout.
 
@@ -140,7 +141,7 @@ App-local state stays on the laptop and never goes through the Host seam: settin
   - It drops every per-project cache: file index, search state, git caches, closed-stream replay rings, and the watchers. Watchers restart, and the project rescans, on the next attach.
   - It asks the allocator to hand freed memory back (`malloc_zone_pressure_relief` on macOS, `malloc_trim` on Linux).
   - It runs no timers and does no polling. It only waits on its socket.
-  - Target: under 15 MB resident and 0% CPU, measured and recorded in perf-history.
+  - Target: under 15 MB of its own memory (physical footprint, the figure Activity Monitor shows) and 0% CPU, measured and recorded in perf-history. Resident size is recorded too but is not the target: it counts clean shared system-library pages that other processes share and macOS can drop (user decision, 2026-12-01).
 - **Idle with work running and no client:** it keeps only what that work needs (its processes, bounded replay rings and pending prompts) and drops everything else, the same as above.
 - **Versions (builder-check call):**
   - The wire protocol carries a major version, separate from the app version. A newer laptop app attaches to an older daemon whenever the protocol major matches, so a Sparkle update never strands running sessions.
@@ -269,7 +270,7 @@ The research map from 2026-11-27 lists:
 - Local projects: no regression on any existing guard or perf-history metric.
 - Remote typing and drawing: identical to local, since nothing on that path crosses the network.
 - Over a LAN or Tailscale direct path, opening a file under 1 MB takes the round trip plus under 20 ms. Search results start streaming within one round trip plus engine time.
-- `alloy-host` idle with nothing running: 0% CPU and under 15 MB resident after it drops into the idle state. These are measured and recorded in perf-history.
+- `alloy-host` idle with nothing running: 0% CPU and under 15 MB physical footprint after it drops into the idle state (user decision 2026-12-01: footprint, not resident size). Both are measured and recorded in perf-history.
 - Replay rings are bounded as listed above. There's no unbounded buffering anywhere on either side.
 
 ## Review focus (failure modes most likely to bite)
@@ -295,7 +296,7 @@ The research map from 2026-11-27 lists:
 - Agents on the server use the server's own logins, and Laptop Keychain secrets aren't forwarded.
 - Language servers restart on reconnect instead of surviving it.
 - While detached, Alloy's MCP tools answer "disconnected" and agents keep going.
-- One client at a time; a second connection takes over. Shared state is on the server, so the second Mac sees the same sessions, edits and notes.
+- One client at a time; a second connection takes over. Shared state is on the server, so the second Mac sees the same sessions and edits; notes stay in each Mac's own knowledge pool for now (a later-plan question).
 - Window layout is per Mac.
 - Protocol major version: a newer app attaches to an older daemon, and the daemon only updates when idle.
 - SSH sign-in is key-based only in v1, with fail-fast dialogs.

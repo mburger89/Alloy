@@ -138,7 +138,7 @@ struct TerminalScreenTests {
     }
 
     @MainActor @Test func screenIsNilWithoutASession() {
-        let manager = TerminalManager(spawner: ScriptedPtySpawner(), settings: { TerminalSettings() },
+        let manager = TerminalManager(spawner: ScriptedPtySpawner(), fs: LocalFileSystem(), settings: { TerminalSettings() },
                                       projectRoot: NSTemporaryDirectory(), environment: ["SHELL": "/bin/sh"],
                                       home: NSTemporaryDirectory(), delegate: .init())
         let id = UUID()

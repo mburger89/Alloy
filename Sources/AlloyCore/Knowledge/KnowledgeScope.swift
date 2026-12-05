@@ -10,12 +10,19 @@ public struct KnowledgeScope: Sendable, Equatable {
     public let roots: [String]
     /// The standardized spelling each root was registered under (real or not), for lexical checks only.
     public let spellings: [String]
+    /// Whether this Mac's disk can resolve the keyed paths (a local project). A project on another host keys lexically:
+    /// nothing of it is on this disk to resolve.
+    public let resolvesOnDisk: Bool
 
     /// `known` roots are used exactly as the pool stores them (real paths, written by the windows that own them);
     /// only `ownRoot` is resolved, once.
-    public init(ownRoot: String, known: [KnownProject]) {
-        func standard(_ p: String) -> String { URL(fileURLWithPath: p).standardizedFileURL.path }
-        let own = NotePath.realPath(ownRoot) ?? ownRoot
+    public init(ownRoot: String, known: [KnownProject], resolvesOnDisk: Bool) {
+        func standard(_ p: String) -> String {
+            // host-local: this Mac's standardisation, only when the scope resolves on this Mac's disk.
+            resolvesOnDisk ? URL(fileURLWithPath: p).standardizedFileURL.path : URL.hostPath(p).standardized.path
+        }
+        // host-local: only a local project's own root is resolved on this Mac's disk; a remote one keeps its spelling.
+        let own = resolvesOnDisk ? (NotePath.realPath(ownRoot) ?? ownRoot) : standard(ownRoot)
         var all = [own], forms = [standard(ownRoot), own]
         for k in known {
             if !all.contains(k.root) { all.append(k.root) }
@@ -26,10 +33,11 @@ public struct KnowledgeScope: Sendable, Equatable {
         self.ownRoot = own
         self.roots = all
         self.spellings = forms
+        self.resolvesOnDisk = resolvesOnDisk
     }
 
     /// A scope of only the session's own project.
-    public init(ownRoot: String) { self.init(ownRoot: ownRoot, known: []) }
+    public init(ownRoot: String, resolvesOnDisk: Bool) { self.init(ownRoot: ownRoot, known: [], resolvesOnDisk: resolvesOnDisk) }
 
     /// The deepest known root that `path` is strictly under.
     private func container(of path: String) -> String? {

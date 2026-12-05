@@ -1,4 +1,5 @@
 /// One hunk of a unified diff as reported by the CLI's `structuredPatch`.
+/// Wire format: Codable is synthesized, so a field added later must be optional (an older peer's message lacks it).
 public struct PatchHunk: Codable, Sendable, Equatable {
     public var oldStart: Int
     public var oldLines: Int

@@ -25,15 +25,20 @@ extension GitCoordinator {
         guard let pending = sidebar.pendingDiscard else { return }
         sidebar.pendingDiscard = nil
         if pending.untracked {
+            if let reason = host?.remoteReadOnlyReason { panel.lastError = reason; return }
             guard let url = untrackedURL(pending.path) else { return }
-            do {
-                try FileManager.default.removeItem(at: url)
-                panel.lastError = nil
-            } catch {
-                panel.lastError = "Could not delete \(pending.path): \(error.localizedDescription)"
-            }
+            guard let workspace = host else { return }
+            let fs = workspace.host.fs, epoch = workspace.remoteEpoch
             let service = service
-            Task { await service.requestRefresh() }
+            Task { @MainActor in
+                do {
+                    try await workspace.hostCall(epoch: epoch) { try await fs.remove(url) }
+                    self.panel.lastError = nil
+                } catch {
+                    self.panel.lastError = "Could not delete \(pending.path): \(error.localizedDescription)"
+                }
+                await service.requestRefresh()
+            }
         } else {
             run { await $0.discard([pending.path]) }
         }
@@ -41,9 +46,9 @@ extension GitCoordinator {
 
     /// The file an untracked entry names, only when it lies inside the project and outside `.git`.
     private func untrackedURL(_ path: String) -> URL? {
-        guard let root = host?.projectRoot else { return nil }
-        let url = root.appendingPathComponent(path).standardizedFileURL
-        let base = root.standardizedFileURL.path + "/"
+        guard let root = host?.projectRoot, let projectHost = host?.host else { return nil }
+        let url = root.appendingHostPath(path).standardized(for: projectHost)
+        let base = root.standardized(for: projectHost).path + "/"
         guard url.path.hasPrefix(base), !url.path.dropFirst(base.count).hasPrefix(".git/") else { return nil }
         return url
     }

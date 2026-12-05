@@ -13,7 +13,7 @@ import Testing
 
     @Test func transportAppendsATurnAndItReadsBack() async throws {
         let dir = Scratch()
-        let history = ACPHistory(directory: dir.url, sessionID: UUID())
+        let history = ACPHistory(directory: dir.url, sessionID: UUID(), fs: LocalFileSystem(), writable: nil)
         let r = try await Rig.start([
             #"{"expect":"initialize"}"#, hsInitPlain, #"{"expect":"session/new"}"#, hsNew,
             #"{"expect":"session/prompt"}"#,
@@ -53,7 +53,7 @@ import Testing
 
     @Test func truncatedHistoryTailIsTolerated() throws {
         let dir = Scratch()
-        let history = ACPHistory(directory: dir.url, sessionID: UUID())
+        let history = ACPHistory(directory: dir.url, sessionID: UUID(), fs: LocalFileSystem(), writable: nil)
         history.append(ACPHistory.encode(.userEcho(text: "q", imageCount: 0, uuid: nil, isReplay: false))!)
         history.append(ACPHistory.encode(.assistantBlock(messageID: "m", block: .text("answer")))!)
         // The app died mid-write.
@@ -68,14 +68,14 @@ import Testing
 
     @Test func missingHistoryFileReadsEmpty() {
         let dir = Scratch()
-        let history = ACPHistory(directory: dir.url.appendingPathComponent("none"), sessionID: UUID())
+        let history = ACPHistory(directory: dir.url.appendingPathComponent("none"), sessionID: UUID(), fs: LocalFileSystem(), writable: nil)
         #expect(history.read().isEmpty)
         #expect(replay(history).messages.isEmpty)
     }
 
     @Test func noticesAndCompactionSurviveARoundTrip() {
         let dir = Scratch()
-        let history = ACPHistory(directory: dir.url, sessionID: UUID())
+        let history = ACPHistory(directory: dir.url, sessionID: UUID(), fs: LocalFileSystem(), writable: nil)
         for m in [InboundMessage.notice(kind: .warning, text: "careful"), .compactBoundary(preTokens: 10, postTokens: 3)] {
             history.append(ACPHistory.encode(m)!)
         }

@@ -133,8 +133,8 @@ import Testing
         try await edit(e, "a.txt", old: "one\n", new: "one\ntwo\n")
         await gitEvent(e)
         #expect(e.ws.changedFiles.map(\.path) == ["a.txt"])
-        #expect(await GitBaseline.isRepo(e.root) == false)
-        #expect(await GitBaseline.headText(root: e.root, path: "a.txt") == nil)
+        #expect(await GitBaseline.isRepo(e.root, host: LocalHost()) == false)
+        #expect(await GitBaseline.headText(root: e.root, path: "a.txt", host: LocalHost()) == nil)
     }
 
     @Test func detachedHeadWorks() async throws {
@@ -142,8 +142,8 @@ import Testing
         _ = try await editedRepo(e)
         try git(e.root, "commit", "-q", "-am", "work")
         try git(e.root, "checkout", "-q", "--detach")
-        #expect(await GitBaseline.isRepo(e.root))
-        #expect(await GitBaseline.headText(root: e.root, path: "a.txt") == "one\ntwo\n")
+        #expect(await GitBaseline.isRepo(e.root, host: LocalHost()))
+        #expect(await GitBaseline.headText(root: e.root, path: "a.txt", host: LocalHost()) == "one\ntwo\n")
         await gitEvent(e)
         #expect(e.ws.changedFiles.isEmpty)
     }

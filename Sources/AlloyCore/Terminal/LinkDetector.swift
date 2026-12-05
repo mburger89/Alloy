@@ -100,20 +100,25 @@ public enum LinkDetector {
         _ path: String,
         bases: [String],
         projectRoot: String,
-        fileExists: (String) -> Bool
+        fileExists: (String) -> Bool,
+        // host-local: default probes for a local project; a remote project's terminal passes host-backed closures
+        realPath: (String) -> String = { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }
     ) -> String? {
-        let root = URL(fileURLWithPath: projectRoot).standardized.path
+        let root = URL.hostPath(projectRoot).standardized.path
         let prefix = root.hasSuffix("/") ? root : root + "/"
         var tried = Set<String>()
         let joined: [String] = path.hasPrefix("/") ? [path] : bases.map { $0 + "/" + path }
         for raw in joined {
-            let full = URL(fileURLWithPath: raw).standardized.path
+            let full = URL.hostPath(raw).standardized.path
             guard full.hasPrefix(prefix) else { continue }
             guard tried.insert(full).inserted else { continue }
+            // host-local: default probes for a local project; a remote project's terminal passes host-backed closures
             if fileExists(full) {
                 // A symlink inside the project that points out of it is not a project file.
-                let real = URL(fileURLWithPath: full).resolvingSymlinksInPath().path
-                let realRoot = URL(fileURLWithPath: root).resolvingSymlinksInPath().path
+                // host-local: default local probe: a remote project's terminal passes host-backed closures for realPath and fileExists
+                let real = realPath(full)
+                // host-local: default local probe: a remote project's terminal passes host-backed closures for realPath and fileExists
+                let realRoot = realPath(root)
                 guard real.hasPrefix(realRoot.hasSuffix("/") ? realRoot : realRoot + "/") else { continue }
                 return String(full.dropFirst(prefix.count))
             }

@@ -156,13 +156,13 @@ import Testing
     @Test func gitHeadTreatsNonRepoAndUntrackedAsNil() async throws {
         let e = Env(); defer { e.cleanup() }
         e.write("a.txt", "x\n")
-        #expect(await Workspace.gitHead(root: e.root, rel: "a.txt", differingFrom: "y\n") == nil)   // not a repo
+        #expect(await Workspace.gitHead(root: e.root, rel: "a.txt", differingFrom: "y\n", host: LocalHost()) == nil)   // not a repo
         try git(e.root, "init", "-q")
-        #expect(await Workspace.gitHead(root: e.root, rel: "a.txt", differingFrom: "y\n") == nil)   // untracked
+        #expect(await Workspace.gitHead(root: e.root, rel: "a.txt", differingFrom: "y\n", host: LocalHost()) == nil)   // untracked
         try git(e.root, "add", "a.txt")
         try git(e.root, "commit", "-q", "-m", "i")
-        #expect(await Workspace.gitHead(root: e.root, rel: "a.txt", differingFrom: "y\n") == "x\n")
-        #expect(await Workspace.gitHead(root: e.root, rel: "a.txt", differingFrom: "x\n") == nil)   // unchanged
+        #expect(await Workspace.gitHead(root: e.root, rel: "a.txt", differingFrom: "y\n", host: LocalHost()) == "x\n")
+        #expect(await Workspace.gitHead(root: e.root, rel: "a.txt", differingFrom: "x\n", host: LocalHost()) == nil)   // unchanged
     }
 
     @Test func deletedOpenFileReadOnly() async throws {

@@ -72,6 +72,7 @@ public enum GitExecutable {
         state.lock.withLock {
             if let r = state.resolved { return r }
             let r = resolve(gitPath: state.gitPath, environment: ProcessInfo.processInfo.environment,
+                            // host-local: locates and version-probes this Mac's git; a remote project runs git through host.processes.git
                             isExecutable: { FileManager.default.isExecutableFile(atPath: $0) },
                             xcodeSelectOK: DeveloperDirectory.liveSelected, versionOf: liveVersion)
             state.resolved = r
@@ -80,14 +81,17 @@ public enum GitExecutable {
     }
 
     private static func liveVersion(_ path: String) -> String? {
+        // host-local: locates and version-probes this Mac's git; a remote project runs git through host.processes.git
         let p = Process()
+        // host-local: the git executable runs on this Mac
         p.executableURL = URL(fileURLWithPath: path)
         p.arguments = ["--version"]
         let out = Pipe()
         p.standardOutput = out; p.standardError = FileHandle.nullDevice; p.standardInput = FileHandle.nullDevice
         guard (try? p.run()) != nil else { return nil }
         let data = out.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
+        // 10 s: `git --version` answers at once; anything slower is a stuck child, and the probe fails instead of hanging.
+        guard p.waitUntilExit(timeout: 10) else { return nil }
         return p.terminationStatus == 0 ? String(decoding: data, as: UTF8.self) : nil
     }
 }
@@ -101,12 +105,15 @@ public enum DeveloperDirectory {
     }
 
     static func liveSelected() -> Bool {
+        // host-local: locates and version-probes this Mac's git; a remote project runs git through host.processes.git
         let p = Process()
+        // host-local: the git/Xcode tools run on this Mac
         p.executableURL = URL(fileURLWithPath: "/usr/bin/xcode-select")
         p.arguments = ["-p"]
         p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice; p.standardInput = FileHandle.nullDevice
         guard (try? p.run()) != nil else { return false }
-        p.waitUntilExit()
+        // 10 s: `xcode-select -p` answers at once; a stuck one counts as no toolchain selected.
+        guard p.waitUntilExit(timeout: 10) else { return false }
         return p.terminationStatus == 0
     }
 }

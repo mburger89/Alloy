@@ -18,7 +18,7 @@ extension PluginCoordinator {
 
     func documentURI(_ path: String) -> String? {
         guard let root = workspace?.projectRoot else { return nil }
-        return URL(fileURLWithPath: root.path + "/" + path).absoluteString
+        return URL.hostPath(root.path + "/" + path).absoluteString
     }
 
     private func openedParams(_ path: String, version: Int) -> JSONValue? {

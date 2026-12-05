@@ -23,6 +23,23 @@ private func hunks(_ old: String, _ new: String) -> [PatchHunk] {
                       author: author, toolUseID: "t", date: Date(timeIntervalSince1970: 5))
     }
 
+    /// C4/C14: the ledger answers "which edits did tool use X make" from an index, kept right across records, other changes and copies.
+    @Test func editsAreIndexedByToolUse() {
+        var p = ProjectLedger(projectRoot: root)
+        #expect(!p.hasEdit(ofToolUse: "t"))  // builds the (empty) index
+        let first = edit(&p, "Sources/a.swift", "one\n", "two\n", A)
+        #expect(p.hasEdit(ofToolUse: "t") && p.edits(ofToolUse: "t").map(\.id) == first.map(\.id), "a record after the index was built is in it")
+        let copy = p
+        let second = p.record(.write(filePath: root.appendingPathComponent("Sources/b.swift").path, isCreate: true, content: "x\n", originalFile: nil, hunks: []),
+                              author: B, toolUseID: "t2", date: Date(timeIntervalSince1970: 6))
+        #expect(p.edits(ofToolUse: "t2").map(\.id) == second.map(\.id) && p.edits(ofToolUse: "t").map(\.id) == first.map(\.id))
+        #expect(!copy.hasEdit(ofToolUse: "t2"), "a copy keeps its own answers")
+        // A change made around `record` is seen too.
+        p.files["Sources/a.swift"] = nil
+        #expect(!p.hasEdit(ofToolUse: "t") && p.hasEdit(ofToolUse: "t2"))
+        #expect(p.edits(ofToolUse: "none").isEmpty)
+    }
+
     @Test func recordIgnoresPathsOutsideRoot() {
         var p = ProjectLedger(projectRoot: root)
         let r = p.record(.edit(filePath: "/etc/hosts", originalFile: "a\n", hunks: hunks("a\n", "b\n")),
@@ -93,9 +110,7 @@ private func hunks(_ old: String, _ new: String) -> [PatchHunk] {
     @Test func saveLoadRoundTrip() throws {
         var p = ProjectLedger(projectRoot: root)
         _ = edit(&p, "a.txt", "1\n2\n", "1\nX\n", A)
-        let url = TempFiles.url("ledger").appendingPathComponent("ledger.json")
-        try p.save(to: url)
-        #expect(try ProjectLedger.load(from: url) == p)
+        #expect(try JSONDecoder().decode(ProjectLedger.self, from: JSONEncoder().encode(p)) == p)
         let support = URL(fileURLWithPath: "/tmp/support")
         let s1 = ProjectLedger.storeURL(projectRoot: root, appSupport: support)
         #expect(s1 == ProjectLedger.storeURL(projectRoot: root, appSupport: support))
@@ -110,9 +125,7 @@ private func hunks(_ old: String, _ new: String) -> [PatchHunk] {
         let e = edit(&p, "a.txt", "1\n2\n3\n", "1\nX\n3\n", A)[0].id
         _ = edit(&p, "a.txt", "1\nX\n3\n", "top\n1\nX\n3\n", B)
         let anchor = p.files["a.txt"]!.anchor(atOffset: 6, bias: .right)
-        let url = TempFiles.url("ledger").appendingPathComponent("l.json")
-        try p.save(to: url)
-        var loaded = try ProjectLedger.load(from: url)
+        var loaded = try JSONDecoder().decode(ProjectLedger.self, from: JSONEncoder().encode(p))
         let direct = p.files["a.txt"]!.revertOutcomeForTest(e)
         let viaDisk = loaded.files["a.txt"]!.revertOutcomeForTest(e)
         #expect(direct == viaDisk)
@@ -128,5 +141,34 @@ extension FileLedger {
     fileprivate func revertOutcomeForTest(_ id: UUID) -> RevertOutcome {
         var copy = self
         return copy.revert(id, date: Date(timeIntervalSince1970: 9))
+    }
+}
+
+@Suite struct ProjectLedgerResolutionTests {
+    /// A project on another host never consults this Mac's links: `resolvesOnDisk: false` is lexical only.
+    @Test func relativePathResolvesLinksOnlyWhenAsked() throws {
+        let scratch = TempDir("ledger-resolution", resolveSymlinks: true)
+        let real = scratch.file("real")
+        try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
+        let link = scratch.file("link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        try "x".write(to: real.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        let viaLink = link.appendingPathComponent("a.txt").path
+        #expect(ProjectLedger.relativePath(viaLink, root: real, resolvesOnDisk: true) == "a.txt")
+        #expect(ProjectLedger.relativePath(viaLink, root: real, resolvesOnDisk: false) == nil)
+    }
+
+    /// A remote ledger knows the host's real root (`realRoots`): a path under it is the project's, a path elsewhere still is not.
+    @Test func remoteLedgerMatchesTheHostsRealRoot() {
+        let spelled = URL(fileURLWithPath: "/var/proj"), real = "/private/var/proj"
+        #expect(ProjectLedger.relativePath(real + "/a/b.txt", root: spelled, resolvesOnDisk: false) == nil)
+        #expect(ProjectLedger.relativePath(real + "/a/b.txt", root: spelled, resolvesOnDisk: false, realRoots: [real]) == "a/b.txt")
+        #expect(ProjectLedger.relativePath("/var/proj/a/b.txt", root: spelled, resolvesOnDisk: false, realRoots: [real]) == "a/b.txt")
+        #expect(ProjectLedger.relativePath("/private/var/other/a.txt", root: spelled, resolvesOnDisk: false, realRoots: [real]) == nil)
+        var ledger = ProjectLedger(projectRoot: spelled, resolvesOnDisk: false)
+        ledger.realRoots = [real]
+        let recs = ledger.record(.write(filePath: real + "/n.txt", isCreate: true, content: "x\n", originalFile: nil, hunks: []),
+                                 author: .session(UUID()), toolUseID: nil, date: Date())
+        #expect(recs.count == 1 && ledger.files.keys.sorted() == ["n.txt"])
     }
 }

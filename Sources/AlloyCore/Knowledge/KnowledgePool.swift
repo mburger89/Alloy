@@ -49,6 +49,7 @@ public final class KnowledgePool: @unchecked Sendable {
                 let to = URL(fileURLWithPath: url.path + ".corrupt-\(stamp)" + suffix)
                 if fm.fileExists(atPath: from.path) { try? fm.moveItem(at: from, to: to) }
             }
+            AlloyLog.logger(.store).error("knowledge pool database was corrupt (sqlite code \(error.code, privacy: .public)); moved aside, starting empty")
             onError("knowledge pool was corrupt (\(error)); moved aside as \(url.lastPathComponent).corrupt-\(stamp)")
             db = try Self.open(url, busyTimeoutMS: busyTimeoutMS)
         }

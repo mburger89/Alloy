@@ -7,6 +7,7 @@ public enum StartupTrace {
     /// Read once, on the first mark.
     public static let isEnabled: Bool = getenv("ALLOY_STARTUP_TRACE").map { String(cString: $0) == "1" } ?? false
     private static let shared = Recorder(enabled: isEnabled, now: Recorder.millisecondsSinceProcessStart) { line in
+        // stderr-ok: the opt-in ALLOY_STARTUP_TRACE output, read by the benchmark harness
         fputs(line + "\n", stderr)
     }
 

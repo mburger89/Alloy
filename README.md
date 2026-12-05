@@ -160,6 +160,17 @@ command for the rest; it never installs anything. Chat, permissions, the edit le
 notes work as for Claude Code, and agent secrets, which you can enter in Settings > Agents, live only in the Keychain. `/theme` is Claude Code only. See
 [docs/acp.md](docs/acp.md).
 
+## Connecting to a server
+
+File > Connect to Server… (⌃⌘K) opens a project that lives on another machine. It lists the hosts in your
+`~/.ssh/config` and the servers you opened lately, or you can type `user@host` or a Tailscale name.
+
+Alloy uses your ssh configuration and your keys, through ssh-agent, the macOS Keychain or Tailscale SSH. It never
+stores keys, passwords or tokens, and it never asks for a password: sign-in must work without a prompt, so set up
+key-based login first. If Alloy says it couldn't sign in, run `ssh <host>` in Terminal and make sure it connects
+without asking for anything. For an unknown or changed host key, connect once with `ssh <host>` to check the
+fingerprint and accept it (the window's "Open Terminal" button does this).
+
 ## Privacy
 
 - No telemetry and no account.
@@ -320,6 +331,20 @@ package-benchmark (`tools/microbench.sh check --filter "Wire decode"`).
 - `Bench/`: the benchmark package.
 - `tools/ccprobe`: protocol probe scripts; `scrub.py` anonymises recorded fixtures.
 - `Packaging/`, `scripts/`: app bundle packaging.
+
+## Logs
+
+Alloy writes failures and lifecycle events (a language server or plugin that died, an agent that exited, a git
+timeout, a settings file moved aside, a failed update check, start and quit) to the macOS unified log, subsystem
+`dev.alloy`. It creates no log files. Read them live or afterwards:
+
+```sh
+log stream --predicate 'subsystem == "dev.alloy"' --level info
+log show --last 1h --predicate 'subsystem == "dev.alloy"'
+```
+
+or open Console.app and filter on `subsystem:dev.alloy`. Paths, aliases and host names are private: they show as
+`<private>`. File contents, chat text, tool output and credentials are never logged.
 
 ## Reporting problems
 

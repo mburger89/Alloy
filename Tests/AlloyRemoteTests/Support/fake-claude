@@ -1,0 +1,128 @@
+#!/bin/sh
+# A stand-in for the `claude` CLI in stream-json mode: prints fixture lines on stdout, answers what it reads on stdin. The
+# modes are chosen by the environment of the process that starts it (the test's daemon):
+#   FAKE_CLAUDE_DUMP=<file>   writes `pid=<pid>` and then its whole environment there, first thing
+#   FAKE_CLAUDE_ARGS=<file>   writes its arguments there, one per line
+#   FAKE_CLAUDE_LOG=<file>    appends every line it reads on stdin
+#   FAKE_CLAUDE_EXIT=1        exits 0 right after the first turn (init, one delta, result)
+#   FAKE_CLAUDE_PROMPT=1      then asks for permission (request ids req-1, req-2, ...) and goes on
+#   FAKE_CLAUDE_PROMPTS=<n>   how many requests (default 2)
+#   FAKE_CLAUDE_GATE=<file>   waits (at most 60 s) until this file exists before the flood
+#   FAKE_CLAUDE_FLOOD=<n>     prints n text deltas of 30000 characters, then one delta "FLOOD-END"
+#   FAKE_CLAUDE_DONE=<file>   created after the flood
+#   FAKE_CLAUDE_BIG=<n>       prints one tool result whose content is n characters, right after the first turn
+#   FAKE_CLAUDE_WRITE=<file>  writes the file, then reports a Write tool use of it (type create, filePath <file>) right after the first turn
+#   FAKE_CLAUDE_ASSISTANT=1   every text it says is also a whole assistant message (ids msg_alpha, then msg_<n>, and msg_beta after
+#                             the flood), as the CLI streams it (block start, delta, stop, then the message)
+#   FAKE_CLAUDE_PROMPT_GATE=<file>  waits (at most 60 s) until this file exists before it asks for permission
+#   FAKE_CLAUDE_PROMPTED=<file>     created once it has asked
+#   FAKE_CLAUDE_SAY_GATE=<file>     after its first turn, waits (at most 60 s) until this file exists, then says one whole message
+#                                   (msg_beta, "beta") and creates FAKE_CLAUDE_SAID
+#   FAKE_CLAUDE_EDIT=<file>         after its first turn, edits the file the way the CLI does: the PreToolUse hook (the command in its
+#                                   --settings file, which it runs with the hook body on stdin), the write, the PostToolUse hook, then
+#                                   the Write tool use and its result on stdout. The text it writes is FAKE_CLAUDE_EDIT_TEXT (one
+#                                   line, no quotes), the file's old text is reported as FAKE_CLAUDE_EDIT_ORIGINAL; the tool use id
+#                                   is FAKE_CLAUDE_EDIT_ID (toolu_edit)
+#   FAKE_CLAUDE_EDIT_GATE=<file>    waits (at most 60 s) until this file exists before that edit
+#   FAKE_CLAUDE_EDITED=<file>       created after the edit
+# Afterwards it reads stdin until EOF. A user message answers with a delta "echo:<text>" (the text "ask" instead raises the permission request req-ask, one item; the text "cancel" instead cancels
+# the permission request req-2), an allow with "continued", a deny with "denied".
+sid="5fd3ebc9-a5ca-4c24-aee8-0abd3ed4a8ba"
+[ -n "$FAKE_CLAUDE_DUMP" ] && { echo "pid=$$"; env; } > "$FAKE_CLAUDE_DUMP"
+[ -n "$FAKE_CLAUDE_ARGS" ] && printf '%s\n' "$@" > "$FAKE_CLAUDE_ARGS"
+
+delta() { printf '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"%s"}},"session_id":"%s"}\n' "$1" "$sid"; }
+
+# One whole assistant message of text: the streamed blocks, then the message the CLI records in its transcript.
+say() {
+  [ "$FAKE_CLAUDE_ASSISTANT" = 1 ] || return 0
+  printf '{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}},"session_id":"%s"}\n' "$sid"
+  delta "$2"
+  printf '{"type":"stream_event","event":{"type":"content_block_stop","index":0},"session_id":"%s"}\n' "$sid"
+  printf '{"type":"assistant","message":{"id":"%s","role":"assistant","content":[{"type":"text","text":"%s"}]},"session_id":"%s"}\n' "$1" "$2" "$sid"
+}
+
+printf '{"type":"system","subtype":"init","cwd":"/tmp","session_id":"%s","tools":[],"mcp_servers":[],"model":"fake","permissionMode":"default","slash_commands":[]}\n' "$sid"
+delta "hello"
+say msg_alpha alpha
+printf '{"type":"result","subtype":"success","is_error":false,"duration_ms":1,"num_turns":1,"result":"hello","stop_reason":"end_turn","session_id":"%s","total_cost_usd":0,"usage":{}}\n' "$sid"
+[ "$FAKE_CLAUDE_EXIT" = 1 ] && exit 0
+
+if [ -n "$FAKE_CLAUDE_BIG" ]; then
+  big=$(head -c "$FAKE_CLAUDE_BIG" /dev/zero | tr '\0' y)
+  printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_big","content":"%s"}]},"session_id":"%s"}\n' "$big" "$sid"
+fi
+
+if [ -n "$FAKE_CLAUDE_WRITE" ]; then
+  printf 'written by the agent\n' > "$FAKE_CLAUDE_WRITE"
+  printf '{"type":"assistant","message":{"id":"msg_w","role":"assistant","content":[{"type":"tool_use","id":"toolu_w","name":"Write","input":{"file_path":"%s","content":"written by the agent\\n"}}]},"session_id":"%s"}\n' "$FAKE_CLAUDE_WRITE" "$sid"
+  printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_w","content":"ok"}]},"tool_use_result":{"type":"create","filePath":"%s","content":"written by the agent\\n","structuredPatch":[]},"session_id":"%s"}\n' "$FAKE_CLAUDE_WRITE" "$sid"
+fi
+
+if [ -n "$FAKE_CLAUDE_EDIT" ]; then
+  if [ -n "$FAKE_CLAUDE_EDIT_GATE" ]; then
+    n=0
+    while [ ! -e "$FAKE_CLAUDE_EDIT_GATE" ] && [ $n -lt 1200 ]; do sleep 0.05; n=$((n + 1)); done
+  fi
+  settings=""; prev=""
+  for a in "$@"; do [ "$prev" = "--settings" ] && settings="$a"; prev="$a"; done
+  hookcmd=$(sed -n 's/.*"command":"\([^"]*\)".*/\1/p' "$settings" | head -1)
+  eid="${FAKE_CLAUDE_EDIT_ID:-toolu_edit}"
+  etext="${FAKE_CLAUDE_EDIT_TEXT:-edited by claude}"
+  input='{"file_path":"'"$FAKE_CLAUDE_EDIT"'","content":"'"$etext"'\n"}'
+  hookbody() { printf '{"hook_event_name":"%s","session_id":"%s","cwd":"%s","tool_name":"Write","tool_use_id":"%s","tool_input":%s}' "$1" "$sid" "$(dirname "$FAKE_CLAUDE_EDIT")" "$eid" "$input"; }
+  hookbody PreToolUse | sh -c "$hookcmd" > /dev/null
+  printf '%s\n' "$etext" > "$FAKE_CLAUDE_EDIT"
+  hookbody PostToolUse | sh -c "$hookcmd" > /dev/null
+  printf '{"type":"assistant","message":{"id":"msg_e","role":"assistant","content":[{"type":"tool_use","id":"%s","name":"Write","input":%s}]},"session_id":"%s"}\n' "$eid" "$input" "$sid"
+  printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"%s","content":"ok"}]},"tool_use_result":{"type":"update","filePath":"%s","content":"%s\\n","originalFile":"%s","structuredPatch":[]},"session_id":"%s"}\n' "$eid" "$FAKE_CLAUDE_EDIT" "$etext" "$FAKE_CLAUDE_EDIT_ORIGINAL" "$sid"
+  [ -n "$FAKE_CLAUDE_EDITED" ] && : > "$FAKE_CLAUDE_EDITED"
+fi
+
+if [ -n "$FAKE_CLAUDE_SAY_GATE" ]; then
+  n=0
+  while [ ! -e "$FAKE_CLAUDE_SAY_GATE" ] && [ $n -lt 1200 ]; do sleep 0.05; n=$((n + 1)); done
+  say msg_beta beta
+  [ -n "$FAKE_CLAUDE_SAID" ] && : > "$FAKE_CLAUDE_SAID"
+fi
+
+if [ "$FAKE_CLAUDE_PROMPT" = 1 ]; then
+  if [ -n "$FAKE_CLAUDE_PROMPT_GATE" ]; then
+    n=0
+    while [ ! -e "$FAKE_CLAUDE_PROMPT_GATE" ] && [ $n -lt 1200 ]; do sleep 0.05; n=$((n + 1)); done
+  fi
+  n=1
+  while [ $n -le "${FAKE_CLAUDE_PROMPTS:-2}" ]; do
+    id="req-$n"
+    printf '{"type":"control_request","request_id":"%s","request":{"subtype":"can_use_tool","tool_name":"Edit","display_name":"Edit","input":{"file_path":"/tmp/a"},"tool_use_id":"toolu_%s"}}\n' "$id" "$id"
+    n=$((n + 1))
+  done
+  [ -n "$FAKE_CLAUDE_PROMPTED" ] && : > "$FAKE_CLAUDE_PROMPTED"
+fi
+
+if [ -n "$FAKE_CLAUDE_FLOOD" ]; then
+  if [ -n "$FAKE_CLAUDE_GATE" ]; then
+    n=0
+    while [ ! -e "$FAKE_CLAUDE_GATE" ] && [ $n -lt 1200 ]; do sleep 0.05; n=$((n + 1)); done
+  fi
+  big=$(head -c 30000 /dev/zero | tr '\0' x)
+  i=0
+  while [ $i -lt "$FAKE_CLAUDE_FLOOD" ]; do delta "$big"; i=$((i + 1)); done
+  delta "FLOOD-END"
+  say msg_beta beta
+  [ -n "$FAKE_CLAUDE_DONE" ] && : > "$FAKE_CLAUDE_DONE"
+fi
+
+echoed=0
+while IFS= read -r line; do
+  [ -n "$FAKE_CLAUDE_LOG" ] && printf '%s\n' "$line" >> "$FAKE_CLAUDE_LOG"
+  case "$line" in
+    *'"behavior":"allow"'*) delta "continued"; say msg_continued continued ;;
+    *'"behavior":"deny"'*) delta "denied"; say msg_denied denied ;;
+    *'"type":"user"'*)
+      said=$(printf '%s' "$line" | sed -n 's/.*"content":"\([^"]*\)".*/\1/p')
+      echoed=$((echoed + 1))
+      if [ "$said" = ask ]; then printf '{"type":"control_request","request_id":"req-ask","request":{"subtype":"can_use_tool","tool_name":"Edit","display_name":"Edit","input":{"file_path":"/tmp/a"},"tool_use_id":"toolu_ask"}}\n'
+      elif [ "$said" = cancel ]; then printf '{"type":"control_cancel_request","request_id":"req-2"}\n'; else delta "echo:$said"; say "msg_echo_$echoed" "echo:$said"; fi ;;
+  esac
+done

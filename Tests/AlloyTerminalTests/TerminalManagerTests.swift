@@ -35,6 +35,8 @@ private func tempDir() -> String {
     return url.path
 }
 
+private final class NamedBox: @unchecked Sendable { var value: UUID? }
+
 @MainActor private struct Fixture {
     let spawner = ScriptedPtySpawner()
     let log = Log()
@@ -46,7 +48,7 @@ private func tempDir() -> String {
         let log = log
         let spawner = spawner
         manager = TerminalManager(
-            spawner: spawner, settings: { TerminalSettings() }, projectRoot: root, environment: environment,
+            spawner: spawner, fs: LocalFileSystem(), settings: { TerminalSettings() }, projectRoot: root, environment: environment,
             home: home, graceBeforeKill: grace,
             delegate: .init(title: { id, _ in log.title(id) }, exited: { id, s in log.exit(id, s) },
                             notice: { _, text in log.notice(text) }))
@@ -92,7 +94,7 @@ private func tempDir() -> String {
         let f = Fixture()
         // Neither the pane directory nor the project root exists.
         let missing = f.root + "/gone"
-        let manager = TerminalManager(spawner: f.spawner, settings: { TerminalSettings() }, projectRoot: missing,
+        let manager = TerminalManager(spawner: f.spawner, fs: LocalFileSystem(), settings: { TerminalSettings() }, projectRoot: missing,
                                       environment: ["SHELL": "/bin/sh"], home: f.home, delegate: .init(notice: { [log = f.log] _, t in log.notice(t) }))
         manager.spawnIfNeeded([(UUID(), missing + "/sub")])
         #expect(f.spawner.requests[0].cwd == f.home)
@@ -209,6 +211,34 @@ private func tempDir() -> String {
         f.manager.restart(pane, cwd: nil)
         #expect(f.spawner.spawned.count == 1)
         #expect(f.spawner.spawned[0].signals == [.hangup, .kill])
+    }
+
+    @Test func detachClosesEveryHandleWithoutSignallingAndLaterSpawnsAreNoOps() async {
+        let f = Fixture()
+        let pane = UUID()
+        f.manager.spawnIfNeeded([(pane, nil), (UUID(), nil)])
+        f.manager.detach()
+        for pty in f.spawner.spawned { #expect(pty.signals.isEmpty); #expect(pty.closed) }
+        #expect(f.manager.session(for: pane) == nil)
+        f.manager.detach()
+        f.manager.spawnIfNeeded([(UUID(), nil)])
+        f.manager.restart(pane, cwd: nil)
+        #expect(f.spawner.spawned.count == 2)
+        // A shell that ends after the detach reports nothing: the window is gone.
+        f.spawner.spawned[0].finish(.exited(0))
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        #expect(f.log.exits.isEmpty)
+    }
+
+    @Test func willSpawnNamesThePaneBeforeTheSpawnerIsAsked() {
+        let spawner = ScriptedPtySpawner()
+        let named = NamedBox()
+        let manager = TerminalManager(
+            spawner: spawner, fs: LocalFileSystem(), settings: { TerminalSettings() }, projectRoot: tempDir(),
+            environment: ["SHELL": "/bin/sh"], home: tempDir(), delegate: .init(willSpawn: { named.value = $0 }))
+        let pane = UUID()
+        manager.spawnIfNeeded([(pane, nil)])
+        #expect(named.value == pane)
     }
 
     @Test func shutdownWithNoSessionsReturnsImmediately() async {

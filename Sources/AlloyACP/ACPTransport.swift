@@ -3,7 +3,7 @@ import Foundation
 
 /// Runs one ACP agent as a `SessionTransport`: it owns the agent process, performs the handshake, and translates
 /// between ACP and Alloy's existing wire model so everything above the transport stays as it is for Claude.
-public actor ACPTransport: SessionTransport {
+public actor ACPTransport: LocalProcessTransport {
     /// Seconds of silence after which a running prompt counts as stuck.
     public static let defaultWatchdog: Double = 600
     private static let deltaInterval: Duration = .milliseconds(16)
@@ -66,6 +66,8 @@ public actor ACPTransport: SessionTransport {
         self.clock = clock
         self.watchdogSeconds = watchdog
         self.translator = ACPTranslator(projectRoot: configuration.projectDirectory, readFile: readFile)
+        self.translator.read = configuration.readFile
+        self.translator.realProjectRoot = configuration.realProjectRoot
         (stream, events) = AsyncStream<ProcessEvent>.makeStream()
     }
 
@@ -147,7 +149,10 @@ public actor ACPTransport: SessionTransport {
         var servers: [ACPMCPServer] = []
         var guidance = configuration.systemPrompt
         if let mcp = configuration.mcp {
-            if capabilities?.acceptsHTTPMCP == true {
+            if let command = mcp.command {
+                // A stdio server runs on the agent's own host and holds its credentials there: nothing secret goes in the request.
+                servers.append(.stdio(name: mcp.name, command: command, args: mcp.args, env: []))
+            } else if capabilities?.acceptsHTTPMCP == true {
                 servers.append(.http(name: mcp.name, url: mcp.url,
                                      headers: [ACPNameValue(name: "Authorization", value: "Bearer \(mcp.token)")]))
             } else if configuration.promptWithoutTools == nil {
@@ -308,6 +313,15 @@ public actor ACPTransport: SessionTransport {
         }
     }
 
+    /// For a project on another machine: the files an edit call is attributed from, read through the host just before
+    /// the (synchronous) translation. Nothing between the fetch and the translate suspends.
+    private func fetchFiles(for update: ACPSessionUpdate) async {
+        guard translator.read != nil else { return }
+        let paths = translator.pathsToFetch(for: update)
+        let files = paths.isEmpty ? [:] : await translator.fetch(paths)
+        translator.use(fetched: files)
+    }
+
     // MARK: incoming
 
     private func runIncoming(_ conn: ACPConnection, _ proc: ACPProcess) async {
@@ -326,6 +340,7 @@ public actor ACPTransport: SessionTransport {
                     default: break
                     }
                 } else {
+                    await fetchFiles(for: n.update)
                     emit(translator.translate(n.update))
                 }
             case .request(let id, let method, let params):
@@ -386,6 +401,7 @@ public actor ACPTransport: SessionTransport {
             await conn.respond(id: id, result: ACPPermissionOutcome.cancelled.json)
             return
         }
+        await fetchFiles(for: .toolCall(request.toolCall))
         let tool = translator.permissionTool(request.toolCall)
         emit(tool.messages)
         let titles = [tool.name, request.toolCall.title ?? ""]
@@ -459,6 +475,9 @@ public actor ACPTransport: SessionTransport {
         flushHistoryBlock()
         deltaFlush?.cancel()
         turnActive = false
+        // 0 and 143 (SIGTERM) are a normal end or Alloy stopping the agent; anything else is a failure.
+        if code == 0 || code == 143 { AlloyLog.logger(.agents).notice("agent exited with status \(code)") }
+        else { AlloyLog.logger(.agents).error("agent exited unexpectedly with status \(code)") }
         let tail = proc.stderrTail
         events.yield(.exited(status: code, stderrTail: String(tail.suffix(4096))))
         finishStream()

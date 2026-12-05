@@ -55,6 +55,13 @@ public struct AlloySettings: Codable, Equatable, Sendable {
     /// The project opened last, used when Alloy is launched without a folder argument.
     public var lastProjectPath: String?
 
+    /// Projects opened lately, local and remote, newest first, at most 12.
+    public var recentProjects: [RecentProject]
+
+    /// This Mac's id towards remote hosts (`host.hello`'s `clientID`), made on the first remote connect and kept. Not a
+    /// secret: it only tells this Mac's connections apart from another Mac's.
+    public var remoteClientID: UUID?
+
     /// Sessions share notes about files through Alloy's local MCP server.
     public var shareKnowledge: Bool
 
@@ -139,7 +146,10 @@ public struct AlloySettings: Codable, Equatable, Sendable {
                 searchMaxResults: Int = AlloySettings.defaultSearchMaxResults, searchExcludes: [String] = [],
                 formatters: [String: String] = [:], git: GitSettings = GitSettings(),
                 agents: [AgentDefinition] = [], defaultAgentID: String? = nil,
-                plugins: [String: PluginSetting] = [:], ownEditTint: OwnEditTint = OwnEditTint()) {
+                plugins: [String: PluginSetting] = [:], ownEditTint: OwnEditTint = OwnEditTint(),
+                recentProjects: [RecentProject] = [], remoteClientID: UUID? = nil) {
+        self.recentProjects = recentProjects
+        self.remoteClientID = remoteClientID
         self.ownEditTint = ownEditTint
         self.plugins = plugins
         self.agents = agents
@@ -168,7 +178,7 @@ public struct AlloySettings: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case claudePath, lastProjectPath, shareKnowledge, shareAcrossProjects, askBeforeSharedNotes, followEdits, paletteShowsDisabled, themeMode, theme, lightTheme, darkTheme, languageServers, appearance, glass, backgroundImages, keybindings, searchMaxResults, searchExcludes, terminal, formatters, git, agents, defaultAgentID, plugins, ownEditTint
+        case claudePath, lastProjectPath, shareKnowledge, shareAcrossProjects, askBeforeSharedNotes, followEdits, paletteShowsDisabled, themeMode, theme, lightTheme, darkTheme, languageServers, appearance, glass, backgroundImages, keybindings, searchMaxResults, searchExcludes, terminal, formatters, git, agents, defaultAgentID, plugins, ownEditTint, recentProjects, remoteClientID
     }
 
     /// Every key is optional, so a file written by an older Alloy still loads with its values intact.
@@ -204,8 +214,17 @@ public struct AlloySettings: Codable, Equatable, Sendable {
         let lossy = (try? c.decodeIfPresent([String: LossyOverride].self, forKey: .languageServers)) ?? nil
         languageServers = (lossy ?? [:]).compactMapValues(\.value)
         ownEditTint = (try? c.decodeIfPresent(OwnEditTint.self, forKey: .ownEditTint)) ?? OwnEditTint()
+        // Entry by entry: one malformed entry is dropped without losing the others.
+        let lossyRecents = (try? c.decodeIfPresent([LossyRecent].self, forKey: .recentProjects)) ?? nil
+        recentProjects = Array((lossyRecents ?? []).compactMap(\.value).prefix(Self.maxRecentProjects))
+        remoteClientID = (try? c.decodeIfPresent(UUID.self, forKey: .remoteClientID)) ?? nil
         let lossyPlugins = (try? c.decodeIfPresent([String: LossyPlugin].self, forKey: .plugins)) ?? nil
         plugins = (lossyPlugins ?? [:]).compactMapValues(\.value)
+    }
+
+    private struct LossyRecent: Decodable {
+        var value: RecentProject?
+        init(from decoder: Decoder) throws { value = try? RecentProject(from: decoder) }
     }
 
     private struct LossyPlugin: Decodable {
@@ -256,6 +275,9 @@ public struct AlloySettings: Codable, Equatable, Sendable {
             target = file.deletingLastPathComponent().appendingPathComponent("settings.json.corrupt-\(stamp)")
         }
         let moved = (try? fm.moveItem(at: file, to: target)) != nil
+        let log = AlloyLog.logger(.store)
+        if moved { log.error("settings.json did not decode; moved aside, defaults in use") }
+        else { log.error("settings.json did not decode and could not be moved aside; defaults in use") }
         return LoadResult(settings: AlloySettings(), movedAside: moved ? target : nil)
     }
 

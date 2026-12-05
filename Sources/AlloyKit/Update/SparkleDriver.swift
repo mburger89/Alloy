@@ -1,3 +1,4 @@
+import AlloyCore
 import Foundation
 import Sparkle
 
@@ -11,6 +12,8 @@ public final class SparkleDriver: NSObject, UpdateDriving, SPUUserDriver {
     private let delegate = SparkleDelegate()
     private let defaults: UserDefaults
 
+    /// Whether the last update cycle failed: a failure is logged once, then again only after a success.
+    private var lastCycleFailed = false
     /// Release notes and the version of the update in play, kept for the ready-to-install step.
     private var pendingVersion = ""
     private var pendingNotes: String?
@@ -30,7 +33,14 @@ public final class SparkleDriver: NSObject, UpdateDriving, SPUUserDriver {
             MainActor.assumeIsolated { self?.willInstallOnQuit(version: version, notes: notes, block: block) }
         }
         delegate.onCycleFinished = { [weak self] message in
-            MainActor.assumeIsolated { self?.automaticSessionEnded(); self?.controller?.cycleFinished(errorMessage: message) }
+            // Every cycle ends here, scheduled ones included; the message can carry a feed URL, so it stays private.
+            // Logged once per failure run: again only after a cycle that worked.
+            MainActor.assumeIsolated {
+                let failed = message != nil
+                if let message, !(self?.lastCycleFailed ?? false) { AlloyLog.logger(.update).error("update check failed: \(message)") }
+                self?.lastCycleFailed = failed
+                self?.automaticSessionEnded(); self?.controller?.cycleFinished(errorMessage: message)
+            }
         }
     }
 

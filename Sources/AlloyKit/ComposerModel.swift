@@ -99,13 +99,13 @@ final class ComposerModel {
     }
 
     /// Runs `work` detached, then appends its chip or shows its error on the main actor.
-    private func encode(_ work: @escaping @Sendable () throws(ImageError) -> ImageAttachment) {
+    private func encode(_ work: @escaping @Sendable () async throws(ImageError) -> ImageAttachment) {
         pending += 1
         // Strong on purpose: the model is owned by its session's UI entry, so there is no cycle, and an encode that
         // outlives the visible composer (a session switch) must still deliver its deferred send.
         Task.detached {
             let result: Result<ImageAttachment, ImageError>
-            do throws(ImageError) { result = .success(try work()) } catch { result = .failure(error) }
+            do throws(ImageError) { result = .success(try await work()) } catch { result = .failure(error) }
             await self.finishEncode(result)
         }
     }
@@ -134,15 +134,34 @@ final class ComposerModel {
     /// Dropped files: an image file becomes a chip, a file in the project an `@<relative path> ` mention, and any
     /// other file its absolute path. Non-file URLs are ignored.
     func handleDrop(fileURLs: [URL]) {
-        let root = workspace.projectRoot.resolvingSymlinksInPath().standardizedFileURL.path
+        // A remote project's paths are not on this Mac's disk: they are compared lexically and an image under the project
+        // is read through the host. A file from anywhere else (Finder) is this Mac's own and is read here.
+        let host = workspace.host
+        let remote = host.id != .local
+        let root = remote ? workspace.projectRoot.standardized.path
+                          // host-local: a local project, or a file dropped from this Mac's own Finder; a project file on another host is read through the host above
+                          : workspace.projectRoot.resolvingSymlinksInPath().standardizedFileURL.path
         let prefix = root.hasSuffix("/") ? root : root + "/"
         let limit = imageLimit
         for url in fileURLs where url.isFileURL {
-            let file = url.resolvingSymlinksInPath().standardizedFileURL
+            // host-local: a local project, or a file dropped from this Mac's own Finder; a project file on another host is read through the host above
+            let file = remote ? url.standardized : url.resolvingSymlinksInPath().standardizedFileURL
             if ImageEncoding.imageExtensions.contains(file.pathExtension.lowercased()) {
-                encode { () throws(ImageError) in
+                if remote, file.path.hasPrefix(prefix) {
+                    let fs = host.fs
+                    encode { () async throws(ImageError) in
+                        let size = await fs.stamp(file)?.size ?? 0
+                        if size > 4 * limit { throw .tooLarge(bytes: size) }
+                        guard let data = try? await fs.read(file, limit: 4 * limit) else { throw .unreadable }
+                        return try ImageEncoding.attachment(from: data, typeHint: file.pathExtension, limit: limit)
+                    }
+                    continue
+                }
+                encode { () async throws(ImageError) in
+                    // host-local: a file dropped from this Mac's own Finder is read here; a project file on another host is read through the host above
                     let size = (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
                     if size > 4 * limit { throw .tooLarge(bytes: size) }
+                    // host-local: a local project, or a file dropped from this Mac's own Finder; a project file on another host is read through the host above
                     guard let data = try? Data(contentsOf: file) else { throw .unreadable }
                     return try ImageEncoding.attachment(from: data, typeHint: file.pathExtension, limit: limit)
                 }
@@ -395,6 +414,8 @@ final class ComposerModel {
 
     /// Sends the trimmed draft (and attachments), then clears both. An empty draft with no attachments does nothing.
     func send(priority: Priority?) {
+        // Offline or taken over: nothing is sent and the draft stays.
+        guard workspace.remoteReadOnlyReason == nil else { return }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !attachments.isEmpty || pending > 0 else { return }
         replaceDraft("", caret: 0)

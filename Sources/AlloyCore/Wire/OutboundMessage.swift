@@ -1,6 +1,6 @@
 import Foundation
 
-public enum Priority: String, Sendable, Equatable {
+public enum Priority: String, Sendable, Equatable, Codable {
     case now, next, later
 }
 

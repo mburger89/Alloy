@@ -45,6 +45,13 @@ public struct AgentDefinition: Codable, Sendable, Equatable, Identifiable {
         if let bad = env.first(where: { EnvVar.looksSecret($0.name) }) { throw AgentDefinitionError(variable: bad.name) }
     }
 
+    /// The plain variables alone: what an agent that runs on another host may be sent. No store is asked, so no secret is read.
+    public var plainEnvironment: [String: String] {
+        var out: [String: String] = [:]
+        for v in env where !EnvVar.looksSecret(v.name) { out[v.name] = v.value }
+        return out
+    }
+
     /// The plain variables plus every secret `store` holds for this agent (found through `names(agent:)`, plus any older
     /// `secretNames`). A denied or unavailable Keychain, or a secret that was
     /// never set, never throws: the variable is left out and named in `missing`.

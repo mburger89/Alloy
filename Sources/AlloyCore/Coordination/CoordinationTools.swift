@@ -117,7 +117,7 @@ struct ClaimRegionTool: MCPTool {
             }
             note = s
         }
-        guard let resolved = NotePath.resolve(path, root: root) else { return NotesTools.outside(path) }
+        guard let resolved = await NotePath.resolve(path, root: root, host: ws.host) else { return NotesTools.outside(path) }
         guard await ws.claim(session: caller.sessionID, path: resolved.relative, lines: start...end, note: note) else {
             return NotesTools.closing
         }
@@ -150,7 +150,7 @@ struct ReleaseRegionTool: MCPTool {
         }
         if let lines, lines.lowerBound < 1 { return CoordinationTools.fail("Lines start at 1.") }
         if case .value(let s) = start, case .value(let e) = end, e < s { return CoordinationTools.fail("endLine is before startLine.") }
-        guard let resolved = NotePath.resolve(path, root: root) else { return NotesTools.outside(path) }
+        guard let resolved = await NotePath.resolve(path, root: root, host: ws.host) else { return NotesTools.outside(path) }
         guard let n = await ws.release(session: caller.sessionID, path: resolved.relative, lines: lines) else { return NotesTools.closing }
         return MCPToolResult(text: n == 0 ? "You had no claim on \(resolved.relative)\(lines.map { " " + CoordinationTools.span($0) } ?? "")."
                              : "Released \(n) claim\(n == 1 ? "" : "s") on \(resolved.relative).")

@@ -21,6 +21,12 @@ public final class ScriptedPty: PtyHandle, @unchecked Sendable {
     private var _closed = false
     private var _ignoresHangup = false
     private var _readCalls: [Int] = []
+    /// Completions run here, one at a time, in the order they were queued.
+    private let completionQueue = DispatchQueue(label: "scripted-pty.completions")
+    private var _holdsWrites = false
+    private var heldCompletions: [@Sendable () -> Void] = []
+    private var _endless = false
+    private var _bytesReadWhileEndless = 0
 
     public init(processID: Int32 = 1000) {
         self.processID = processID
@@ -68,6 +74,34 @@ public final class ScriptedPty: PtyHandle, @unchecked Sendable {
         set { lock.withLock { _ignoresHangup = newValue } }
     }
 
+    /// When true, `write(_:completion:)` keeps its completions until `completeWrites()` (a child that does not read).
+    public var holdsWrites: Bool {
+        get { lock.withLock { _holdsWrites } }
+        set { lock.withLock { _holdsWrites = newValue } }
+    }
+
+    /// Runs the held completions, in write order.
+    public func completeWrites() {
+        // Queued with the lock held: a write that finds nothing held a moment later queues its completion behind these, never ahead.
+        lock.withLock {
+            let held = heldCompletions
+            heldCompletions = []
+            for completion in held { completionQueue.async(execute: completion) }
+        }
+    }
+
+    /// Completions waiting for `completeWrites()`.
+    public var heldWrites: Int { lock.withLock { heldCompletions.count } }
+
+    /// When true every `read` returns a full buffer, never 0 or -1: a child that keeps the slave open and writes without end.
+    public var endless: Bool {
+        get { lock.withLock { _endless } }
+        set { lock.withLock { _endless = newValue } }
+    }
+
+    /// Bytes `read` handed out while `endless`.
+    public var bytesReadWhileEndless: Int { lock.withLock { _bytesReadWhileEndless } }
+
     // MARK: PtyHandle
 
     public func onReadable(queue: DispatchQueue, _ handler: @escaping @Sendable () -> Void) {
@@ -85,6 +119,12 @@ public final class ScriptedPty: PtyHandle, @unchecked Sendable {
         defer { lock.unlock() }
         _readCalls.append(buffer.count)
         if _closed { return -1 }
+        if _endless {
+            guard let base = buffer.baseAddress, !buffer.isEmpty else { return 0 }
+            base.initializeMemory(as: UInt8.self, repeating: 0x78, count: buffer.count)
+            _bytesReadWhileEndless += buffer.count
+            return buffer.count
+        }
         if queued.isEmpty { return status != nil ? -1 : 0 }
         guard let base = buffer.baseAddress, !buffer.isEmpty else { return 0 }
         let n = min(buffer.count, queued.count)
@@ -95,6 +135,16 @@ public final class ScriptedPty: PtyHandle, @unchecked Sendable {
 
     public func write(_ bytes: [UInt8]) {
         lock.withLock { if !_closed { _written.append(contentsOf: bytes) } }
+    }
+
+    public func write(_ bytes: [UInt8], completion: @escaping @Sendable () -> Void) {
+        let hold = lock.withLock { () -> Bool in
+            if !_closed { _written.append(contentsOf: bytes) }
+            // Held behind any already held, so completions never reorder.
+            if (_holdsWrites || !heldCompletions.isEmpty) && !_closed { heldCompletions.append(completion); return true }
+            return false
+        }
+        if !hold { completionQueue.async(execute: completion) }
     }
 
     public func resize(cols: Int, rows: Int) {
@@ -140,11 +190,15 @@ public final class ScriptedPty: PtyHandle, @unchecked Sendable {
             handler = nil
             queue = nil
         }
+        // A closed pty drops what was waiting to be written, and says so.
+        let held = lock.withLock { () -> [@Sendable () -> Void] in defer { heldCompletions = [] }; return heldCompletions }
+        for completion in held { completionQueue.async(execute: completion) }
     }
 }
 
 /// Hands out `ScriptedPty`s and records the requests.
-public final class ScriptedPtySpawner: PtySpawner, @unchecked Sendable {
+/// Host-routed for the terminal panel's remote rule: it starts no process, so a remote test may use it.
+public final class ScriptedPtySpawner: HostRoutedPtySpawning, @unchecked Sendable {
     private let lock = NSLock()
     private var _requests: [PtySpawnRequest] = []
     private var _spawned: [ScriptedPty] = []

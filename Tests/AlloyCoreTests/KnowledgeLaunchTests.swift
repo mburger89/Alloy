@@ -201,8 +201,11 @@ private final class KHarness: @unchecked Sendable {
         let h1 = KHarness()
         let ws1 = Workspace(projectRoot: root, appSupport: support, settings: AlloySettings(),
                             locate: { _ in URL(fileURLWithPath: "/fake/claude") }, makeTransport: h1.factory, now: Date.init)
-        _ = await ws1.newSession(name: "a")
+        let a = await ws1.newSession(name: "a")
         await h1.transports[0].emit(fixture: Fixture.lines("edit-turn"))
+        // The session reads its transport's events on its own task, and `stopAll` cancels that task, dropping what it has not
+        // read yet. Wait until the turn's `result` was handled, so the record written to disk carries the turn.
+        await waitUntil("the turn was handled") { a.hasTurn && a.hasConversation && a.status == .idle }
         await ws1.settle()
         await ws1.stopAll()
         let h2 = KHarness()

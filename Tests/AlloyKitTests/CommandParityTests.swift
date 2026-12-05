@@ -99,8 +99,9 @@ import Testing
             let item = try #require(menuItem(window, command.descriptor.menuID))
             #expect(item.title == command.descriptor.title)
             // Close Tab and Close Window close the chooser's window (File > Close was MetalUI's, and is replaced).
-            let closesChooser = ["tab.close", "window.close"].contains(command.descriptor.id)
-            #expect(item.isEnabled == closesChooser, "\(command.descriptor.id) needs a workspace")
+            // Connect to Server… needs no project, so it works from the chooser too.
+            let worksInChooser = ["tab.close", "window.close", "file.connect"].contains(command.descriptor.id)
+            #expect(item.isEnabled == worksInChooser, "\(command.descriptor.id) needs a workspace")
         }
     }
 

@@ -8,7 +8,7 @@ struct PendingTold {
 }
 
 extension Workspace {
-    var toldURL: URL { storeDirectory.appendingPathComponent("told.json") }
+    var toldURL: URL { storeDirectory.appendingHostPath("told.json") }
 
     // MARK: Ordering
 
@@ -39,7 +39,12 @@ extension Workspace {
         guard readIndex.hasReads(excluding: s.id) else { return nil }
         let recent = recentFiles(of: s.id)
         let root = projectRoot, scope = knowledgeScope
-        let prepared = await Task.detached { Self.prepareCandidates(message: message, recent: recent, root: root, scope: scope) }.value
+        let prepared: (candidates: [String], stamps: [String: FileStamp?], canonical: [String: String])
+        if host.id == .local {
+            prepared = await Task.detached { Self.prepareCandidates(message: message, recent: recent, root: root, scope: scope) }.value
+        } else {
+            prepared = await Self.prepareCandidates(message: message, recent: recent, root: root, scope: scope, host: host)
+        }
         guard !prepared.candidates.isEmpty, !isShuttingDown else { return nil }
         var names = Dictionary(sessions.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
         // Readers in other windows are not sessions here; the name they left with their read stands in, with its project.
@@ -93,7 +98,7 @@ extension Workspace {
     /// against the root before any disk access, and a symlink out of the root is refused by `NotePath`.
     nonisolated static func prepareCandidates(message: String, recent: [String], root: URL)
         -> (candidates: [String], stamps: [String: FileStamp?], canonical: [String: String]) {
-        prepareCandidates(message: message, recent: recent, root: root, scope: KnowledgeScope(ownRoot: root.path))
+        prepareCandidates(message: message, recent: recent, root: root, scope: KnowledgeScope(ownRoot: root.path, resolvesOnDisk: true))
     }
 
     /// As above, across every project in `scope`; candidates are scope keys.
@@ -102,9 +107,11 @@ extension Workspace {
         var candidates: [String] = []
         var stamps: [String: FileStamp?] = [:]
         var canonical: [String: String] = [:]
+        // host-local: local twin; a remote project takes the host variant below, which asks the host
         let rootForms = [root.standardizedFileURL.path, root.resolvingSymlinksInPath().path] + scope.spellings
         func add(_ raw: String) {
             let joined = raw.hasPrefix("/") ? raw : root.path + "/" + raw
+            // host-local: local twin: a remote project takes the host-aware variant (prepareCandidates with `host:`)
             let standard = URL(fileURLWithPath: joined).standardizedFileURL.path
             guard rootForms.contains(where: { standard.hasPrefix($0.hasSuffix("/") ? $0 : $0 + "/") }),
                   let path = NotePath.resolve(raw, root: root, scope: scope) else { return }
@@ -126,6 +133,37 @@ extension Workspace {
         return (candidates, stamps, canonical)
     }
 
+    /// `prepareCandidates` for a project on another host: every lookup goes through `host`.
+    nonisolated static func prepareCandidates(message: String, recent: [String], root: URL, scope: KnowledgeScope,
+                                              host: any ProjectHost) async
+        -> (candidates: [String], stamps: [String: FileStamp?], canonical: [String: String]) {
+        var candidates: [String] = []
+        var stamps: [String: FileStamp?] = [:]
+        var canonical: [String: String] = [:]
+        let rootForms = [root.standardized(for: host).path, await host.fs.realpath(root).path] + scope.spellings
+        func add(_ raw: String) async {
+            let joined = raw.hasPrefix("/") ? raw : root.path + "/" + raw
+            let standard = URL.hostPath(joined).standardized(for: host).path
+            guard rootForms.contains(where: { standard.hasPrefix($0.hasSuffix("/") ? $0 : $0 + "/") }),
+                  let path = await NotePath.resolve(raw, root: root, scope: scope, host: host) else { return }
+            guard stamps[path.relative] == nil else { return }
+            let (stamp, _) = await NotesTools.stamp(of: path, host: host)
+            guard let stamp else { return }
+            stamps[path.relative] = stamp
+            candidates.append(path.relative)
+            canonical[path.relative] = scope.key(forReal: path.url.path) ?? path.relative
+        }
+        var named = 0
+        var seenRaw = Set<String>()
+        for raw in AlreadyRead.mentions(in: message) + AlreadyRead.bareTokens(in: message) where seenRaw.insert(raw).inserted {
+            if named >= AlreadyRead.maxCandidates { break }
+            named += 1
+            await add(raw)
+        }
+        for path in recent { await add(path) }
+        return (candidates, stamps, canonical)
+    }
+
     /// A fork starts with what its source had been told.
     func copyTold(from source: UUID, to fork: UUID) {
         // Only what the source still has in context (its current generation), restated for the fork's generation.
@@ -141,19 +179,19 @@ extension Workspace {
 
     /// Writes `told.json` off the main actor, chained and coalesced like `persistReads`.
     func persistTold() {
+        guard storeWritable(toldURL) else { return }
         toldSnapshot = Dictionary(uniqueKeysWithValues: told.map { ($0.key.uuidString, $0.value) })
         guard !toldWriteQueued else { return }
         toldWriteQueued = true
-        let url = toldURL, previous = toldWrite
+        let url = toldURL, previous = toldWrite, host = host, epoch = remoteEpoch
         toldWrite = Task.detached { [weak self] in
             await previous?.value
             guard let snapshot = await self?.takeToldSnapshot() else { return }
             do {
-                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try JSONEncoder().encode(snapshot).write(to: url, options: .atomic)
+                try await Self.writeStoreFile(JSONEncoder().encode(snapshot), to: url, host: host)
             } catch {
                 let message = "Could not save the record of shared notes: \(error.localizedDescription)"
-                await self?.report(message)
+                await self?.storeWriteFailed(error, epoch: epoch, message)
             }
         }
     }

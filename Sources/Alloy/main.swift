@@ -2,9 +2,11 @@ import AlloyACP
 import AlloyCore
 import AlloyKit
 import AlloyPlugins
+import AlloyRemote
 import AppKit
 import Foundation
 import MetalUI
+import SystemConfiguration
 
 StartupTrace.mark("main-entered")
 
@@ -19,6 +21,8 @@ var settings = settingsLoad.settings
 /// Shown by the first workspace only.
 var startupNotice: String? = settingsLoad.movedAside.map { AlloySettings.corruptNotice(movedTo: $0) }
 StartupTrace.mark("settings-loaded")
+let appLog = AlloyLog.logger(.app)
+appLog.notice("Alloy \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev", privacy: .public) started, pid \(getpid(), privacy: .public)")
 GitExecutable.configure(gitPath: settings.git.gitPath)
 let home = NSHomeDirectory()
 StartupTrace.mark("git-configured")
@@ -47,13 +51,20 @@ func makeWorkspace(root: URL) -> Workspace? {
     settings = current
     StartupTrace.mark("makeWorkspace-settings-saved")
     let workspace = Workspace(projectRoot: checked, appSupport: appSupport, settings: current,
+                              host: LocalHost(),
                               makeACPTransport: { ACPTransport(configuration: $0) },
                               loginPATH: { ClaudeLocator.loginShell().path })
     if let notice = startupNotice { workspace.reportStartupProblem(notice); startupNotice = nil }
     themeController.bind(workspace)
     StartupTrace.mark("makeWorkspace-workspace-init-and-theme-bind")
-    // Language servers start lazily, on the first open of a file one handles; they stop with the sessions on quit.
-    LSPCoordinator.installLive(on: workspace, loginPATH: { ClaudeLocator.loginShell().path })
+    // Language servers start lazily, on the first open of a file one handles; they stop with the sessions on quit. A local
+    // project is never refused, so a refusal here is a bug.
+    do {
+        try LSPCoordinator.installLive(on: workspace, loginPATH: { ClaudeLocator.loginShell().path })
+    } catch {
+        AlloyLog.logger(.lsp).error("language servers refused for a local project: \(error.localizedDescription, privacy: .public)")
+        assertionFailure("LSPCoordinator.installLive refused a local project: \(error)")
+    }
     StartupTrace.mark("makeWorkspace-lsp-installed")
     GitCoordinator.installLive(on: workspace)
     StartupTrace.mark("makeWorkspace-git-installed")
@@ -91,9 +102,37 @@ if case .open(let root, _) = initial.choice, let workspace = makeWorkspace(root:
 } else {
     model = LauncherModel()
 }
+model.recents = settings.recentProjects
 StartupTrace.mark("workspace-created")
 // The registry and quick open, shared by the window and the menu bar. Created before the window.
 let center = CommandCenter(launcher: model)
+
+/// This Mac's name (System Settings > Sharing), as another Mac's "This project is open on <name>" shows it. Read from the
+/// dynamic store, which answers at once (`Host.current()` can block on name resolution); the host name only if it has none.
+@MainActor
+func macName() -> String {
+    if let name = SCDynamicStoreCopyComputerName(nil, nil) as String?, !name.isEmpty { return name }
+    return ProcessInfo.processInfo.hostName
+}
+
+/// The remote project this process opens (`alloy alloy-remote://<alias><path>`): its connection, made now so Stop Server
+/// is registered for this window. Nil with the chooser's line when it can't be made.
+@MainActor
+func makeRemoteWindow(_ target: RemoteTarget) -> RemoteWindow? {
+    guard let binary = HostBinary.locate() else {
+        model.notice = RemoteWindow.missingHelper
+        return nil
+    }
+    guard let sshTarget = try? SSHTarget(target.alias) else {
+        model.notice = ConnectFailure(.badAlias).message(alias: target.alias)
+        return nil
+    }
+    let connection = RemoteConnection(target: sshTarget, localBinary: binary, clientID: themeController.remoteClientID(),
+                                      clientName: macName())
+    return RemoteWindow(target: target, connection: connection)
+}
+if case .openRemote(let target) = initial.choice { center.remote = makeRemoteWindow(target) }
+if let remote = center.remote { model.disconnect = { await remote.close() } }
 center.plugins = PluginCoordinator.live(appSupport: appSupport, center: center, themes: themeController)
 if let workspace = model.workspace { center.bind(workspace) }
 StartupTrace.mark("command-center-ready")
@@ -102,6 +141,50 @@ center.standardMenuClaims = { app.standardMenuShortcuts() }
 let settingsWindow = SettingsWindowController { title, size, minSize, root in
     try app.openWindow(title: title, size: size, minSize: minSize, windowStyle: .hiddenTitleBar) { settingsWindowElement(root) }
 }
+/// Starts a new Alloy process with `argument` (a folder, a file or an `alloy-remote://` address), as `alloy <argument>` would.
+@MainActor
+func startNewAlloy(argument: String) {
+    let bundle = Bundle.main.bundleURL
+    if bundle.pathExtension == "app" {
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.arguments = [argument]
+        configuration.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(at: bundle, configuration: configuration)
+    } else if let executable = Bundle.main.executableURL {
+        // `swift run` and development builds have no bundle: start the executable itself.
+        let process = Process()
+        process.executableURL = executable
+        process.arguments = [argument]
+        try? process.run()
+    }
+}
+
+/// Runs `ssh <alias>` in Terminal.app through a throwaway `.command` file; the alias is validated and single-quoted.
+@MainActor
+func openSSHInTerminal(alias: String) {
+    guard let script = RemoteTarget.sshCommandScript(alias: alias) else { return }
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("alloy-ssh-\(UUID().uuidString).command")
+    // Created with its final mode, never readable or runnable by others at any moment.
+    guard FileManager.default.createFile(atPath: url.path, contents: Data(script.utf8), attributes: [.posixPermissions: 0o700]) else { return }
+    NSWorkspace.shared.open([url], withApplicationAt: URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app"),
+                            configuration: NSWorkspace.OpenConfiguration())
+    // Terminal has read the file long before this.
+    DispatchQueue.main.asyncAfter(deadline: .now() + 60) { try? FileManager.default.removeItem(at: url) }
+}
+
+let connectWindow = ConnectWindowController(
+    opener: { title, size, minSize, root in
+        try app.openWindow(title: title, size: size, minSize: minSize, windowStyle: .hiddenTitleBar) { connectWindowElement(root) }
+    },
+    browsing: LiveRemoteBrowser.live(localBinary: { HostBinary.locate() }, clientID: { themeController.remoteClientID() },
+                                     clientName: { macName() }),
+    sshConfig: { SSHConfigHosts.load(from: SSHConfigHosts.defaultFile) },
+    recents: { themeController.currentSettings.recentProjects },
+    launch: { target in
+        try? themeController.recordRecent(RecentProject(remote: target))
+        startNewAlloy(argument: target.argument)
+    },
+    openTerminal: { openSSHInTerminal(alias: $0) })
 // The updater starts only in a real bundled app that has a feed URL and a public key (never under `swift run` or in
 // tests). Its UI is Alloy's own: a sidebar banner, a Settings section and the menu item below. An update installs
 // only on quit or through the banner's "Restart to update", both after the normal shutdown stopped every session.
@@ -124,7 +207,10 @@ let updatesEnabled = updateController.start(bundleURL: Bundle.main.bundleURL,
                                             info: Bundle.main.infoDictionary ?? [:],
                                             environment: ProcessInfo.processInfo.environment)
 StartupTrace.mark("updater-started")
-model.onShutdownComplete = { updateController.applicationWillQuit() }
+model.onShutdownComplete = {
+    appLog.notice("Alloy shutdown complete; quitting")
+    updateController.applicationWillQuit()
+}
 settingsWindow.updates = updatesEnabled ? updateModel : nil
 StartupTrace.mark("before-openWindow")
 let window = try app.openWindow(title: "Alloy", size: alloyWindowSize, minSize: Size(width: Pixels(900), height: Pixels(500)),
@@ -152,7 +238,8 @@ if let dumpURL = FrameTimingRecorder.install(on: window, environment: ProcessInf
 
 StartupTrace.mark("frame-timing-installed")
 FrameTimingRecorder.installStartupTrace(on: window)
-BuiltinCommands.register(into: center, launcher: model, settings: { settingsWindow }, themes: { themeController })
+BuiltinCommands.register(into: center, launcher: model, settings: { settingsWindow }, themes: { themeController },
+                         connect: { connectWindow })
 StartupTrace.mark("builtin-commands-registered")
 // File > Open…: the system open dialog (any file type, several files), and, for a file outside the project, a new Alloy
 // started with the file as its argument, which is what `alloy <file>` does (the file's own repository becomes the project).
@@ -165,24 +252,25 @@ center.chooseSaveURL = { name, directory in
     // A cancelled dialog and a dialog error both save nothing.
     (try? await window.fileDialogs.saveFile(defaultFilename: name, directory: directory)) ?? nil
 }
+// A remote window's Save As and first save of an Untitled tab: a picker of the server's folders, never this Mac's panel.
+let remoteSavePanel = RemoteSavePanelController { title, size, minSize, root in
+    try app.openWindow(title: title, size: size, minSize: minSize, windowStyle: .hiddenTitleBar) { remoteSavePanelElement(root) }
+}
+center.chooseRemoteSaveTarget = { request in await remoteSavePanel.choose(request, themes: themeController) }
+// File > Open… in a remote window: the same picker in open mode (its own window, so Save As and Open can't collide).
+let remoteOpenPanel = RemoteSavePanelController { title, size, minSize, root in
+    try app.openWindow(title: title, size: size, minSize: minSize, windowStyle: .hiddenTitleBar) { remoteSavePanelElement(root) }
+}
+center.chooseRemoteOpenURL = { request in await remoteOpenPanel.choose(request, themes: themeController)?.url }
+model.remotePickers = [remoteSavePanel, remoteOpenPanel]
+// "Save Copies to This Mac…" when a remote window closes with edits its server can't take: a folder on this Mac.
+model.chooseCopiesFolder = {
+    (try? await window.fileDialogs.openFiles(allowedContentTypes: [.folder]))?.first
+}
 // File > Close Window, and ⌘W with no project: the key window's own close, which asks as its close button does.
 center.isProjectWindowKey = { window.controlActiveState == .key }
 center.closeKeyWindow = { NSApp.keyWindow?.performClose(nil) }
-center.openOutsideProject = { url in
-    let bundle = Bundle.main.bundleURL
-    if bundle.pathExtension == "app" {
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.arguments = [url.path]
-        configuration.createsNewApplicationInstance = true
-        NSWorkspace.shared.openApplication(at: bundle, configuration: configuration)
-    } else if let executable = Bundle.main.executableURL {
-        // `swift run` and development builds have no bundle: start the executable itself.
-        let process = Process()
-        process.executableURL = executable
-        process.arguments = [url.path]
-        try? process.run()
-    }
-}
+center.openOutsideProject = { url in startNewAlloy(argument: url.path) }
 Task { await center.plugins?.activate() }
 app.commands {
     alloyCommands(center: center, updates: updatesEnabled ? updateModel : nil, checkForUpdates: { updateController.checkForUpdates() },
@@ -217,16 +305,69 @@ model.chooseFolder = {
             return
         }
         guard let url = urls.first else { app.terminate(); return }
-        let picked = choose([url.path])
-        if case .open(let root, _) = picked.choice, let workspace = makeWorkspace(root: root) {
-            center.bind(workspace)
-            model.adopt(workspace)
-            await workspace.restore()
-            center.plugins?.noteStartupComplete()
-        } else {
-            model.message = picked.reason ?? "That folder can't be used as a project."
-        }
+        await openPicked(url.path)
     }
+}
+
+/// Opens the folder at `path` in this window as the project, or says why it can't.
+@MainActor
+func openPicked(_ path: String) async {
+    let picked = choose([path])
+    if case .open(let root, _) = picked.choice, let workspace = makeWorkspace(root: root) {
+        center.bind(workspace)
+        model.adopt(workspace)
+        await workspace.restore()
+        center.plugins?.noteStartupComplete()
+    } else {
+        model.message = picked.reason ?? "That folder can't be used as a project."
+    }
+}
+
+/// Connects the remote window, then opens its project here: the workspace over the connection's host, attached (taken over
+/// from another Mac that had it), restored. A failure before there is a project shows the Connect error in its window.
+@MainActor
+func openRemoteProject(_ remote: RemoteWindow) async {
+    model.remoteOpening = remote
+    defer { model.remoteOpening = nil }
+    let root = URL.hostPath(remote.target.path, isDirectory: true)
+    let outcome = await remote.open { host in
+        // Agents run in the host's daemon: the factories start (or attach to) the session there, so nothing starts on this Mac,
+        // and the workspace reads neither the Keychain nor any launch file for them.
+        Workspace(projectRoot: root, appSupport: appSupport,
+                  settings: themeController.currentSettings, host: host,
+                  makeTransport: RemoteSessionTransport.claudeFactory(host: host, root: root),
+                  makeACPTransport: RemoteSessionTransport.acpFactory(host: host, root: root), loginPATH: { nil })
+    }
+    switch outcome {
+    case .opened(let workspace):
+        model.notice = nil
+        if let notice = startupNotice { workspace.reportStartupProblem(notice); startupNotice = nil }
+        themeController.bind(workspace)
+        // No language servers or plugin processes yet: `LSPCoordinator.installLive` would refuse, so it is not installed.
+        // Terminals and agents run on the host (`TerminalPanelStore.forWindow` gives the window a `RemotePtySpawner`; the workspace's
+        // transports start sessions in the daemon). Git runs on the host.
+        GitCoordinator.installLive(on: workspace)
+        // The restore imports what agents wrote while this Mac was away, then calls this: the watches start behind the import (so no
+        // such write is first seen as an outside edit) and ahead of the sessions' attach.
+        workspace.remoteAfterImport = { [weak workspace] in workspace?.startWatching() }
+        center.bind(workspace)
+        model.adopt(workspace)
+        await workspace.restore()
+        // A host without agents never imports: its watches start now (starting twice is a no-op).
+        workspace.startWatching()
+        center.plugins?.noteStartupComplete()
+    case .failed(let failure):
+        model.notice = failure.message(alias: remote.alias)
+        connectWindow.open(themes: themeController, showing: failure, alias: remote.alias)
+    case .cancelled:
+        break
+    }
+}
+
+// A recent on the chooser: a local folder opens here, a server project in a new Alloy.
+model.openRecent = { recent in
+    if let remote = recent.remote { startNewAlloy(argument: remote.argument) }
+    else if let local = recent.local, model.workspace == nil { Task { @MainActor in await openPicked(local) } }
 }
 
 if let workspace = model.workspace {
@@ -237,6 +378,9 @@ if let workspace = model.workspace {
         StartupTrace.mark("restore-finished")
         center.plugins?.noteStartupComplete()
     }
+} else if case .openRemote = initial.choice {
+    // The chooser shows the connection's progress (or why it can't start) until the project opens; no folder panel.
+    if let remote = center.remote { Task { await openRemoteProject(remote) } }
 } else if !arguments.isEmpty, let reason = initial.reason {
     model.message = reason
 } else {

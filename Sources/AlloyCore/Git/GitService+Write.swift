@@ -7,11 +7,27 @@ extension GitService {
     private func writeFailure(_ message: String) -> GitCommandResult { GitCommandResult(ok: false, stderr: message) }
 
     private func write(_ args: [String], stdin: Data? = nil) async -> GitCommandResult {
+        var epoch = 0
+        if let writeGate {
+            let (refusal, began) = await writeGate.begin()
+            if let refusal { return writeFailure(refusal) }
+            epoch = began
+        }
         await discover()
         guard state == .ready, let top = repoTop else {
+            // The repository lookup never reached the host: the window hears of it as it would of the write itself.
+            if let writeGate, discoverUnreachable { await writeGate.hostFailed(epoch, nil) }
             return writeFailure(state == .notARepo ? "This folder is not a git repository." : "Git is not available.")
         }
         let r = await run(args, in: top, stdin: stdin, readOnly: false)
+        // A run the host refused because another Mac has the project: the window is taken over, and says why.
+        if let writeGate, let refusal = r.refusal, case .takenOver(let by) = refusal {
+            await writeGate.hostFailed(epoch, refusal)
+            return writeFailure(Workspace.takenOverReason(by: by ?? "another Mac"))
+        }
+        // Only a run that never reached the host (its link is down) says anything about the host; any other failure,
+        // a timeout included, is an ordinary git error and leaves the window as it is.
+        if let writeGate, r.unreachable, !r.timedOut { await writeGate.hostFailed(epoch, nil) }
         let text = String(decoding: r.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         if r.timedOut { return writeFailure(text.isEmpty ? "git took too long and was stopped." : text) }
         if r.status != 0 { return writeFailure(text.isEmpty ? "git failed (exit \(r.status))." : text) }
@@ -120,20 +136,27 @@ extension GitService {
     public func staleLockExists(now: Date = Date()) async -> Bool {
         await discover()
         guard let gitDir else { return false }
-        let path = gitDir.appendingPathComponent("index.lock").path
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
-              let modified = attrs[.modificationDate] as? Date else { return false }
+        guard let modified = await host.fs.lstamp(gitDir.appendingHostPath("index.lock"))?.modified else { return false }
         return now.timeIntervalSince(modified) > 60
     }
 
     /// Removes `index.lock` when it is older than 60 s (a crashed git left it); a younger one may belong to a running git.
     @discardableResult
     public func removeStaleLock(now: Date = Date()) async -> Bool {
+        var epoch = 0
+        if let writeGate {
+            let (refusal, began) = await writeGate.begin()
+            if refusal != nil { return false }
+            epoch = began
+        }
         await discover()
         guard let gitDir else { return false }
-        let url = gitDir.appendingPathComponent("index.lock")
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
-              let modified = attrs[.modificationDate] as? Date, now.timeIntervalSince(modified) > 60 else { return false }
-        return (try? FileManager.default.removeItem(at: url)) != nil
+        let url = gitDir.appendingHostPath("index.lock")
+        guard let modified = await host.fs.lstamp(url)?.modified, now.timeIntervalSince(modified) > 60 else { return false }
+        do { try await host.fs.remove(url) } catch {
+            if let writeGate, Workspace.isHostFailure(error) { await writeGate.hostFailed(epoch, error as? HostAccessError) }
+            return false
+        }
+        return true
     }
 }

@@ -1,3 +1,4 @@
+import AlloyCore
 import Foundation
 import SwiftTreeSitter
 import TreeSitterBash
@@ -130,7 +131,8 @@ struct LanguageSupport: Sendable {
     static func report(_ message: String, key: String) {
         let first = lock.withLock { reported.insert(key).inserted }
         if first {
-            NSLog("AlloyHighlight: %@", message)
+            // The message names a language and a grammar or query error: no paths or user text.
+            AlloyLog.logger(.app).error("highlight: \(message, privacy: .public)")
             assertionFailure(message)
         }
     }

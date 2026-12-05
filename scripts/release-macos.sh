@@ -59,6 +59,13 @@ ROOT=$PWD
 TAG="v$VERSION"
 NOTES="docs/releases/$VERSION.md"
 
+# The host build constant must be this release: the app upgrades a running server only when its own HostBuild.release is
+# newer than the server's.
+if [ "$APPCAST_ONLY" = 0 ]; then
+HOST_BUILD_RELEASE=$(sed -n 's/.*static let release = "\([^"]*\)".*/\1/p' Sources/AlloyRemote/HostBuild.swift 2>/dev/null | head -n 1) || HOST_BUILD_RELEASE=""
+[ "$HOST_BUILD_RELEASE" = "$VERSION" ] || { echo "error: HostBuild.release is '${HOST_BUILD_RELEASE:-missing}' in Sources/AlloyRemote/HostBuild.swift but the release is $VERSION; update it first" >&2; exit 2; }
+fi
+
 die() { echo "ERROR: $*" >&2; exit 1; }
 # step <name> <command...>: run, naming the step if it fails. Note that errexit is off
 # inside functions run this way, so such functions must check every command themselves.
@@ -212,6 +219,9 @@ else
     step "bundle" scripts/bundle-macos.sh --version "$VERSION" --build "$BUILD_NUMBER"
 fi
 [ -d "$APP" ] || die "step 'bundle' failed: $APP missing"
+HELPER="Contents/Helpers/alloy-host"
+[ -x "$APP/$HELPER" ] || die "step 'bundle' failed: $APP/$HELPER missing"
+step "verify helper signature" codesign --verify --strict "$APP/$HELPER"
 
 # json_field <key>: reads JSON on stdin.
 json_field() { plutil -extract "$1" raw -o - - 2>/dev/null; }
@@ -295,6 +305,8 @@ verify_dmg_app() {
     mkdir -p "$vm" || return 1
     attach "$vm" "$ROOT/$DMG" -readonly -nobrowse || return 1
     codesign --verify --deep --strict "$vm/Alloy.app" || rc=1
+    [ -x "$vm/Alloy.app/$HELPER" ] || { echo "image has no $HELPER" >&2; rc=1; }
+    codesign --verify --strict "$vm/Alloy.app/$HELPER" || rc=1
     if [ "$DRY" = 0 ]; then
         spctl -a -t exec -vv "$vm/Alloy.app" || rc=1
         xcrun stapler validate "$vm/Alloy.app" || rc=1

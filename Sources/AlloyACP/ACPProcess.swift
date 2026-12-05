@@ -42,9 +42,12 @@ public final class ACPProcess: @unchecked Sendable {
         for (k, v) in environment { env[k] = v }
         if let merged = ClaudeLocator.mergePATH(login: loginPATH, existing: env["PATH"]) { env["PATH"] = merged }
         guard let resolved = Self.resolve(command, path: env["PATH"]) else {
+            AlloyLog.logger(.agents).error("agent not found: \(command)")
             throw ACPProcessError.notInstalled(command: command)
         }
+        // host-local: spawns the ACP agent on this Mac; Workspace refuses this transport for a remote project (LocalProcessTransport)
         let p = Process()
+        // host-local: launches the agent executable on this Mac
         p.executableURL = URL(fileURLWithPath: resolved)
         p.arguments = arguments
         p.environment = env
@@ -103,6 +106,7 @@ public final class ACPProcess: @unchecked Sendable {
                       outPipe.fileHandleForWriting, errHandle, errPipe.fileHandleForWriting] {
                 try? h.close()
             }
+            AlloyLog.logger(.agents).error("agent failed to launch: \(error.localizedDescription)")
             throw ACPProcessError.launchFailed(error.localizedDescription)
         }
         _ = fcntl(stdin.fileDescriptor, F_SETNOSIGPIPE, 1)
@@ -112,6 +116,7 @@ public final class ACPProcess: @unchecked Sendable {
     }
 
     private static func resolve(_ command: String, path: String?) -> String? {
+        // host-local: spawns the ACP agent on this Mac; Workspace refuses this transport for a remote project (LocalProcessTransport)
         let fm = FileManager.default
         if command.contains("/") { return fm.isExecutableFile(atPath: command) ? command : nil }
         for dir in (path ?? "").split(separator: ":") {

@@ -44,7 +44,7 @@ public struct SearchQuery: Sendable, Codable, Equatable {
     }
 }
 
-public struct SearchMatch: Sendable, Equatable {
+public struct SearchMatch: Sendable, Equatable, Codable {
     /// 1-based line number.
     public var line: Int
     /// Byte offset of the start of the line in the file.

@@ -17,18 +17,18 @@ struct DefinitionParsingTests {
 
     @Test func parsesLocationLocationArrayAndLinks() {
         let location = json(#"{"uri":"file:///work/proj/src/a.rs","range":{"start":{"line":1,"character":2},"end":{"line":1,"character":5}}}"#)
-        #expect(DefinitionParsing.parse(location, root: root) == [.inWorkspace(path: "src/a.rs", range: range(1, 2, 1, 5))])
+        #expect(DefinitionParsing.parse(location, root: root, resolvingSymlinks: true) == [.inWorkspace(path: "src/a.rs", range: range(1, 2, 1, 5))])
         let array = json(#"[{"uri":"file:///work/proj/b.rs","range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}}},{"uri":"file:///work/proj/c.rs","range":{"start":{"line":3,"character":0},"end":{"line":4,"character":0}}}]"#)
-        #expect(DefinitionParsing.parse(array, root: root).count == 2)
+        #expect(DefinitionParsing.parse(array, root: root, resolvingSymlinks: true).count == 2)
         let links = json(#"[{"targetUri":"file:///work/proj/d.rs","targetRange":{"start":{"line":0,"character":0},"end":{"line":9,"character":0}},"targetSelectionRange":{"start":{"line":2,"character":4},"end":{"line":2,"character":8}},"originSelectionRange":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}}}]"#)
-        #expect(DefinitionParsing.parse(links, root: root) == [.inWorkspace(path: "d.rs", range: range(2, 4, 2, 8))])
-        #expect(DefinitionParsing.parse(.null, root: root).isEmpty)
-        #expect(DefinitionParsing.parse(json("[]"), root: root).isEmpty)
+        #expect(DefinitionParsing.parse(links, root: root, resolvingSymlinks: true) == [.inWorkspace(path: "d.rs", range: range(2, 4, 2, 8))])
+        #expect(DefinitionParsing.parse(.null, root: root, resolvingSymlinks: true).isEmpty)
+        #expect(DefinitionParsing.parse(json("[]"), root: root, resolvingSymlinks: true).isEmpty)
     }
 
     @Test func externalTargetsAreMarkedExternal() {
         let outside = json(#"[{"uri":"file:///usr/lib/std.rs","range":{"start":{"line":7,"character":0},"end":{"line":7,"character":3}}},{"uri":"file:///work/proj-other/x.rs","range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}}}]"#)
-        let targets = DefinitionParsing.parse(outside, root: root)
+        let targets = DefinitionParsing.parse(outside, root: root, resolvingSymlinks: true)
         #expect(targets == [.external(url: URL(fileURLWithPath: "/usr/lib/std.rs"), range: range(7, 0, 7, 3)),
                             .external(url: URL(fileURLWithPath: "/work/proj-other/x.rs"), range: range(0, 0, 0, 1))])
     }

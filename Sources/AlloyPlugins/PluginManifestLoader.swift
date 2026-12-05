@@ -18,15 +18,18 @@ public enum PluginManifestLoader {
     private static let contributionKeys: Set<String> = ["themes", "languageServers", "settings", "commands", "taskCommands",
                                                         "panels", "mcpTools"]
 
-    public static func load(folder: URL, pathDirs: [String]) -> Result<PluginManifest, PluginManifestError> {
-        do { return .success(try parse(folder: folder, pathDirs: pathDirs)) }
+    /// With `resolvesInterpreters` false a bare `main.command` that is not a file in the folder is taken as an interpreter
+    /// without looking it up on `pathDirs`: for a process that launches no plugin (a remote project's window), which then
+    /// needs no PATH (no login-shell lookup) and still loads the manifest's declarative parts.
+    public static func load(folder: URL, pathDirs: [String], resolvesInterpreters: Bool = true) -> Result<PluginManifest, PluginManifestError> {
+        do { return .success(try parse(folder: folder, pathDirs: pathDirs, resolvesInterpreters: resolvesInterpreters)) }
         catch let e as PluginManifestError { return .failure(e) }
         catch { return .failure(.notJSON) }
     }
 
     // MARK: Parsing
 
-    private static func parse(folder: URL, pathDirs: [String]) throws -> PluginManifest {
+    private static func parse(folder: URL, pathDirs: [String], resolvesInterpreters: Bool) throws -> PluginManifest {
         let file = folder.appendingPathComponent(fileName)
         guard FileManager.default.fileExists(atPath: file.path) else { throw PluginManifestError.missingManifest }
         let size = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int) ?? 0
@@ -64,7 +67,7 @@ public enum PluginManifestLoader {
             contributes = try parseContributions(obj, folder: folder)
         }
 
-        let main = try parseMain(top["main"], folder: folder, pathDirs: pathDirs)
+        let main = try parseMain(top["main"], folder: folder, pathDirs: pathDirs, resolvesInterpreters: resolvesInterpreters)
 
         if main == nil {
             if !contributes.commands.isEmpty { throw PluginManifestError.needsMain("commands") }
@@ -121,7 +124,7 @@ public enum PluginManifestLoader {
 
     // MARK: main
 
-    private static func parseMain(_ v: JSONValue?, folder: URL, pathDirs: [String]) throws -> PluginMain? {
+    private static func parseMain(_ v: JSONValue?, folder: URL, pathDirs: [String], resolvesInterpreters: Bool) throws -> PluginMain? {
         guard let v else { return nil }
         guard case .object(let obj) = v else { throw PluginManifestError.invalidField("main", "an object") }
         for key in obj.keys.sorted() where key != "command" && key != "args" { throw PluginManifestError.unknownKey("main.\(key)") }
@@ -134,6 +137,7 @@ public enum PluginManifestLoader {
         // that is neither is reported as a missing file when it looks like one (has an extension), else as not on PATH.
         let bare = !command.contains("/")
         if bare, !fm.fileExists(atPath: folder.appendingPathComponent(command).path) {
+            guard resolvesInterpreters else { return PluginMain(command: command, args: args) }
             let found = pathDirs.contains { fm.isExecutableFile(atPath: URL(fileURLWithPath: $0).appendingPathComponent(command).path) }
             if found { return PluginMain(command: command, args: args) }
             throw command.contains(".") ? PluginManifestError.mainMissing : PluginManifestError.mainNotFoundOnPath(command)

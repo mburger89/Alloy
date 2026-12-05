@@ -27,10 +27,17 @@ struct TerminalPanel: Component, Equatable {
         // Read here, so a theme or terminal-settings change reruns the panel (and only the panes whose look changed).
         let appearance = store.appearance(themes: themes)
         VStack(spacing: 0) {
-            TerminalTabStrip(store: store, tabs: store.tabSummaries, activeID: layout.activeTab, style: style).equatable()
-            if let tab = layout.active {
-                // Keyed by the tab so a tab switch rebuilds, while a split or close keeps the siblings' identity.
-                TerminalSplitNodeView(node: tab.tree, store: store, appearance: appearance).id(tab.id.uuidString)
+            if store.refusal != nil {
+                // A remote project's window has no shells yet (`TerminalPanelStore.refusal`).
+                Text(verbatim: "Terminals: \(RemoteGating.laterUpdate)").font(size: 12).foregroundColor(.mutedInk)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .accessibilityIdentifier("terminal-remote-off")
+            } else {
+                TerminalTabStrip(store: store, tabs: store.tabSummaries, activeID: layout.activeTab, style: style).equatable()
+                if let tab = layout.active {
+                    // Keyed by the tab so a tab switch rebuilds, while a split or close keeps the siblings' identity.
+                    TerminalSplitNodeView(node: tab.tree, store: store, appearance: appearance).id(tab.id.uuidString)
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

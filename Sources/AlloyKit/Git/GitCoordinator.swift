@@ -39,7 +39,11 @@ public final class GitCoordinator {
     @discardableResult
     public static func install(on workspace: Workspace, service: GitService? = nil) -> GitCoordinator {
         GitExecutable.configure(gitPath: workspace.settings.git.gitPath)
-        let service = service ?? GitService(root: workspace.projectRoot, clock: workspace.scheduleClock)
+        // A remote project's git writes wait on the workspace (offline, taken over); an injected service must too.
+        precondition(service.map { $0.hasWriteGate || workspace.host.id == .local } ?? true,
+                     "a remote workspace's GitService needs its gitWriteGate")
+        let service = service ?? GitService(root: workspace.projectRoot, clock: workspace.scheduleClock, host: workspace.host,
+                                            runner: nil, writeGate: workspace.gitWriteGate)
         let coordinator = GitCoordinator(workspace: workspace, service: service)
         workspace.gitServices = coordinator
         coordinator.listen()

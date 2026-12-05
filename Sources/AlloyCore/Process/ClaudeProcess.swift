@@ -43,7 +43,7 @@ struct LineSplitter {
 }
 
 /// Runs the user's `claude` and exposes its stream-json stdout as `ProcessEvent`s.
-public actor ClaudeProcess: SessionTransport {
+public actor ClaudeProcess: LocalProcessTransport {
     /// Maximum time to wait for stdout/stderr EOF after the process has terminated
     /// (a grandchild may have inherited the pipes).
     private static let eofGrace: Duration = .seconds(2)
@@ -81,6 +81,7 @@ public actor ClaudeProcess: SessionTransport {
         guard !started else { throw ClaudeProcessError.alreadyStarted }
         started = true
 
+        // host-local: spawns the claude CLI on this Mac; Workspace refuses this transport for a remote project (LocalProcessTransport)
         let p = Process()
         p.executableURL = configuration.executable
         p.arguments = argumentsPrefix + configuration.arguments()
@@ -109,6 +110,7 @@ public actor ClaudeProcess: SessionTransport {
 
         do { try p.run() } catch {
             started = false
+            AlloyLog.logger(.agents).error("claude failed to launch: \(error.localizedDescription)")
             outHandle.readabilityHandler = nil
             errHandle.readabilityHandler = nil
             for h in [inPipe.fileHandleForReading, inPipe.fileHandleForWriting, outHandle,
@@ -167,6 +169,9 @@ public actor ClaudeProcess: SessionTransport {
             try? outHandle.close()
             try? errHandle.close()
             let tail = await errTask.value
+            // 0 and 143 (SIGTERM) are a normal end or Alloy stopping the process; anything else is a failure.
+            if status == 0 || status == 143 { AlloyLog.logger(.agents).notice("claude exited with status \(status)") }
+            else { AlloyLog.logger(.agents).error("claude exited unexpectedly with status \(status)") }
             self.markExited()
             continuation.yield(.exited(status: status, stderrTail: String(decoding: tail, as: UTF8.self)))
             continuation.finish()

@@ -107,7 +107,7 @@ extension Workspace {
         if let p = presentations[pane]?[path] { return p }
         if case .chat = pane { return .inline }
         // CSV and TSV open as a table in a Code group until the user picks another presentation (not persisted).
-        if Presentation.offersTable(language: URL(fileURLWithPath: path).pathExtension.lowercased()) { return .table }
+        if Presentation.offersTable(language: URL.hostPath(path).pathExtension.lowercased()) { return .table }
         return .plain
     }
 
@@ -142,23 +142,72 @@ extension Workspace {
 }
 
 extension Workspace {
+    /// `url` with symlinks resolved on the project's host, standardized. A path that does not exist yet (a Save As
+    /// target) resolves through its nearest existing parent, so it compares equal to the same file once written.
+    func hostResolved(_ url: URL) async -> URL {
+        let url = url.standardized(for: host)
+        if await host.fs.kind(url) != .missing { return await host.fs.realpath(url).standardized(for: host) }
+        let parent = url.deletingLastPathComponent()
+        if parent.path == url.path { return url }
+        return await hostResolved(parent).appendingHostPath(url.lastPathComponent)
+    }
+
     /// File > Save As…: writes the buffer of `path` to `target`.
     /// - Inside the project: the original is saved first (Alloy autosaves, so typing is never discarded), then the copy is
     ///   written, then the tab is replaced in place (same pane, same index, now active) by the new path and the original
     ///   document is closed, without a second tab. A `target` that is the file's own path is a plain deliberate save.
     /// - Outside the project: the copy is written and the tab stays as it is.
     /// A failed save or write throws and changes nothing further.
-    public func saveAs(_ path: String, to target: URL, in pane: PaneID? = nil) async throws {
+    ///
+    /// On a remote host `target` is a server path the user picked on the server (never this Mac's save panel), and
+    /// `replacing` is the stamp of the file the user agreed to replace there (nil for a new file); see `writeChosenTarget`.
+    /// A local project ignores it (its save panel asked about the file it replaces).
+    public func saveAs(_ path: String, to target: URL, in pane: PaneID? = nil, replacing: FileStamp? = nil) async throws {
         let pane = pane ?? defaultPane
         guard let doc = documents[path] else { return }
-        let root = projectRoot.resolvingSymlinksInPath().standardizedFileURL.path
-        let resolved = target.resolvingSymlinksInPath().standardizedFileURL.path
+        try refuseWhileRemoteReadOnly()
+        let root = await hostResolved(projectRoot).path
+        let resolved = await hostResolved(target).path
+        guard documents[path] === doc else { return }   // closed during the awaits above
         let relative = resolved.hasPrefix(root + "/") ? String(resolved.dropFirst(root.count + 1)) : nil
         if relative == path { try await save(path, format: true); return }
         if relative != nil { try await save(path) }
-        try doc.buffer.snapshot().text.write(to: target, atomically: true, encoding: .utf8)
+        guard documents[path] === doc else { return }   // the tab was closed while the save ran
+        let text = doc.buffer.snapshot().text
+        if host.fs.isLocal {
+            // host-local: the project is on this Mac, so Save As writes with today's exact call (mode, symlink and error text as before)
+            try text.write(to: target, atomically: true, encoding: .utf8)
+        } else {
+            do { try await writeChosenTarget(Data(text.utf8), at: target, replacing: replacing) } catch {
+                report("Can't save \(title(of: path)) to \(target.lastPathComponent): \(error.localizedDescription)")
+                throw error
+            }
+        }
         guard let relative else { return }
         await replaceTab(path, with: relative, in: pane)
+    }
+
+    /// Writes a Save As or first-save target on a remote host, which the user chose on that host. A file the user agreed to
+    /// replace (`replacing`, its stamp when they agreed) is replaced only if it is still that file; a new one (nil) only if
+    /// nothing is there yet. Either way a file that changed on the server in the meantime is never overwritten: the write
+    /// throws `RemoteTargetChanged` and nothing is written.
+    func writeChosenTarget(_ data: Data, at target: URL, replacing: FileStamp?) async throws {
+        try refuseWhileRemoteReadOnly()
+        let fs = host.fs, epoch = remoteEpoch
+        let alias = if case .remote(let alias) = host.id { alias } else { "the server" }
+        if replacing == nil {
+            let kind = await fs.kind(target)
+            if kind == .other {
+                // `kind` answers `.other` for "unknown" too (the link just dropped): ask something that throws, so an
+                // unreachable host says so ("Reconnecting to <host>…") instead of "now exists".
+                do { _ = try await hostCall(epoch: epoch) { try await fs.list(target.deletingLastPathComponent()) } } catch is HostUnavailable {
+                    throw RemoteReadOnly(reason: Self.reconnectingReason(to: alias))
+                } catch {}
+            }
+            if kind != .missing { throw RemoteTargetChanged(name: target.lastPathComponent, host: alias, created: true) }
+        }
+        let outcome = try await hostCall(epoch: epoch) { try await fs.replaceAtomically(data, at: target, unlessMovedFrom: replacing) }
+        if case .moved = outcome, replacing != nil { throw RemoteTargetChanged(name: target.lastPathComponent, host: alias, created: false) }
     }
 
     /// The pane holding `path`'s tab: the default pane when it does, else the first that does.
@@ -188,10 +237,22 @@ extension Workspace {
     /// - Outside the project, the Untitled tab closes and `target` is returned for the caller to open the way Open… does.
     /// A target that is already open takes the text through its own document (a user edit, then a save); one that is
     /// read-only throws. A write error throws and changes nothing.
-    public func saveUntitled(_ key: String, to target: URL, in pane: PaneID) async throws -> URL? {
+    ///
+    /// On a remote host `target` and `replacing` are as for `saveAs`.
+    public func saveUntitled(_ key: String, to target: URL, in pane: PaneID, replacing: FileStamp? = nil) async throws -> URL? {
         guard isUntitled(key), let doc = documents[key] else { return nil }
-        let root = projectRoot.resolvingSymlinksInPath().standardizedFileURL.path
-        let resolved = target.resolvingSymlinksInPath().standardizedFileURL.path
+        try refuseWhileRemoteReadOnly()
+        let root = await hostResolved(projectRoot).path
+        let resolved = await hostResolved(target).path
+        guard isUntitled(key), documents[key] === doc else { return nil }   // closed during the awaits above
+        // A remote target that resolves outside the project on the server (a folder in it that links elsewhere) is refused
+        // before anything is written: it could only be opened by a new Alloy on this Mac, at a path that is the server's.
+        if !host.fs.isLocal, !resolved.hasPrefix(root + "/") {
+            let alias = if case .remote(let alias) = host.id { alias } else { "the server" }
+            let refusal = RemoteTargetOutsideProject(name: target.lastPathComponent, host: alias)
+            report("Can't save \(title(of: key)) to \(target.lastPathComponent): \(refusal.localizedDescription)")
+            throw refusal
+        }
         let text = doc.buffer.snapshot().text
         if resolved.hasPrefix(root + "/") {
             let relative = String(resolved.dropFirst(root.count + 1))
@@ -209,7 +270,14 @@ extension Workspace {
                 return nil
             }
         }
-        do { try text.write(to: target, atomically: true, encoding: .utf8) } catch {
+        do {
+            if host.fs.isLocal {
+                // host-local: the project is on this Mac, so Save Untitled writes with today's exact call (mode, symlink and error text as before)
+                try text.write(to: target, atomically: true, encoding: .utf8)
+            } else {
+                try await writeChosenTarget(Data(text.utf8), at: target, replacing: replacing)
+            }
+        } catch {
             report("Can't save \(title(of: key)) to \(target.lastPathComponent): \(error.localizedDescription)")
             throw error
         }
@@ -222,5 +290,46 @@ extension Workspace {
         for holder in panesHolding(key) where holder != pane { await replaceTab(key, with: relative, in: holder) }
         await replaceTab(key, with: relative, in: pane)
         return nil
+    }
+}
+
+/// A file picked for File > Open… in a remote window lies outside the project on the server: nothing was opened.
+public struct RemoteOpenOutsideProject: Error, LocalizedError, Equatable, Sendable {
+    public var name: String
+    public var host: String
+    public init(name: String, host: String) { self.name = name; self.host = host }
+    public var errorDescription: String? {
+        "\u{201C}\(name)\u{201D} is outside the project on \(host); nothing was opened. A remote window opens files inside its project."
+    }
+}
+
+extension Workspace {
+    /// File > Open… picked a file outside a remote project: says so in the window (it never starts an Alloy on this Mac).
+    public func reportRemoteOpenOutsideProject(_ url: URL) {
+        let alias = if case .remote(let alias) = host.id { alias } else { "the server" }
+        report("Can't open \(url.lastPathComponent): \(RemoteOpenOutsideProject(name: url.lastPathComponent, host: alias).localizedDescription)")
+    }
+}
+
+/// A first-save target on a remote host lies outside the project there (once its links are followed): nothing was written.
+public struct RemoteTargetOutsideProject: Error, LocalizedError, Equatable, Sendable {
+    public var name: String
+    public var host: String
+    public init(name: String, host: String) { self.name = name; self.host = host }
+    public var errorDescription: String? {
+        "\u{201C}\(name)\u{201D} would be outside the project on \(host); nothing was written. Save it inside the project."
+    }
+}
+
+/// A Save As or first-save target on a remote host changed after the user chose it: nothing was written.
+public struct RemoteTargetChanged: Error, LocalizedError, Equatable, Sendable {
+    public var name: String
+    public var host: String
+    /// True when the file appeared after the user chose a new name; false when the file they agreed to replace changed.
+    public var created: Bool
+    public init(name: String, host: String, created: Bool) { self.name = name; self.host = host; self.created = created }
+    public var errorDescription: String? {
+        created ? "\u{201C}\(name)\u{201D} now exists on \(host); nothing was written. Save again to choose what to do."
+            : "\u{201C}\(name)\u{201D} changed on \(host) after you chose to replace it; nothing was written."
     }
 }

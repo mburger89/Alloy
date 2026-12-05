@@ -30,6 +30,25 @@ final class Autosave {
     private var generation = 0
     private var watched: [String: Int] = [:]
     private var watchTokens = 0
+    /// Paths whose save came due, or was scheduled, while paused; saved as soon as the pause ends.
+    private var held: Set<String> = []
+
+    /// While true no timer fires: the running ones are cancelled and their paths kept with every path scheduled
+    /// meanwhile, and ending the pause saves each kept path at once. Only a remote workspace's link or takeover sets
+    /// it (`Workspace.setRemoteAvailability`); a local workspace's autosave never pauses.
+    var paused = false {
+        didSet {
+            guard paused != oldValue else { return }
+            if paused {
+                for (path, timer) in timers { held.insert(path); timer.task.cancel() }
+                timers = [:]
+            } else {
+                let due = held.sorted()
+                held = []
+                for path in due { start(path, after: 0) }
+            }
+        }
+    }
 
     init(clock: any AutosaveClock, save: @escaping @MainActor (String) async -> Void) {
         self.clock = clock; self.save = save
@@ -50,6 +69,7 @@ final class Autosave {
 
     func cancel(_ path: String) {
         timers.removeValue(forKey: path)?.task.cancel()
+        if !held.isEmpty { held.remove(path) }
     }
 
     private func arm(_ doc: EditorDocument, token: Int, isCurrent: @escaping @MainActor (EditorDocument) -> Bool) {
@@ -71,12 +91,21 @@ final class Autosave {
         }
     }
 
-    /// (Re)starts the timer for `path`.
+    /// Keeps `path` for the end of the next pause, with no timer: a save the host could not take waits for the host
+    /// rather than retrying on a timer.
+    func hold(_ path: String) { held.insert(path) }
+
+    /// (Re)starts the timer for `path`; while paused, keeps the path for the end of the pause.
     func schedule(_ path: String) {
+        if paused { held.insert(path); return }
+        start(path, after: Self.delay)
+    }
+
+    private func start(_ path: String, after delay: Double) {
         cancel(path)
         generation += 1
         let mine = generation
-        let deadline = clock.now + Self.delay
+        let deadline = clock.now + delay
         let clock = clock
         let task = Task { @MainActor [weak self] in
             do { try await clock.sleep(until: deadline) } catch { return }

@@ -379,13 +379,17 @@ struct LSPManagerLinterTests {
 
     @Test func mainFailureKeepsLinterFindingsAndDropsMains() async throws {
         try await Rig.run([main, lint], scripts: [
-            "main": script([diag(0, 0, "m", source: "main")], extra: #","crashAfter":3"#),
+            "main": script([diag(0, 0, "m", source: "main")], extra: #","crashAfter":4,"crashLaunches":1,"exitOnInitializeFromLaunch":2"#),
             "lint": script([diag(0, 1, "l", source: "lint")]),
         ]) { rig in
             let seen = Collector(rig.manager.results)
             let typer = Typer(path: "f.x", text: "abcd\n")
             await rig.manager.documentOpened(path: "f.x", snapshot: typer.buffer.snapshot())
             #expect(await waitUntil { lastDiagnostics(seen, "f.x")?.items.count == 2 })
+            // The first main server exits on its fourth message (initialize, initialized, didOpen, didChange) and every
+            // restart exits on `initialize`, so main stays up until both publishes were seen. Crashing on the open instead
+            // would race the linter's first publish against main's crash-restart loop ending in `failed`.
+            await typer.type(rig.manager, times: 1)
             #expect(await waitUntil(.seconds(30)) { seen.states("Fake main").contains { isFailed($0) } })
             #expect(await waitUntil { lastDiagnostics(seen, "f.x")?.items.map(\.message) == ["l"] })
             await typer.type(rig.manager, times: 1)   // the linter publishes again

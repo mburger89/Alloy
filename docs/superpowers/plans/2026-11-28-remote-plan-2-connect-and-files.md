@@ -32,6 +32,8 @@ P0b RPC schema + blob channel ────────────────�
 - **C2** needs D1, D2 and C1.
 - **C3** needs C2.
 - **C4 and U2** run in parallel after C3.
+- **L1** (logging) runs whenever a build slot is free; it avoids every remote file.
+- **L2** (remote-layer logging) runs after C3 and C4, before F.
 - **F** is last.
 - Every merge into `release/0.2` is followed by `swift build --build-tests` before the next dispatch. That is a Plan 1 lesson.
 
@@ -78,7 +80,7 @@ P0b RPC schema + blob channel ────────────────�
 - Test: `Tests/AlloyRemoteTests/MuxTests.swift`, `Tests/AlloyRemoteTests/HostSocketTests.swift`
 
 **Interfaces (Produces):**
-- **Close-ack.** A channel closed locally that never sent data is reclaimed once the peer acknowledges. The fix is a close-ack control frame: a 5-byte payload of channel ID plus 1 byte. The peer acks every close it receives, including closes for unknown IDs, and acks are never themselves acked. So `open(id)` after `close()` works whether or not data flowed. This is a Plan 1 final-review item.
+- **Close-ack.** A channel closed locally that never sent data is reclaimed once the peer acknowledges. The fix is a close-ack control frame: a 6-byte payload: type byte, 4-byte channel ID, and a flag byte (1 = the acker still holds the channel and its own close follows; the closer frees the ID only on a flag-0 ack or the peer's close). Consumers must call `close()` after they see remote EOF. The peer acks every close it receives, including closes for unknown IDs, and acks are never themselves acked. So `open(id)` after `close()` works whether or not data flowed. This is a Plan 1 final-review item.
 - **`UnixSocket.withAddress` no longer changes directory.** It used a process-wide `chdir`, which is unsafe in the multi-threaded app.
   - `UnixSocket.listen`/`connect` throw `HostSocketError.pathTooLong` for paths of 104 bytes or more.
   - `HostPaths` guarantees short paths: when `<home>/<version>/host.sock` is too long, it falls back to `/tmp/alloy-host-<uid>/<version-prefix-12>.sock` in a 0700 directory owned by the user. The directory's owner and mode are verified before use.
@@ -636,6 +638,85 @@ extension Workspace {
 - [ ] **Step 3:** implement. For the banner, reuse the `UpdateBanner` and `FilePanelNotice` styling, with no new MetalUI needs. If one appears, forward it.
 - [ ] **Step 4:** run the same command, then the full `--filter AlloyKitTests`. Expected: PASS.
 - [ ] **Step 5:** commit `feat(remote): remote window wiring, banner, badge and feature gating`.
+
+### Task L1: macOS system logging (user request, 2026-11-28)
+
+The user asked for macOS system logging after learning Alloy had none. It uses the unified log (`os.Logger`): close to free when nobody is reading, no log files Alloy creates or rotates, readable in Console.app or with `log stream --predicate 'subsystem == "dev.alloy"'` on either Mac.
+
+**Files:**
+- Create: `Sources/AlloyCore/Logging/AlloyLog.swift`, `Tests/AlloyCoreTests/AlloyLogTests.swift`
+- Modify: the app-side failure points listed below; `README.md` (a short "Logs" section)
+- Not in this task: `Sources/AlloyHost/*`, `Sources/AlloyRemote/*`, `Sources/AlloyKit/Remote/*`. Those adopt the logger in Task L2, so L1 never collides with the remote tasks running in parallel.
+
+**Interfaces (Produces):**
+```swift
+public enum AlloyLog {
+    public static let subsystem = "dev.alloy"
+    public enum Category: String, CaseIterable, Sendable { case app, remote, ssh, host, lsp, plugins, agents, terminal, git, store, update }
+    public static func logger(_ category: Category) -> AlloyLogger    // cached per category; cheap to call
+}
+public struct AlloyLogger: Sendable {     // thin wrapper so the daemon builds on Linux later (Plan 5)
+    // Darwin: forwards to os.Logger with the same interpolation and privacy API (debug/info/notice/error/fault).
+    // Elsewhere (#if !canImport(os)): one line to stderr, "alloy[<category>] <level>: <message>", with private values redacted.
+}
+```
+- **Privacy rules (binding):**
+  - Never log file contents, editor text, chat or prompt text, tool output, environment values, keys or tokens.
+  - Paths, aliases and host names are `privacy: .private`, so they show as `<private>` unless the user turns on private data.
+  - Error descriptions are `.public` only when they carry no path.
+- **Levels:**
+  - `error` for a failure the user would want to know about, such as a server that died or a save that failed.
+  - `notice` for a state change: connected, disconnected, takeover, upgrade, start and stop.
+  - `debug` for detail. It isn't kept unless the user turns it on.
+- **Cost rules (binding):**
+  - Nothing is logged on a per-frame, per-keystroke, per-scroll or per-file-in-a-walk path.
+  - A burst site, like a crashing server restarting, logs once per state change, not once per retry.
+- **App-side adoption, at failure and lifecycle points only:**
+  - a language server, plugin process or agent process that exits unexpectedly or fails to start (with exit status and reason);
+  - a git command that fails or times out;
+  - a store load that is moved aside as corrupt;
+  - an update check failing;
+  - app start and quit.
+  - Today's stderr writes in AlloyCore and AlloyHighlight move to the logger. `StartupTrace` keeps its opt-in stderr output.
+- **The stderr guard:** a static test in the style of the A8 guard. It fails on `print(`, `NSLog(`, `fputs(`, or a `FileHandle.standardError` write in `Sources`, outside the `AlloyFake*` targets and outside lines marked `// stderr-ok: <reason>`. This applies to CLI output a user reads, for example `alloy-host stop`. Sites in AlloyHost and AlloyRemote are allowlisted by path until L2.
+
+- [ ] **Step 1: Write the failing tests.**
+  - `loggerWritesToUnifiedLog`: emit a `notice` with a unique token, then find it through `OSLogStore(scope: .currentProcessIdentifier)` filtered by subsystem and category.
+  - `privatePathsAreRedactedByDefault`: the entry's composed message shows `<private>` for a path argument.
+  - `everyCategoryHasALogger`.
+  - `noStrayStderrWrites`: the guard.
+- [ ] **Step 2:** run `swift test --no-parallel --filter 'AlloyLogTests'`. Expected: FAIL.
+- [ ] **Step 3:** implement, and adopt at the listed points.
+- [ ] **Step 4:** run `--filter 'AlloyLogTests|AlloyCoreTests'`, then `--filter AlloyKitTests` and the 4 perf suites. Expected: PASS, with perf unchanged.
+- [ ] **Step 5:** commit `feat(log): macOS system logging`.
+
+### Task L2: Logging in the remote layer
+
+Runs after C3 and C4 merge, before F, once the remote files have settled.
+
+**Files:**
+- `Sources/AlloyHost/*`
+- `Sources/AlloyRemote/{SSHLink,HostInstaller,RemoteHost,RemoteConnection}.swift`
+- `Sources/AlloyCore/Model/Workspace+Remote.swift`
+- `Sources/AlloyKit/Remote/*`
+- the stderr guard's allowlist (shrink it)
+
+**Produces:** these events are logged with category `host` (daemon), `ssh` or `remote` (laptop):
+- daemon start, stop, upgrade and exit reason;
+- connection open and close with its `MuxCloseReason`;
+- attach and takeover, giving the client name only;
+- ssh link attempt, its classified result and its exit;
+- installer install, reuse or failure;
+- connection state changes, including the backoff delay;
+- workspace going offline, coming back online, or being taken over.
+
+The daemon's `alloy-host:` stderr lines become logger calls. The user-facing CLI output of `stop`, `--version` and `bridge` errors keeps a `// stderr-ok:` marker. Idle stays under 15 MB at 0% CPU.
+
+- [ ] Tests:
+  - `daemonLogsStartAndStop`: read through `log show --predicate` with a pid filter, or through the daemon's own `OSLogStore` in a test hook.
+  - `connectionStateChangesAreLogged`.
+  - The guard with the allowlist emptied.
+- [ ] Commit `feat(log): log the remote layer`.
 
 ### Task F: End-to-end, tripwire, perf, acceptance
 

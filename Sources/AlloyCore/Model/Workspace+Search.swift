@@ -24,17 +24,46 @@ extension Workspace {
         return text.contains(where: \.isNewline) ? nil : text
     }
 
+    // MARK: Search on another host
+
+    /// The project search of a project on another host. The host searches the files that are not open (`host.search`, with
+    /// the open documents' paths left out); the open documents are searched here from their buffers with today's engine,
+    /// `limits` and `scanGate`; the two are merged in path order, under one `searchMaxResults` and `limits.maxFiles`. Result
+    /// indices are positions among the paths that pass the query's filter, as a local search numbers them. Ending the
+    /// consumer stops both searches (the host's is cancelled there).
+    func remoteSearch(_ query: SearchQuery, paths: [String], indexTruncated: Bool, overlays: [String: CodeSnapshot],
+                      limits: SearchLimits, scanGate: (@Sendable (String) async -> Void)?) -> AsyncStream<SearchBatch> {
+        let host = host, root = projectRoot, excludes = settings.searchExcludes, maxResults = settings.searchMaxResults
+        return AsyncStream { continuation in
+            let task = Task.detached(priority: .userInitiated) {
+                await RemoteSearchMerge.run(query, paths: paths, indexTruncated: indexTruncated, overlays: overlays, limits: limits,
+                                            scanGate: scanGate, host: host, root: root, excludes: excludes,
+                                            maxResults: maxResults, continuation: continuation)
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
     // MARK: Replace
 
     /// Applies `plan`, one file at a time, inside one ledger batch. Every file's edit carries one group id.
     /// Closed files are rewritten on disk; open documents take the change through their buffer and a save.
+    /// A remote window that is offline or taken over writes nothing: every file is skipped with the reason.
     public func replace(_ plan: ReplacePlan) async -> ReplaceReport {
         var report = ReplaceReport(group: UUID())
+        do { try refuseWhileRemoteReadOnly() } catch {
+            report.perFile = plan.files.map { ($0.path, .skipped(reason: error.localizedDescription)) }
+            return report
+        }
         await withLedgerBatch {
             for file in plan.files {
                 if isShuttingDown { break }
-                let outcome: ReplaceOutcome
-                if let doc = documents[file.path] {
+                let outcome: ReplaceFileOutcome
+                if let reason = remoteReadOnlyReason {
+                    // The link dropped (or the project was taken over) part-way: the rest is not written.
+                    outcome = .skipped(reason: reason)
+                } else if let doc = documents[file.path] {
                     outcome = await replaceOpen(file, in: doc, plan: plan, group: report.group)
                 } else {
                     outcome = await replaceClosed(file, plan: plan, group: report.group)
@@ -51,10 +80,10 @@ extension Workspace {
     }
 
     /// Rewrites a closed file inside the path's save slot (the one `save` and `performRevert` use).
-    private func replaceClosed(_ file: ReplaceFile, plan: ReplacePlan, group: UUID) async -> ReplaceOutcome {
+    private func replaceClosed(_ file: ReplaceFile, plan: ReplacePlan, group: UUID) async -> ReplaceFileOutcome {
         let path = file.path
         while let running = saving[path] { _ = try? await running.value }
-        let task = Task<ReplaceOutcome, Never> { @MainActor [weak self] in
+        let task = Task<ReplaceFileOutcome, Never> { @MainActor [weak self] in
             guard let self else { return .skipped(reason: "Alloy is closing") }
             defer { saving.removeValue(forKey: path); saveEpoch[path, default: 0] += 1 }
             return await replaceClosedInSlot(file, plan: plan, group: group)
@@ -63,26 +92,34 @@ extension Workspace {
         return await task.value
     }
 
-    private func replaceClosedInSlot(_ file: ReplaceFile, plan: ReplacePlan, group: UUID) async -> ReplaceOutcome {
+    private func replaceClosedInSlot(_ file: ReplaceFile, plan: ReplacePlan, group: UUID) async -> ReplaceFileOutcome {
         let path = file.path
-        let rootPath = projectRoot.resolvingSymlinksInPath().path
-        let lexical = projectRoot.appendingPathComponent(path).standardizedFileURL
-        let target = lexical.resolvingSymlinksInPath()
-        let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
-        let lexicalRoot = projectRoot.standardizedFileURL.path
-        guard lexical.path.hasPrefix(lexicalRoot.hasSuffix("/") ? lexicalRoot : lexicalRoot + "/"),
-              target.path.hasPrefix(prefix) else { return .skipped(reason: "outside the project") }
-        ensureLoaded()
+        let fs = host.fs, projectRoot = projectRoot
+        let lexical = projectRoot.appendingHostPath(path).standardized(for: host)
+        let lexicalRoot = projectRoot.standardized(for: host).path
+        guard lexical.path.hasPrefix(lexicalRoot.hasSuffix("/") ? lexicalRoot : lexicalRoot + "/")
+        else { return .skipped(reason: "outside the project") }
+        if host.id == .local { ensureLoaded() } else { await prepareStore() }
 
-        // Read the file and its stamp off the main actor; a case-only rename counts as gone.
-        let read = await Task.detached { () -> ClosedRead in
+        // Resolve the links and read the file and its stamp off the main actor; a case-only rename counts as gone.
+        // The listing comes first: a missing file under a symlinked root is "gone", not "outside the project".
+        let (read, target) = await Task.detached { () -> (ClosedRead, URL) in
             let name = lexical.lastPathComponent
-            let listing = (try? FileManager.default.contentsOfDirectory(atPath: lexical.deletingLastPathComponent().path)) ?? []
-            guard listing.contains(name) else { return .skipped("file is gone or renamed") }
-            switch Workspace.readForEditing(url: target) {
-            case .unreadable: return .skipped("file is gone or unreadable")
-            case .binary: return .skipped("binary file")
-            case .text(let bytes, let stamp, let truncated): return .text(bytes, stamp, truncated: truncated)
+            let listing: [HostDirEntry]
+            do { listing = try await fs.list(lexical.deletingLastPathComponent()) } catch {
+                // A host that cannot be reached says nothing about the file: unknown, not gone.
+                if Workspace.isHostFailure(error) { return (.skipped("the host could not be reached"), lexical) }
+                listing = []
+            }
+            guard listing.contains(where: { $0.name == name }) else { return (.skipped("file is gone or renamed"), lexical) }
+            let rootPath = await fs.realpath(projectRoot).path
+            let target = await fs.realpath(lexical)
+            let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
+            guard target.path.hasPrefix(prefix) else { return (.skipped("outside the project"), target) }
+            switch await fs.readForEditing(target, limit: Workspace.previewLimit) {
+            case .unreadable: return (.skipped(fs.isLocal ? "file is gone or unreadable" : "file is unreadable or the host could not be reached"), target)
+            case .binary: return (.skipped("binary file"), target)
+            case .text(let bytes, let stamp, let truncated): return (.text(bytes, stamp, truncated: truncated), target)
             }
         }.value
         guard case .text(let bytes, let stamp, let truncated) = read else {
@@ -98,12 +135,15 @@ extension Workspace {
         }
 
         let writer = writeFile, gate = replaceWriteGate
+        if let reason = remoteReadOnlyReason { return .skipped(reason: reason) }
         let moved: Bool
         do {
-            moved = try await Task.detached {
-                await gate?(path)
-                return try writer(Data(newBytes), target, { FileStamp.read(target.path) != stamp })
-            }.value
+            moved = try await hostCall(epoch: remoteEpoch) {
+                try await Task.detached {
+                    await gate?(path)
+                    return try await writer(Data(newBytes), target, stamp)
+                }.value
+            }
         } catch {
             return .skipped(reason: "could not write: \(error.localizedDescription)")
         }
@@ -131,7 +171,7 @@ extension Workspace {
 
     /// Replaces in an open document: earlier typing is saved first (its own edit), the matches are re-verified against
     /// the buffer, replaced back to front in one transaction (one undo step) and saved with the group attached.
-    private func replaceOpen(_ file: ReplaceFile, in doc: EditorDocument, plan: ReplacePlan, group: UUID) async -> ReplaceOutcome {
+    private func replaceOpen(_ file: ReplaceFile, in doc: EditorDocument, plan: ReplacePlan, group: UUID) async -> ReplaceFileOutcome {
         let path = file.path
         if case .readOnly(let reason) = doc.state {
             if reason.contains("UTF-8") { return .skipped(reason: "not valid UTF-8") }

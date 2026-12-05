@@ -95,4 +95,18 @@ public enum Hooks {
               let text = String(data: data, encoding: .utf8) else { return "{\"hooks\":{}}" }
         return text
     }
+
+    /// The `--settings` value of a session on a remote host: command hooks. The CLI runs `command` for each event, writes the
+    /// hook's JSON to its stdin and reads the reply from its stdout, so no URL and no token appear in the settings.
+    public static func settingsJSON(command: String) -> String {
+        func entry() -> [[String: Any]] {
+            [["matcher": matcher,
+              "hooks": [["type": "command", "command": command, "timeout": timeoutSeconds] as [String: Any]]]]
+        }
+        let object: [String: Any] = ["hooks": [HookEvent.preToolUse.rawValue: entry(),
+                                               HookEvent.postToolUse.rawValue: entry()]]
+        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes]),
+              let text = String(data: data, encoding: .utf8) else { return "{\"hooks\":{}}" }
+        return text
+    }
 }

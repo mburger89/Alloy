@@ -124,9 +124,18 @@ final class RenameService {
         case .unavailable: return fail("Rename is not available here")
         }
         let files: [FileEdits]
+        // A remote project's files are read ahead through the host; the guard above is checked again afterwards.
+        let remote = workspace.host.id != .local
+        let ahead = remote ? await workspace.readEditTargets(answer.edit) : [:]
+        if remote {
+            guard !view.closed, view.document.buffer.version == snapshot.version,
+                  workspace.activeTab(in: view.pane) == path else { return fail(Self.staleMessage) }
+        }
         do {
-            files = try WorkspaceEditParsing.normalize(answer.edit, root: workspace.projectRoot, encoding: answer.encoding) { [workspace] p in
+            files = try WorkspaceEditParsing.normalize(answer.edit, root: workspace.projectRoot, encoding: answer.encoding, resolvingSymlinks: workspace.host.id == .local) { [workspace] p in
                 if let doc = workspace.document(p) { return doc.buffer.snapshot() }
+                if remote { return ahead[p].map { CodeBuffer(utf8: [UInt8]($0)).snapshot() } }
+                // host-local: local project only: a remote project's closed files were read ahead through the host above
                 guard let data = try? Data(contentsOf: workspace.projectRoot.appendingPathComponent(p)) else { return nil }
                 return CodeBuffer(utf8: [UInt8](data)).snapshot()
             }

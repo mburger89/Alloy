@@ -421,8 +421,10 @@ struct CompletionPanelTests {
     }
 
     @Test func aServerThatDiesClearsThePopup() async throws {
-        // initialize, initialized, didOpen, didChange and completion are five messages; the server exits after answering the fifth.
-        try await IntelRig.run(script: IntelRig.completionScript(completion: items("foo"), extra: #","crashAfter":5"#)) { r in
+        // initialize, initialized, didOpen, didChange("f") and completion are five messages and the sixth is the didChange for
+        // "o": the server exits on that one, so it is alive for as long as the popup is up and the test cannot miss the popup
+        // (exiting right after answering the completion, the popup was gone again as soon as the exit was noticed).
+        try await IntelRig.run(script: IntelRig.completionScript(completion: items("foo"), extra: #","crashAfter":6"#)) { r in
             let (window, _, _) = try await start(r)
             window.typeText("f")
             try await window.runUntil { r.exists(window, "completion-popup") }

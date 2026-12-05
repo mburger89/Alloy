@@ -57,6 +57,19 @@ final class GitSpawnCounter: @unchecked Sendable {
 /// Owns everything Alloy knows about one project's git state: the last status, the blob and blame caches, and the
 /// coalescer that keeps a burst of file events down to a status run or two. Nothing here runs on its own: a status
 /// run happens only after a request, and a status that timed out pauses requests until `refreshNow()`.
+/// A remote workspace's hold on git writes: asked before each one, and told when one failed on the host.
+public struct GitWriteGate: Sendable {
+    /// Why writes are refused now (nil when they are not), and the epoch a write starting now begins in.
+    public var begin: @Sendable () async -> (refusal: String?, epoch: Int)
+    /// A write that began in `epoch` failed on the host: the link dropped (nil), or the host refused it because another
+    /// Mac took the project (`.takenOver`).
+    public var hostFailed: @Sendable (Int, HostAccessError?) async -> Void
+    public init(begin: @escaping @Sendable () async -> (refusal: String?, epoch: Int),
+                hostFailed: @escaping @Sendable (Int, HostAccessError?) async -> Void) {
+        self.begin = begin; self.hostFailed = hostFailed
+    }
+}
+
 public actor GitService {
     /// The coalescing window of a refresh request.
     public static let window = 0.5
@@ -65,6 +78,8 @@ public actor GitService {
     let root: URL
     let clock: any AutosaveClock
     let runner: GitRunner
+    /// Where git runs and where the repository's marker files are read: this Mac, or a remote machine.
+    let host: any ProjectHost
     private let counter = GitSpawnCounter()
 
     public private(set) var state: GitRepoState = .unknown
@@ -86,6 +101,8 @@ public actor GitService {
     private var paused = false
     private var stopped = false
     private var timedOutShown = false
+    /// The last `discover` run never reached the host (its link is down): a write that stops there tells the write gate.
+    var discoverUnreachable = false
 
     // Blobs and blame (see GitService+Write.swift for blame).
     private var blobs: [String: String] = [:]
@@ -98,8 +115,28 @@ public actor GitService {
     /// HEAD blob oids of files with no status entry, by "commit:path" ("" for none); see GitService+Marks.swift.
     var headBlobCache: [String: String] = [:]
 
-    public init(root: URL, clock: any AutosaveClock, runner: @escaping GitRunner = GitService.liveRunner) {
-        self.root = root; self.clock = clock; self.runner = runner
+    /// A remote workspace's hold on writes (offline or taken over); nil for a local project.
+    let writeGate: GitWriteGate?
+    /// Whether writes ask a workspace first. `GitCoordinator` refuses a remote project's service without one.
+    public nonisolated var hasWriteGate: Bool { writeGate != nil }
+
+    /// `runner` is a test seam; without one every git run goes through `host.processes.git`. `writeGate` is the workspace's
+    /// `gitWriteGate`: required, so a remote project's service cannot be built without it by accident (nil is a local
+    /// project's).
+    public init(root: URL, clock: any AutosaveClock, host: any ProjectHost, runner: GitRunner?, writeGate: GitWriteGate?) {
+        self.root = root; self.clock = clock; self.host = host
+        self.runner = runner ?? Self.hostRunner(host)
+        self.writeGate = writeGate
+    }
+
+    static func hostRunner(_ host: any ProjectHost) -> GitRunner {
+        { args, dir, stdin, readOnly, terminate, kill in
+            let r = await host.processes.git(args, in: dir, stdin: stdin, readOnly: readOnly, terminateAfter: terminate, killAfter: kill)
+            var result = GitResult(status: r.status, stdout: r.stdout, stderr: r.stderr, timedOut: r.timedOut)
+            result.unreachable = r.unreachable
+            result.refusal = r.refusal
+            return result
+        }
     }
 
     public static let liveRunner: GitRunner = { args, dir, stdin, readOnly, terminate, kill in
@@ -121,22 +158,26 @@ public actor GitService {
     /// Looks for the repository once; `.ready` afterwards unless there is none or git is unusable.
     func discover() async {
         if state == .ready { return }
-        switch GitExecutable.current {
-        case .usable: break
-        case .notFound: state = .noGit("git was not found"); return
-        case .shimWithoutTools: state = .noGit("the command line developer tools are not installed"); return
-        case .tooOld(let v): state = .noGit("git \(v) is older than 2.23"); return
+        // This Mac's git resolution only describes a local project; a remote host reports an unusable git as status -1.
+        if host.id == .local {
+            switch GitExecutable.current {
+            case .usable: break
+            case .notFound: state = .noGit("git was not found"); return
+            case .shimWithoutTools: state = .noGit("the command line developer tools are not installed"); return
+            case .tooOld(let v): state = .noGit("git \(v) is older than 2.23"); return
+            }
         }
         let r = await run(["rev-parse", "--show-toplevel", "--show-prefix", "--absolute-git-dir"], readOnly: true)
+        discoverUnreachable = r.unreachable && !r.timedOut
         guard r.status == 0 else {
-            state = r.timedOut ? .unknown : .notARepo
+            state = r.timedOut || r.unreachable ? .unknown : .notARepo   // a link that is down says nothing
             return
         }
         let lines = String(decoding: r.stdout, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         guard lines.count >= 3, !lines[0].isEmpty else { state = .notARepo; return }
-        repoTop = URL(fileURLWithPath: lines[0], isDirectory: true)
+        repoTop = URL.hostPath(lines[0], isDirectory: true)
         prefix = lines[1]
-        gitDir = URL(fileURLWithPath: lines[2], isDirectory: true)
+        gitDir = URL.hostPath(lines[2], isDirectory: true)
         state = .ready
     }
 
@@ -227,7 +268,9 @@ public actor GitService {
         guard r.status == 0 else { return }
         let prefix = self.prefix, gitDir = self.gitDir
         var next = GitStatusParser.parse(r.stdout, prefix: prefix)
-        if let gitDir { next.operation = GitOperation.detect(gitDir: gitDir) }
+        if let gitDir {
+            next.operation = host.id == .local ? GitOperation.detect(gitDir: gitDir) : await GitOperation.detect(gitDir: gitDir, fs: host.fs)
+        }
         let previous = status
         if let previous, previous == next, !timedOutShown { return }
         timedOutShown = false

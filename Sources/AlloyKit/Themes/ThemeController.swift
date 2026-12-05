@@ -57,6 +57,8 @@ public final class ThemeController: ThemeWorkshop {
     @ObservationIgnored private var workspace: Workspace?
     @ObservationIgnored private var unboundSettings: AlloySettings
     @ObservationIgnored private let appSupport: URL
+    /// `remoteClientID()`'s answer, read once per run.
+    @ObservationIgnored private var clientID: UUID?
     @ObservationIgnored private let host: ThemeHost
     @ObservationIgnored private let directory: URL
     /// Installs the theme skill from Settings. Nil (the default) hides the button, so nothing can write to a home
@@ -102,11 +104,37 @@ public final class ThemeController: ThemeWorkshop {
         workspace.themeWorkshop = self
     }
 
-    /// The settings to open a workspace with: the current ones, with the last project replaced.
+    /// The settings to open a workspace with: the current ones, with the last project replaced and the project added to the
+    /// recents. The caller saves them once, as it already did, so a recent costs no extra write.
     public func settingsForNewWorkspace(lastProjectPath: String?) -> AlloySettings {
         var s = currentSettings
         s.lastProjectPath = lastProjectPath
+        if let lastProjectPath { s.recordRecent(RecentProject(local: lastProjectPath)) }
         return s
+    }
+
+    /// Adds a server project to the recents and saves the settings (one write, when the user presses Open).
+    public func recordRecent(_ project: RecentProject) throws {
+        var s = currentSettings
+        s.recordRecent(project)
+        try commit(s)
+    }
+
+    /// This Mac's id towards remote hosts: the one in `Alloy/remote-client-id` in Application Support, or a new one saved there now
+    /// (kept for this run if the save fails). Never in settings.json, which a user may sync between Macs: two Macs with one
+    /// id would look like one client to a server, so neither would take the project over from the other. An id an older
+    /// Alloy kept in the settings moves to the file once (and leaves the settings).
+    public func remoteClientID() -> UUID {
+        if let clientID { return clientID }
+        let legacy = currentSettings.remoteClientID
+        let id = RemoteClientIDFile.load(at: RemoteClientIDFile.url(appSupport: appSupport), migrating: legacy)
+        if legacy != nil {
+            var s = currentSettings
+            s.remoteClientID = nil
+            try? commit(s)
+        }
+        clientID = id
+        return id
     }
 
     /// Hands settings over to `workspace`. A theme chosen before the workspace existed is kept.
@@ -397,5 +425,33 @@ public final class ThemeController: ThemeWorkshop {
         case .light: try choose(light: a.themeID)
         case .dark: try choose(dark: a.themeID)
         }
+    }
+}
+
+/// This Mac's remote client id file, `<Application Support>/Alloy/remote-client-id` (beside settings.json): one UUID, made
+/// once. Per Mac by design (see `ThemeController.remoteClientID()`).
+enum RemoteClientIDFile {
+    static func url(appSupport: URL) -> URL { appSupport.appendingPathComponent("Alloy/remote-client-id") }
+
+    /// The id in `url`; when there is none, `legacy` (or a new id) is written there first. Two Alloys that make it at the same
+    /// moment agree: the file appears only whole (`link(2)` of a finished temp file, which fails when it exists), and the
+    /// one that lost reads the winner's. A file that holds no id is replaced.
+    static func load(at url: URL, migrating legacy: UUID?) -> UUID {
+        if let id = read(url) { return id }
+        let id = legacy ?? UUID()
+        let dir = url.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let temp = dir.appendingPathComponent(".remote-client-id-\(UUID().uuidString)")
+        guard (try? Data((id.uuidString + "\n").utf8).write(to: temp)) != nil else { return id }
+        defer { unlink(temp.path) }
+        if link(temp.path, url.path) == 0 { return id }
+        if let theirs = read(url) { return theirs }
+        // Something unreadable is in the way: replace it (if even that fails, the id holds for this run).
+        _ = rename(temp.path, url.path)
+        return id
+    }
+
+    static func read(_ url: URL) -> UUID? {
+        (try? String(contentsOf: url, encoding: .utf8)).flatMap { UUID(uuidString: $0.trimmingCharacters(in: .whitespacesAndNewlines)) }
     }
 }

@@ -16,7 +16,7 @@ import Testing
         let tmp: URL, repo: URL, stubs: URL, log: URL, volumes: URL
         var sparkleBin: URL { tmp.appendingPathComponent("sparkle-bin") }
         var feed: URL { repo.appendingPathComponent("Bench/site/appcast.xml") }
-        init(withNotes: Bool = true, notes: String = "# Alloy 0.1.0\nNotes.\n", synced: Bool = true, fail: String = "", existingFeed: String? = nil) throws {
+        init(withNotes: Bool = true, notes: String = "# Alloy 0.1.0\nNotes.\n", synced: Bool = true, fail: String = "", existingFeed: String? = nil, helper: Bool = true, hostBuildRelease: String? = "0.1.0") throws {
             tmp = fm.temporaryDirectory.appendingPathComponent("alloy-rel-\(UUID().uuidString)")
             repo = tmp.appendingPathComponent("repo"); stubs = tmp.appendingPathComponent("stubs")
             log = tmp.appendingPathComponent("calls.log"); volumes = tmp.appendingPathComponent("volumes")
@@ -27,8 +27,11 @@ import Testing
             try fm.createDirectory(at: repo.appendingPathComponent("Packaging/macOS"), withIntermediateDirectories: true)
             try fm.copyItem(at: ReleaseScriptTests.root.appendingPathComponent("Packaging/macOS/dmg"), to: repo.appendingPathComponent("Packaging/macOS/dmg"))
             // Fake bundler: records its argv and makes build/Alloy.app.
-            try write("#!/bin/sh\necho \"bundle $* identity=${ALLOY_SIGN_IDENTITY:-none}\" >> '\(log.path)'\nmkdir -p build/Alloy.app/Contents/Resources\ntouch build/Alloy.app/Contents/Resources/Alloy.icns\n",
+            try write("#!/bin/sh\necho \"bundle $* identity=${ALLOY_SIGN_IDENTITY:-none}\" >> '\(log.path)'\nmkdir -p build/Alloy.app/Contents/Resources\ntouch build/Alloy.app/Contents/Resources/Alloy.icns\n\(helper ? "mkdir -p build/Alloy.app/Contents/Helpers\nprintf '#!/bin/sh\\n' > build/Alloy.app/Contents/Helpers/alloy-host\nchmod +x build/Alloy.app/Contents/Helpers/alloy-host\n" : "")",
                       to: repo.appendingPathComponent("scripts/bundle-macos.sh"), executable: true)
+            if let hostBuildRelease {
+                try write("public enum HostBuild {\n    public static let release = \"\(hostBuildRelease)\"\n}\n", to: repo.appendingPathComponent("Sources/AlloyRemote/HostBuild.swift"))
+            }
             if withNotes { try write(notes, to: repo.appendingPathComponent("docs/releases/0.1.0.md")) }
             if let existingFeed { try write(existingFeed, to: repo.appendingPathComponent("Bench/site/appcast.xml")) }
             try write("/build\n/.superpowers/\n", to: repo.appendingPathComponent(".gitignore"))
@@ -109,7 +112,7 @@ import Testing
                 "codesign": """
                     #!/bin/sh
                     echo "codesign $*" >> '\(l)'
-                    case "$*" in *--verify*) \(when("verify", "exit 1"));; *--sign*) \(when("signDmg", "exit 1"));; esac
+                    case "$*" in *--verify*alloy-host) ;; *--verify*) \(when("verify", "exit 1"));; *--sign*) \(when("signDmg", "exit 1"));; esac
                     exit 0
                     """,
                 "spctl": "#!/bin/sh\necho \"spctl $*\" >> '\(l)'\n\(when("spctl", "exit 1"))\n",
@@ -202,6 +205,44 @@ import Testing
         #expect(!r.calls.contains { $0.contains("notarytool") || $0.contains("stapler") })
         #expect(r.calls.contains { $0.hasPrefix("bundle --version 0.1.0 --build 1 identity=none") }, "\(r.calls)")
         #expect(r.calls.filter { $0.hasPrefix("codesign") && $0.contains("--sign") }.allSatisfy { $0.contains("--sign -") })
+    }
+
+    @Test func bundleContainsSignedHelper() throws {
+        let fx = try Fixture()
+        let r = try fx.run(args: ["0.1.0", "--dry-run"], env: ["ALLOY_SIGN_IDENTITY": "Test Identity"])
+        #expect(r.status == 0, "\(r.output)")
+        let helper = "build/Alloy.app/Contents/Helpers/alloy-host"
+        #expect(r.calls.contains { $0.hasPrefix("codesign --verify --strict") && $0.hasSuffix(helper) }, "\(r.calls)")
+        // The copy inside the finished image is verified too.
+        #expect(r.calls.contains { $0.hasPrefix("codesign --verify --strict") && $0.hasSuffix("Alloy.app/Contents/Helpers/alloy-host") && !$0.hasSuffix(helper) }, "\(r.calls)")
+        let img = fx.repo.appendingPathComponent("build/release/0.1.0/Alloy.dmg.d/Alloy.app/Contents/Helpers/alloy-host")
+        #expect(fx.fm.isExecutableFile(atPath: img.path), "helper staged in the image")
+    }
+
+    @Test func hostBuildReleaseMustMatchTheReleaseVersion() throws {
+        let stale = try Fixture(hostBuildRelease: "0.0.9")
+        let r = try stale.run(args: ["0.1.0", "--dry-run"])
+        #expect(r.status != 0)
+        #expect(r.output.contains("HostBuild.release is '0.0.9'"), "\(r.output)")
+        #expect(r.calls.isEmpty, "nothing runs before the check: \(r.calls)")
+        let missing = try Fixture(hostBuildRelease: nil)
+        let m = try missing.run(args: ["0.1.0", "--dry-run"])
+        #expect(m.status != 0)
+        #expect(m.output.contains("HostBuild.release is 'missing'"), "\(m.output)")
+    }
+
+    @Test func appcastOnlyIsNotGatedByHostBuild() throws {
+        let fx = try Fixture(hostBuildRelease: "0.0.9")
+        let r = try fx.run(args: ["0.1.0", "--appcast-only"])
+        #expect(!r.output.contains("HostBuild.release is"), "\(r.output)")
+    }
+
+    @Test func missingHelperStopsTheRelease() throws {
+        let fx = try Fixture(helper: false)
+        let r = try fx.run(args: ["0.1.0", "--dry-run"])
+        #expect(r.status != 0)
+        #expect(r.output.contains("Contents/Helpers/alloy-host missing"), "\(r.output)")
+        #expect(!r.calls.contains { $0.hasPrefix("hdiutil") }, "\(r.calls)")
     }
 
     @Test func dmgStagesARetinaBackgroundAndVolumeIcon() throws {

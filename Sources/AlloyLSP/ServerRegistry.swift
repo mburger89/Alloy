@@ -190,11 +190,14 @@ public struct ServerLocator: Sendable {
     private let processPATH: String
     private let home: String
     private let cache = Cache()
+    /// Set for a host's locator: the command is found on the project's machine and the closures above are unused.
+    private let hostProcesses: (any HostProcesses)?
 
     public init(loginPATH: @escaping @Sendable () -> String?, xcrunFind: @escaping @Sendable (String) -> String?,
                 resetLoginPATH: @escaping @Sendable () -> Void = {},
                 developerDirectorySelected: @escaping @Sendable () -> Bool = { DeveloperDirectory.isSelected() },
                 processPATH: String = ProcessInfo.processInfo.environment["PATH"] ?? "",
+                // host-local: locates language-server binaries on this Mac; a remote project locates through ServerLocator(processes:)
                 home: String = NSHomeDirectory()) {
         self.loginPATH = loginPATH
         self.xcrunFind = xcrunFind
@@ -202,6 +205,20 @@ public struct ServerLocator: Sendable {
         self.developerDirectorySelected = developerDirectorySelected
         self.processPATH = processPATH
         self.home = home
+        self.hostProcesses = nil
+    }
+
+    /// A locator for the project's host: commands resolve through `processes.locate` (the host's login PATH, then the
+    /// usual tool directories). Use `resolveAsync`; the synchronous `resolve` only answers from the cache.
+    public init(processes: any HostProcesses) {
+        let home = processes.home.path
+        self.loginPATH = { nil }
+        self.xcrunFind = { _ in nil }
+        self.resetLoginPATH = {}
+        self.developerDirectorySelected = { false }
+        self.processPATH = ""
+        self.home = home
+        self.hostProcesses = processes
     }
 
     /// The real locator: PATH from the login shell, `xcrun --find` for the Xcode toolchain.
@@ -217,7 +234,25 @@ public struct ServerLocator: Sendable {
         resetLoginPATH()
     }
 
+    /// Like `resolve`, but asks the host when this locator belongs to one; a local locator runs `resolve` off the caller.
+    public func resolveAsync(_ command: String) async -> String? {
+        guard let processes = hostProcesses else {
+            return await Task.detached(priority: .userInitiated) { self.resolve(command) }.value
+        }
+        if let hit = cache.get(command) { return hit.path }
+        var name = command
+        if name.hasPrefix("~/") { name = home + String(name.dropFirst()) }
+        guard !name.isEmpty else { return nil }
+        let extras = Self.homeToolDirectories.map { URL.hostPath(home, isDirectory: true).appendingHostPath($0, isDirectory: true) }
+            + Self.systemToolDirectories.map { URL.hostPath($0, isDirectory: true) }
+        let found = await processes.locate(name, override: name.hasPrefix("/") ? name : nil, extraDirectories: extras)?.path
+        if found != nil { cache.set(command, found) }
+        return found
+    }
+
     public func resolve(_ command: String) -> String? {
+        // A host locator never looks at this Mac's disk; `resolveAsync` fills the cache.
+        guard hostProcesses == nil else { return cache.get(command)?.path }
         if let hit = cache.get(command) { return hit.path }
         let (found, loginAvailable) = lookup(command)
         if found != nil || loginAvailable { cache.set(command, found) }
@@ -228,9 +263,11 @@ public struct ServerLocator: Sendable {
         var command = rawCommand
         if command.hasPrefix("~/") { command = home + String(command.dropFirst()) }
         guard !command.isEmpty else { return (nil, true) }
+        // host-local: locates language-server binaries on this Mac; a remote project locates through ServerLocator(processes:)
         let fm = FileManager.default
         func executable(_ p: String) -> Bool {
             var isDir: ObjCBool = false
+            // host-local: locates language-server binaries on this Mac; a remote project locates through ServerLocator(processes:)
             return fm.fileExists(atPath: p, isDirectory: &isDir) && !isDir.boolValue && fm.isExecutableFile(atPath: p)
         }
         if command.hasPrefix("/") { return (executable(command) ? command : nil, true) }
@@ -241,8 +278,7 @@ public struct ServerLocator: Sendable {
             dirs = path.split(separator: ":", omittingEmptySubsequences: true)
         } else {
             loginAvailable = false
-            let extras = ["/opt/homebrew/bin", "/usr/local/bin", "\(home)/.cargo/bin", "\(home)/go/bin", "\(home)/.local/bin",
-                          "\(home)/.bun/bin", "\(home)/.npm-global/bin", "/usr/bin"]
+            let extras = ["/opt/homebrew/bin", "/usr/local/bin"] + Self.homeToolDirectories.map { "\(home)/\($0)" } + ["/usr/bin"]
             dirs = processPATH.split(separator: ":", omittingEmptySubsequences: true) + extras.map { Substring($0) }
         }
         for dir in dirs {
@@ -253,6 +289,10 @@ public struct ServerLocator: Sendable {
         if command == "sourcekit-lsp", developerDirectorySelected(), let p = xcrunFind(command), executable(p) { return (p, loginAvailable) }
         return (nil, loginAvailable)
     }
+
+    /// The usual tool folders searched when the login PATH is unavailable: under the home folder, then system ones.
+    private static let homeToolDirectories = [".cargo/bin", "go/bin", ".local/bin", ".bun/bin", ".npm-global/bin"]
+    private static let systemToolDirectories = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]
 
     private final class Cache: @unchecked Sendable {
         struct Hit { var path: String? }
@@ -268,7 +308,9 @@ public struct ServerLocator: Sendable {
     /// Runs a tool and returns its trimmed stdout; nil on failure, empty output, or after `timeout` seconds
     /// (the process is then terminated).
     static func runTool(_ executable: String, _ arguments: [String], timeout: TimeInterval) -> String? {
+        // host-local: locates language-server binaries on this Mac; a remote project locates through ServerLocator(processes:)
         let p = Process()
+        // host-local: launches the server executable on this Mac
         p.executableURL = URL(fileURLWithPath: executable)
         p.arguments = arguments
         p.standardInput = FileHandle.nullDevice

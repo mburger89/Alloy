@@ -76,4 +76,18 @@ import Testing
         try await window.runUntil { asked.count == 1 }
         #expect(asked.first??.standardizedFileURL.path == rig.workspace.projectRoot.standardizedFileURL.path)
     }
+
+    /// A local window keeps the native panel: the server-side picker is never asked.
+    @Test func localWindowKeepsTheNativePanel() async throws {
+        let rig = Rig()
+        try write(rig, ["a.txt"])
+        let center = testCenter(for: rig.workspace)
+        var asked = 0
+        center.chooseFiles = { _ in asked += 1; return [rig.root.appendingPathComponent("a.txt")] }
+        center.chooseRemoteOpenURL = { _ in Issue.record("a local window used the remote picker"); return nil }
+        let window = try alloyWindow(rig.workspace)
+        try window.testApp.performMenuBarItem(accessibilityIdentifier: "file-open")
+        try await window.runUntil { rig.workspace.tabs == ["a.txt"] }
+        #expect(asked == 1)
+    }
 }

@@ -33,6 +33,8 @@ public actor PluginHost {
     private var restartReasons: [String: ActivationReason] = [:]
     private var timeouts: [String: Int] = [:]
     private var openPanels: Set<String> = []
+    /// Set while the project is on another host: no plugin process starts (each activation fails with this reason).
+    private var launchRefusal: String?
     private var samplerTask: Task<Void, Never>?
     /// Decoration hop state per (plugin, uri): what was last emitted, when, and the timer of a deferred emit.
     private struct DecorationKey: Hashable { var id: String; var uri: String }
@@ -123,6 +125,11 @@ public actor PluginHost {
         states = states.filter { next[$0.key] != nil }
     }
 
+    /// Refuses every plugin process start from now on, with `reason` as the plugin's state (nil allows them again). The
+    /// app sets it for a project on another host: a plugin process would run on this Mac, beside a folder that is not
+    /// the project's.
+    public func refuseLaunches(_ reason: String?) { launchRefusal = reason }
+
     /// Starts the plugin's process unless it runs. True when it is running afterwards.
     public func activate(_ id: String, _ reason: ActivationReason) async -> Bool {
         if let running = runtimes[id] {
@@ -138,6 +145,10 @@ public actor PluginHost {
             return ok
         }
         guard let config = configs[id], config.manifest.isScripted else { return false }
+        if let launchRefusal {
+            setState(id, .failedToStart(launchRefusal))
+            return false
+        }
         if config.manifest.apiVersion != PluginManifestLoader.apiVersion {
             setState(id, .needsAPI(config.manifest.apiVersion))
             return false
@@ -438,6 +449,7 @@ public actor PluginHost {
         guard let runtime = runtimes[id], runtime.generation == gen else { return }
         let polluted = await runtime.connection.closeReason != nil
         if code != 0 || polluted {
+            Self.log.error("plugin \(id, privacy: .public) exited unexpectedly with status \(code)")
             await crash(runtime)
         } else {
             // The plugin left of its own accord with status 0: stopped, not restarted.
@@ -645,7 +657,20 @@ public actor PluginHost {
         PluginRunningFile.write(entries.sorted { $0.id < $1.id }, to: paths.running)
     }
 
+    private static let log = AlloyLog.logger(.plugins)
+
     private func setState(_ id: String, _ state: PluginRunState) {
+        if states[id] != state {
+            // One line per state change. Reasons can name a path, so they stay private.
+            switch state {
+            case .failedToStart(let why): Self.log.error("plugin \(id, privacy: .public) failed to start: \(why)")
+            case .sandboxUnavailable(let why): Self.log.error("plugin \(id, privacy: .public) not started, no sandbox: \(why)")
+            case .needsAPI(let served): Self.log.error("plugin \(id, privacy: .public) needs plugin API \(served)")
+            case .crashed(let count): Self.log.error("plugin \(id, privacy: .public) crashed (\(count) in the crash window); restarting after backoff")
+            case .disabledAfterCrashes: Self.log.error("plugin \(id, privacy: .public) crashed repeatedly and is disabled")
+            case .notStarted, .starting, .running, .stopped: break
+            }
+        }
         states[id] = state
         eventSink.yield(.state(id: id, state))
     }

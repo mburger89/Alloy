@@ -1,7 +1,8 @@
 import Foundation
 
 extension Workspace {
-    var uiStateURL: URL { storeDirectory.appendingPathComponent("ui-state.json") }
+    // host-local: ui-state.json is per Mac, in the app-local store directory
+    var uiStateURL: URL { localStoreDirectory.appendingPathComponent("ui-state.json") }
     static let uiStateDelay = 0.5
 
     /// Switches screens. Nothing is saved, reloaded or reopened: only the mode changes and a state write is scheduled.
@@ -48,7 +49,7 @@ extension Workspace {
                        terminal: terminalLayout == TerminalLayout() ? nil : terminalLayout,
                        recentCommands: recentCommands,
                        sidebarTab: codeLayout.sidebarTab, lastSearch: lastSearch, gitCommitDraft: persistedCommitDraft,
-                       folds: foldSnapshot())
+                       folds: foldSnapshot(), terminalPendingKills: terminalPendingKills)
     }
 
     /// Moves `id` to the front of this project's recent commands (capped); does nothing, and writes nothing, when it is
@@ -76,19 +77,26 @@ extension Workspace {
         savedPaneSizes = state.paneSizes
         // Installed hidden or visible as saved; no shell starts here (panes spawn lazily, `spawned` is empty).
         terminalLayout = state.terminal ?? TerminalLayout()
+        terminalPendingKills = state.terminalPendingKills
         recentCommands = state.recentCommands
         persistedCommitDraft = state.gitCommitDraft
     }
 
-    /// Which of `files` and `folders` (project-relative) exist; read off the main actor.
-    nonisolated static func existing(files: Set<String>, folders: [String], under root: URL) async -> (files: Set<String>, folders: [String]) {
+    /// Which of `files` and `folders` (project-relative) exist; read off the main actor. A remote host answers `.other`
+    /// when it cannot be reached, which keeps the file and the folder: a failed check never reads as "gone".
+    nonisolated static func existing(files: Set<String>, folders: [String], under root: URL,
+                                     fs: any HostFileSystem) async -> (files: Set<String>, folders: [String]) {
         await Task.detached {
-            let fm = FileManager.default
-            func isDirectory(_ path: String) -> Bool? {
-                var dir: ObjCBool = false
-                return fm.fileExists(atPath: root.appendingPathComponent(path).path, isDirectory: &dir) ? dir.boolValue : nil
+            var keptFiles = Set<String>(), keptFolders: [String] = []
+            for path in files {
+                let kind = await fs.kind(root.appendingHostPath(path))
+                if kind != .missing && kind != .directory { keptFiles.insert(path) }
             }
-            return (files.filter { isDirectory($0) == false }, folders.filter { isDirectory($0) == true })
+            for path in folders {
+                let kind = await fs.kind(root.appendingHostPath(path))
+                if kind == .directory || (kind == .other && !fs.isLocal) { keptFolders.append(path) }
+            }
+            return (keptFiles, keptFolders)
         }.value
     }
 
@@ -134,14 +142,24 @@ extension Workspace {
         uiStateTimer?.cancel(); uiStateTimer = nil
         var saved = UIState.defaults
         switch UIStateFile.load(uiStateURL) {
-        case .missing, .corrupt: break
-        case .newer: uiStateWritable = false
+        case .missing: break
+        case .corrupt: AlloyLog.logger(.store).error("ui-state.json is unreadable; window state starts from defaults")
+        case .newer:
+            AlloyLog.logger(.store).notice("ui-state.json is from a newer Alloy; left untouched")
+            uiStateWritable = false
         case .state(let state): saved = state
         }
         apply(saved)
         var paths = Set<String>()
         for group in saved.layout?.groups ?? [] { paths.formUnion(group.tabs) }
-        let found = await Self.existing(files: paths, folders: saved.expandedFolders, under: projectRoot)
+        let found: (files: Set<String>, folders: [String])
+        if remoteState.suspended {
+            // The host cannot answer now: every saved tab and folder stays, and the reconnect checks them.
+            found = (paths, saved.expandedFolders)
+            remoteState.restoreChecks = found
+        } else {
+            found = await Self.existing(files: paths, folders: saved.expandedFolders, under: projectRoot, fs: host.fs)
+        }
         let callback = codeLayout.onChatCollapsedChange
         codeLayout.onChatCollapsedChange = nil
         codeLayout.chatCollapsed = saved.chatCollapsed
@@ -157,6 +175,7 @@ extension Workspace {
         restoreFolds(saved.folds)
         mode = saved.mode
         uiStateRestored = true
+        onUIStateRestored?()
         // Only Code mode shows groups; the focused group's document loads in the background, the others when their
         // group shows or activates. Restore never waits on a read.
         if mode == .code { loadFocusedGroupDocument() }

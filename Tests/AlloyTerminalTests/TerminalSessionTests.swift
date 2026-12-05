@@ -343,6 +343,7 @@ private final class FallbackPty: PtyHandle, @unchecked Sendable {
     func onReadable(queue: DispatchQueue, _ handler: @escaping @Sendable () -> Void) { inner.onReadable(queue: queue, handler) }
     func read(into: UnsafeMutableRawBufferPointer) -> Int { inner.read(into: into) }
     func write(_ bytes: [UInt8]) { inner.write(bytes) }
+    func write(_ bytes: [UInt8], completion: @escaping @Sendable () -> Void) { inner.write(bytes, completion: completion) }
     func resize(cols: Int, rows: Int) { inner.resize(cols: cols, rows: rows) }
     func signalGroup(_ signal: PseudoTerminal.Signal) { inner.signalGroup(signal) }
     func foregroundProcessGroup() -> Int32? { nil }

@@ -15,6 +15,26 @@ public struct MCPCaller: Sendable {
 /// `.plugin(id)` tools only to sessions started while that plugin's `mcp.tools` grant held.
 public enum MCPToolScope: Hashable, Sendable { case shared, theme, plugin(String) }
 
+extension MCPToolScope {
+    /// How a scope is written in a session record: "shared", "theme" or "plugin:<id>".
+    var recordName: String {
+        switch self {
+        case .shared: "shared"
+        case .theme: "theme"
+        case .plugin(let id): "plugin:\(id)"
+        }
+    }
+
+    init?(recordName: String) {
+        switch recordName {
+        case "shared": self = .shared
+        case "theme": self = .theme
+        case _ where recordName.hasPrefix("plugin:"): self = .plugin(String(recordName.dropFirst("plugin:".count)))
+        default: return nil
+        }
+    }
+}
+
 public struct MCPToolResult: Sendable, Equatable {
     public let text: String
     public let isError: Bool

@@ -1,7 +1,7 @@
 import Foundation
 
 extension Workspace {
-    var overlapToldURL: URL { storeDirectory.appendingPathComponent("overlapTold.json") }
+    var overlapToldURL: URL { storeDirectory.appendingHostPath("overlapTold.json") }
 
     private static let hookedTools: Set<String> = ["Edit", "MultiEdit", "Write", "NotebookEdit"]
     private static let hookPathCacheLimit = 4_096
@@ -17,6 +17,7 @@ extension Workspace {
         // realpath, not `resolvingSymlinksInPath`: Foundation strips the `/private` prefix again (`/private/var` -> `/var`),
         // while the CLI reports the real path.
         var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+        // host-local: local project: the root's real path on this Mac; a remote project's forms are lexical plus the host's real path, added at watch start
         if realpath(root.path, &buffer) != nil {
             let resolved = lexicalPath(String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self))
             if !forms.contains(resolved) { forms.append(resolved) }
@@ -172,6 +173,7 @@ extension Workspace {
 
     /// Writes `overlapTold.json` off the main actor, chained and coalesced like `persistTold`.
     func persistOverlapTold() {
+        guard storeWritable(overlapToldURL) else { return }
         // Only keys of applied edits last across a restart; proposals and typing live in memory.
         let live = liveToldKeys()
         var snapshot: [String: [String: Int]] = [:]
@@ -182,15 +184,14 @@ extension Workspace {
         overlapToldSnapshot = snapshot
         guard !overlapToldWriteQueued else { return }
         overlapToldWriteQueued = true
-        let url = overlapToldURL, previous = overlapToldWrite
+        let url = overlapToldURL, previous = overlapToldWrite, host = host, epoch = remoteEpoch
         overlapToldWrite = Task.detached { [weak self] in
             await previous?.value
             guard let snapshot = await self?.takeOverlapToldSnapshot() else { return }
             do {
-                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try JSONEncoder().encode(snapshot).write(to: url, options: .atomic)
+                try await Self.writeStoreFile(JSONEncoder().encode(snapshot), to: url, host: host)
             } catch {
-                await self?.report("Could not save the record of overlap warnings: \(error.localizedDescription)")
+                await self?.storeWriteFailed(error, epoch: epoch, "Could not save the record of overlap warnings: \(error.localizedDescription)")
             }
         }
     }

@@ -16,18 +16,36 @@ struct SidebarView: Component {
             HStack(spacing: 0) {
                 SectionHeader(title: "Sessions")
                 Spacer()
-                // The "+" starts the default agent (Claude unless one is chosen), as ⌘N does; the chevron beside it picks one.
-                Button {
-                    workspace.startNewSession()
-                } label: {
-                    Image(systemName: "plus").font(.system(size: 13)).padding(Pixels(4))
+                if workspace.remoteAgentsOff {
+                    // A remote project whose host runs no agents.
+                    Button {} label: {
+                        Image(systemName: "plus").font(.system(size: 13)).padding(Pixels(4))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(true)
+                    .help(workspace.remoteAgentsOffNotice)
+                    .accessibilityLabel("New session")
+                    .accessibilityIdentifier("new-session")
+                    .padding(inset(6, 0))
+                } else {
+                    // The "+" starts the default agent (Claude unless one is chosen), as ⌘N does; the chevron beside it picks one.
+                    Button {
+                        workspace.startNewSession()
+                    } label: {
+                        Image(systemName: "plus").font(.system(size: 13)).padding(Pixels(4))
+                    }
+                    .buttonStyle(.plain)
+                    .help("New session")
+                    .accessibilityLabel("New session")
+                    .accessibilityIdentifier("new-session")
+                    .padding(inset(6, 0))
+                    NewSessionMenu(workspace: workspace)
                 }
-                .buttonStyle(.plain)
-                .help("New session")
-                .accessibilityLabel("New session")
-                .accessibilityIdentifier("new-session")
-                .padding(inset(6, 0))
-                NewSessionMenu(workspace: workspace)
+            }
+            if workspace.remoteAgentsOff {
+                Text(verbatim: workspace.remoteAgentsOffNotice).font(size: 11).foregroundColor(.mutedInk)
+                    .padding(inset(12, 4))
+                    .accessibilityIdentifier("sidebar-remote-agents-off")
             }
             ScrollView {
                 List(workspace.sessions, selection: selection, rowHeight: Pixels(62)) { session in

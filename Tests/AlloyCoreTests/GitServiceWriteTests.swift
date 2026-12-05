@@ -18,7 +18,7 @@ import Testing
     @Test func stageAndUnstageFile() async throws {
         let root = try repo(["a.txt": "one\n"]); defer { cleanup(root) }
         try writeFile(root, "a.txt", "two\n")
-        let service = GitService(root: root, clock: ManualClock())
+        let service = GitService(root: root, clock: ManualClock(), host: LocalHost())
         #expect((await service.stage(["a.txt"])).ok)
         #expect(try staged(root) == ["a.txt"])
         #expect((await service.unstage(["a.txt"])).ok)
@@ -27,7 +27,7 @@ import Testing
 
     @Test func unstageOnUnbornBranch() async throws {
         let root = try repo(["a.txt": "one\n"], commit: false); defer { cleanup(root) }
-        let service = GitService(root: root, clock: ManualClock())
+        let service = GitService(root: root, clock: ManualClock(), host: LocalHost())
         #expect((await service.stage(["a.txt"])).ok)
         await service.refreshNow()
         #expect((await service.unstage(["a.txt"])).ok)
@@ -39,7 +39,7 @@ import Testing
         let root = try repo(["other.txt": "o\n", "x.txt": "x\n"]); defer { cleanup(root) }
         for n in names { try writeFile(root, n, "1\n") }
         try writeFile(root, "x.txt", "changed\n")
-        let service = GitService(root: root, clock: ManualClock())
+        let service = GitService(root: root, clock: ManualClock(), host: LocalHost())
         for n in names {
             #expect((await service.stage([n])).ok, Comment(rawValue: n))
         }
@@ -64,7 +64,7 @@ import Testing
         let buffer = "a\nB\nc\nd\ne\nf\nG\nh\n"
         let hunks = GitHunks.compute(base: base, buffer: buffer)
         #expect(hunks.count == 2)
-        let service = GitService(root: root, clock: ManualClock())
+        let service = GitService(root: root, clock: ManualClock(), host: LocalHost())
         let r = await service.stageHunk(path: "f.txt", hunk: hunks[0])
         #expect(r.ok, Comment(rawValue: r.stderr))
         let cached = try git(root, "diff", "--cached")
@@ -76,7 +76,7 @@ import Testing
         let base = "a\nb\nc\n"
         let root = try repo(["f.txt": base]); defer { cleanup(root) }
         try writeFile(root, "f.txt", "a\nB\nc\n"); try git(root, "add", "f.txt")
-        let service = GitService(root: root, clock: ManualClock())
+        let service = GitService(root: root, clock: ManualClock(), host: LocalHost())
         let hunk = try hunkOf(base: base, buffer: "a\nB\nc\n")
         let r = await service.unstageHunk(path: "f.txt", hunk: hunk)
         #expect(r.ok, Comment(rawValue: r.stderr))
@@ -89,7 +89,7 @@ import Testing
         let root = try repo(["f.txt": base]); defer { cleanup(root) }
         let first = "a\nB\nc\nd\ne\nf\ng\nh\n", second = "a\nB\nc\nd\ne\nf\nG\nh\n"
         try writeFile(root, "f.txt", first); try git(root, "add", "f.txt")
-        let service = GitService(root: root, clock: ManualClock())
+        let service = GitService(root: root, clock: ManualClock(), host: LocalHost())
         // The index holds `first`; the buffer is `second`: the one hunk against the index is the second change.
         let hunk = try hunkOf(base: first, buffer: second)
         let r = await service.stageHunk(path: "f.txt", hunk: hunk)
@@ -101,7 +101,7 @@ import Testing
     @Test func commitWithMessageOnStdinAndAmend() async throws {
         let root = try repo(["a.txt": "one\n"]); defer { cleanup(root) }
         try writeFile(root, "a.txt", "two\n"); try git(root, "add", "a.txt")
-        let service = GitService(root: root, clock: ManualClock())
+        let service = GitService(root: root, clock: ManualClock(), host: LocalHost())
         let message = "# not a comment\n\nsecond paragraph\n"
         #expect((await service.commit(message: message)).ok)
         #expect(try git(root, "log", "-1", "--format=%B") .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -119,7 +119,7 @@ import Testing
         try "#!/bin/sh\necho 'lint says no' >&2\nexit 1\n".write(to: hook, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hook.path)
         try writeFile(root, "a.txt", "two\n"); try git(root, "add", "a.txt")
-        let service = GitService(root: root, clock: ManualClock())
+        let service = GitService(root: root, clock: ManualClock(), host: LocalHost())
         let r = await service.commit(message: "x")
         #expect(!r.ok)
         #expect(r.stderr.contains("lint says no"))
@@ -132,7 +132,7 @@ import Testing
         try "#!/bin/sh\ncat >/dev/null\nexit 0\n".write(to: hook, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hook.path)
         try writeFile(root, "a.txt", "two\n"); try git(root, "add", "a.txt")
-        let service = GitService(root: root, clock: ManualClock())
+        let service = GitService(root: root, clock: ManualClock(), host: LocalHost())
         let r = await service.commit(message: "x")
         #expect(r.ok, Comment(rawValue: r.stderr))
     }
@@ -141,7 +141,7 @@ import Testing
         let root = try repo(["a.txt": "one\n"]); defer { cleanup(root) }
         try writeFile(root, "a.txt", "two\n")
         let probe = RunnerProbe()
-        let service = GitService(root: root, clock: ManualClock(), runner: probe.runner)
+        let service = GitService(root: root, clock: ManualClock(), host: LocalHost(), runner: probe.runner)
         await service.refreshNow()
         try "".write(to: root.appendingPathComponent(".git/index.lock"), atomically: true, encoding: .utf8)
         let before = service.spawnCount
@@ -155,7 +155,7 @@ import Testing
         let root = try repo(["a.txt": "one\n"]); defer { cleanup(root) }
         let lock = root.appendingPathComponent(".git/index.lock")
         try "".write(to: lock, atomically: true, encoding: .utf8)
-        let service = GitService(root: root, clock: ManualClock())
+        let service = GitService(root: root, clock: ManualClock(), host: LocalHost())
         #expect(await service.removeStaleLock() == false)
         #expect(FileManager.default.fileExists(atPath: lock.path))
         try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-120)], ofItemAtPath: lock.path)
@@ -166,7 +166,7 @@ import Testing
     @Test func discardTrackedRestoresFile() async throws {
         let root = try repo(["a.txt": "one\n"]); defer { cleanup(root) }
         try writeFile(root, "a.txt", "two\n")
-        let service = GitService(root: root, clock: ManualClock())
+        let service = GitService(root: root, clock: ManualClock(), host: LocalHost())
         #expect((await service.discard(["a.txt"])).ok)
         #expect(try String(contentsOf: root.appendingPathComponent("a.txt"), encoding: .utf8) == "one\n")
     }
@@ -177,7 +177,7 @@ import Testing
         try writeFile(root, "a.txt", "other\n"); try git(root, "commit", "-qam", "o")
         try git(root, "switch", "-q", "main")
         try writeFile(root, "a.txt", "dirty\n")
-        let service = GitService(root: root, clock: ManualClock())
+        let service = GitService(root: root, clock: ManualClock(), host: LocalHost())
         let r = await service.switchBranch("other")
         #expect(!r.ok)
         #expect(!r.stderr.isEmpty)
@@ -188,7 +188,7 @@ import Testing
 
     @Test func createBranchAndRejectDashNames() async throws {
         let root = try repo(["a.txt": "one\n"]); defer { cleanup(root) }
-        let service = GitService(root: root, clock: ManualClock())
+        let service = GitService(root: root, clock: ManualClock(), host: LocalHost())
         #expect((await service.createBranch("feature/x")).ok)
         #expect(try git(root, "branch", "--show-current") == "feature/x\n")
         #expect(!(await service.createBranch("-bad")).ok)
@@ -205,7 +205,7 @@ import Testing
             try git(root, "-c", "core.hooksPath=/dev/null", "commit", "-qam", "c\(i)", "--date=\(date)")
             try git(root, "commit", "-q", "--amend", "--no-edit", "--date=\(date)")
         }
-        let service = GitService(root: root, clock: ManualClock())
+        let service = GitService(root: root, clock: ManualClock(), host: LocalHost())
         let all = await service.branches()
         #expect(all.count == 11)
         #expect(all.first(where: \.isCurrent)?.name == "b10")
@@ -217,7 +217,7 @@ import Testing
     @Test func blameCachedUntilInvalidated() async throws {
         let root = try repo(["a.txt": "one\ntwo\n"]); defer { cleanup(root) }
         let probe = RunnerProbe()
-        let service = GitService(root: root, clock: ManualClock(), runner: probe.runner)
+        let service = GitService(root: root, clock: ManualClock(), host: LocalHost(), runner: probe.runner)
         let runs = await service.blame(path: "a.txt")
         #expect(runs.first?.author == "t")
         #expect(runs.reduce(0) { $0 + $1.count } == 2)

@@ -26,12 +26,14 @@ public struct FSEventsSource: FileChangeSource {
 
     /// The path with every symlink resolved (`/var` becomes `/private/var`), which is how FSEvents reports it.
     public static func realPath(_ url: URL) -> String {
+        // host-local: FSEvents source for this Mac's disk; a remote project watches through host.changes(root:)
         guard let p = realpath(url.path, nil) else { return url.path }
         defer { free(p) }
         return String(cString: p)
     }
 
     public func changes() -> AsyncStream<[String]> {
+        // host-local: FSEvents source for this Mac's disk; a remote project watches through host.changes(root:)
         let root = Self.realPath(self.root), latency = self.latency
         return AsyncStream { continuation in
             let handler = Handler(continuation, root: root)

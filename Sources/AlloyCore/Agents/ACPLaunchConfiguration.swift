@@ -1,13 +1,27 @@
 import Foundation
 
-public enum ACPResumeMode: Sendable, Equatable { case new, resume, load }
+public enum ACPResumeMode: String, Sendable, Equatable, Codable { case new, resume, load }
 
 /// The shared-notes MCP server offered to the agent in `session/new`, `session/load` and `session/resume`.
 public struct ACPMCPDescriptor: Sendable, Equatable {
     public var name: String
     public var url: String
     public var token: String
-    public init(name: String, url: String, token: String) { self.name = name; self.url = url; self.token = token }
+    /// A stdio server (a remote project's `alloy-host mcp --session <id>`): the agent starts this command, which reads its
+    /// own token from a file on the host, so `url` and `token` stay empty and nothing secret travels in the descriptor.
+    public var command: String?
+    public var args: [String]
+    public init(name: String, url: String, token: String) {
+        self.name = name; self.url = url; self.token = token; command = nil; args = []
+    }
+
+    /// A stdio MCP server of the host that runs the agent.
+    public static func stdio(name: String, command: String, args: [String]) -> ACPMCPDescriptor {
+        var d = ACPMCPDescriptor(name: name, url: "", token: "")
+        d.command = command
+        d.args = args
+        return d
+    }
 }
 
 /// Reads and writes project files for an agent's `fs/*` requests (implemented with the file service).
@@ -32,6 +46,11 @@ public struct ACPLaunchConfiguration: Sendable {
     public var fileService: (any ACPFileHandling)?
     /// Alloy's history file of this session; the transport appends the translated lines to it.
     public var history: ACPHistory?
+    /// The project root as the host resolves it; set with `readFile`.
+    public var realProjectRoot: String?
+    /// Reads a project file on the project's host, for the transport's before/after attribution of edits. Nil on this
+    /// Mac, where the transport reads the disk itself.
+    public var readFile: (@Sendable (URL) async -> Data?)?
     /// Auto-select the allow option for permission requests on Alloy's own tools (`askBeforeSharedNotes` off).
     public var autoAllowAlloyTools = false
     /// Also auto-select the allow option for Alloy's theme tools (a theme session with `askBeforeSharedNotes` off).
@@ -42,6 +61,8 @@ public struct ACPLaunchConfiguration: Sendable {
     public var toolsUnavailableNotice: String?
     /// Notices (overlap and the like) that lead the next prompt; asked for each time a prompt is actually sent.
     public var leadingContext: (@Sendable () async -> String?)?
+    /// What the host must offer the agent when this session runs on a remote host (nil when it runs on this Mac).
+    public var alloyTools: AlloyToolsRequest?
 
     public init(agent: AgentDefinition, executable: URL, arguments: [String]? = nil, projectDirectory: URL,
                 sessionID: UUID, acpSessionID: String? = nil, resume: ACPResumeMode = .new,

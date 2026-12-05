@@ -89,7 +89,7 @@ private func groupMembers(_ group: Int32) -> [Int32] {
         var settings = TerminalSettings()
         settings.shellPath = shell
         let environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": root]
-        manager = TerminalManager(spawner: spawner, settings: { settings }, projectRoot: root,
+        manager = TerminalManager(spawner: spawner, fs: LocalFileSystem(), settings: { settings }, projectRoot: root,
                                   environment: environment, home: root, graceBeforeKill: grace,
                                   delegate: .init(exited: { _, s in exits.add(s) }))
     }

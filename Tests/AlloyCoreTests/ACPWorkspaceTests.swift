@@ -120,7 +120,7 @@ private func msg(_ text: String, _ id: UUID) -> OutgoingMessage {
         let ws1 = env.workspace(rig1)
         let (s, t) = await env.start(ws1, rig1)
         // What the transport writes for one turn (the transport itself is covered in AlloyACPTests).
-        let history = ACPHistory(directory: ws1.acpHistoryDirectory, sessionID: s.id)
+        let history = ACPHistory(directory: ws1.acpHistoryDirectory, sessionID: s.id, fs: LocalFileSystem(), writable: nil)
         for m in [InboundMessage.userEcho(text: "how are you", imageCount: 0, uuid: UUID().uuidString.lowercased(), isReplay: false),
                   .assistantBlock(messageID: "m1", block: .text("Fine, thanks")),
                   .assistantBlock(messageID: "tool-1", block: .toolUse(id: "c1", name: "Run ls", input: .object([:]))),
@@ -267,7 +267,7 @@ private func msg(_ text: String, _ id: UUID) -> OutgoingMessage {
         let ws2 = env.workspace(rig2)
         let (s2, t2) = await env.start(ws2, rig2)
         #expect(rig2.configs[0].env["FAKE_API_KEY"] == "s3cret-value-123")
-        let history = ACPHistory(directory: ws2.acpHistoryDirectory, sessionID: s2.id)
+        let history = ACPHistory(directory: ws2.acpHistoryDirectory, sessionID: s2.id, fs: LocalFileSystem(), writable: nil)
         history.append(ACPHistory.encode(.notice(kind: .warning, text: "Fake starts without a key"))!)
         await t2.emit(.result(TurnResult(subtype: "success", isError: false, costUSD: 0, inputTokens: 1, outputTokens: 1,
                                          sessionID: "ses_1", terminalReason: nil)))

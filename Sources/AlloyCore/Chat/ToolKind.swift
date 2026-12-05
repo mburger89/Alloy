@@ -84,6 +84,7 @@ public enum ToolSummary {
 
     public static func relativePath(_ path: String, root: URL) -> String {
         func norm(_ p: String) -> String {
+            // host-local: no host in scope (transcript display of a tool's path); a remote path under /private would lose that prefix, a known display-only gap
             var s = URL(fileURLWithPath: p).standardizedFileURL.path
             if s.hasPrefix("/private/") { s = String(s.dropFirst("/private".count)) }
             return s

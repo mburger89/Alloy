@@ -13,11 +13,23 @@ public enum GitOperation: String, Sendable {
 
     /// Looks for the marker files git leaves in `gitDir` while an operation is unfinished.
     public static func detect(gitDir: URL) -> GitOperation? {
+        // host-local: local twin of detect(gitDir:fs:); a remote project takes the host variant
         let fm = FileManager.default
+        // host-local: local twin: a remote project takes the host-aware variant (detect(gitDir:fs:))
         func has(_ name: String) -> Bool { fm.fileExists(atPath: gitDir.appendingPathComponent(name).path) }
         if has("rebase-merge") || has("rebase-apply") { return .rebase }
         if has("MERGE_HEAD") { return .merge }
         if has("CHERRY_PICK_HEAD") { return .cherryPick }
+        return nil
+    }
+
+    /// The same, read through a host's file system.
+    public static func detect(gitDir: URL, fs: any HostFileSystem) async -> GitOperation? {
+        func has(_ name: String) async -> Bool { await fs.kind(gitDir.appendingHostPath(name)) != .missing }
+        if await has("rebase-merge") { return .rebase }
+        if await has("rebase-apply") { return .rebase }
+        if await has("MERGE_HEAD") { return .merge }
+        if await has("CHERRY_PICK_HEAD") { return .cherryPick }
         return nil
     }
 }

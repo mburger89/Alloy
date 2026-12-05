@@ -1,4 +1,5 @@
 import AlloyCore
+import AlloyRemote
 import AlloyTerminal
 import Foundation
 import MetalUI
@@ -30,30 +31,96 @@ final class TerminalPanelStore {
     /// Called by `restart(_:)`; the manager's restart is installed by the owning store. Nothing restarts on its own.
     @ObservationIgnored var onRestart: ((UUID) -> Void)?
     @ObservationIgnored lazy var splitStore = UIStateSplitStore(workspace: workspace)
+    /// TEST SEAM: sees the bytes `sendInput` delivers to a shell, after the offline gate. Nothing in the app sets it.
+    @ObservationIgnored var inputObserver: (([UInt8]) -> Void)?
     /// The last notice per pane (spawn failure, fallback cwd); no view reads it yet.
     @ObservationIgnored private var notices: [UUID: String] = [:]
 
-    /// Owns the shells of this window. Nil on a store that did not become the hooks owner.
+    /// Owns the shells of this window. Nil on a store that did not become the hooks owner, and on one that refused its
+    /// spawner (`refusal`).
     @ObservationIgnored private(set) var manager: TerminalManager?
+    /// Why this window has no shells, read live (the panel follows it): a project on another host with a spawner that is not
+    /// `HostRoutedPtySpawning` (its shells would run on this Mac), or whose daemon has no ptys (`Workspace.remoteTerminalsOff`, the
+    /// one flag; the spawner's own feature list agrees with it). Nothing is spawned while it is set; the panel shows this instead.
+    var refusal: String? {
+        guard workspace.host.id != .local else { return nil }
+        if !spawnerIsHostRouted { return Self.remoteRefusal }
+        if workspace.remoteTerminalsOff || remote.map({ !$0.features.contains("pty") }) == true { return RemoteGating.laterUpdate }
+        return nil
+    }
+    @ObservationIgnored private let spawnerIsHostRouted: Bool
 
-    init(workspace: Workspace, spawner: any PtySpawner = LivePtySpawner(),
+    static let remoteRefusal = "Terminals aren't available for remote projects yet."
+
+    /// The remote spawner of this window's shells (nil for a local project). Its shells run on the server and outlive the window.
+    @ObservationIgnored private let remote: RemotePtySpawner?
+    /// The remote spawner's tracker; nil for a local window (tests).
+    var remoteTracker: RemotePtyTracker? { remote?.tracker }
+    /// The server's ptys of this project are known (listed): panes may spawn. The listing retries while the link is down, until
+    /// the window stops (its stop hook cancels `remoteSync`).
+    @ObservationIgnored private var remoteListed = false
+    @ObservationIgnored private var remoteSync: Task<Void, Never>?
+    /// The window stopped: nothing is listed, adopted or spawned any more.
+    @ObservationIgnored private var remoteStopped = false
+
+    init(workspace: Workspace, spawner: any PtySpawner,
          environment: [String: String] = ProcessInfo.processInfo.environment,
          graceBeforeKill: Duration = .seconds(1)) {
         self.workspace = workspace
+        let remote = spawner as? RemotePtySpawner
+        self.remote = remote
+        // As `Workspace` refuses a local agent process for a remote project: no manager, so no shell can start. Fails
+        // closed: only a spawner marked host-routed may serve a remote project, and a remote one only when the daemon has ptys.
+        spawnerIsHostRouted = spawner is any HostRoutedPtySpawning
+        // The window-level flag (plugin tasks read it) follows the refusal: a remote project's unrouted spawner is "terminals off" too.
+        if workspace.host.id != .local, !spawnerIsHostRouted, !workspace.remoteTerminalsUnrouted { workspace.remoteTerminalsUnrouted = true }
         // AlloyScreen.init builds a store on every rebuild and State keeps only the first, so a later store must not
         // replace the hooks of the live one.
-        if workspace.terminalHooksOwner == nil {
+        if workspace.terminalHooksOwner == nil, refusal != nil {
             workspace.terminalHooksOwner = self
+            workspace.onTerminalHidden = { [weak self] in self?.hasFocus = false }
+        } else if workspace.terminalHooksOwner == nil {
+            workspace.terminalHooksOwner = self
+            let host = workspace.host
+            // A remote shell's environment is the server's: its login shell, never this Mac's environment or home.
+            let environment = remote.map { ["SHELL": $0.host.loginShell ?? "/bin/zsh"] } ?? environment
+            let tracker = remote?.tracker
+            // Kills that did not get through are kept in the window's saved state (see `Workspace.terminalPendingKills`).
+            // Input over a handle's cap is dropped (one write too large for it, or a backlog behind a slow link): the window says so.
+            tracker?.observeDroppedInput { [weak workspace] in
+                Task { @MainActor in
+                    guard let workspace else { return }
+                    workspace.reportTerminalNotice("Input over 1 MiB was not sent to \(workspace.remoteHostAlias ?? "the server"): a terminal takes at most that much at once.")
+                }
+            }
+            tracker?.observeKills { [weak workspace] stream, pending in
+                Task { @MainActor in
+                    guard let workspace else { return }
+                    if pending {
+                        guard !workspace.terminalPendingKills.contains(stream) else { return }
+                        workspace.terminalPendingKills.append(stream)
+                        let over = workspace.terminalPendingKills.count - UIState.pendingKillLimit
+                        if over > 0 { workspace.terminalPendingKills.removeFirst(over) }
+                    } else {
+                        workspace.terminalPendingKills.removeAll { $0 == stream }
+                    }
+                }
+            }
             let manager = TerminalManager(
-                spawner: spawner, settings: { [weak workspace] in workspace?.settings.terminal ?? TerminalSettings() },
-                projectRoot: workspace.projectRoot.path, environment: environment, graceBeforeKill: graceBeforeKill,
+                spawner: spawner, fs: host.fs, settings: { [weak workspace] in workspace?.settings.terminal ?? TerminalSettings() },
+                projectRoot: workspace.projectRoot.path, environment: environment,
+                // host-local: guarded by host.id == .local (a project on another host takes the host branch)
+                home: host.id == .local ? NSHomeDirectory() : host.processes.home.path, graceBeforeKill: graceBeforeKill,
                 delegate: .init(
                     title: { [weak self] pane, title in self?.setTitle(title, for: pane) },
                     workingDirectory: { [weak self] pane, path in self?.setWorkingDirectory(path, for: pane) },
                     exited: { [weak self] pane, status in self?.markExited(pane, status: status) },
-                    notice: { [weak self] pane, text in self?.setNotice(text, for: pane) }))
+                    notice: { [weak self] pane, text in self?.setNotice(text, for: pane) },
+                    spawned: { [weak self] _ in self?.revision &+= 1 },
+                    willSpawn: { pane in tracker?.currentPane = pane }))
             self.manager = manager
-            workspace.busyTerminalCount = { manager.busyPanes().count }
+            // A remote window's shells survive its close, so there is nothing to confirm on quit.
+            if remote == nil { workspace.busyTerminalCount = { manager.busyPanes().count } }
             workspace.onTerminalHidden = { [weak self] in self?.hasFocus = false }
             workspace.onTerminalFocusRequested = { [weak self] in self?.requestTerminalFocus() }
             workspace.terminalFocusActions = TerminalFocusActions(
@@ -67,7 +134,18 @@ final class TerminalPanelStore {
                 clearScrollback: { [weak self] in self?.clearScrollback() })
             workspace.onTerminalLayoutChanged = { [weak self] layout in self?.spawn(layout) }
             workspace.runTerminalTask = { [weak self] title, line in self?.runTask(title: title, line: line) }
-            workspace.addStopHook { await manager.shutdown() }
+            // Local: the shells end with the window. Remote: they live on the server; the window only lets go of them.
+            if remote == nil {
+                workspace.addStopHook { await manager.shutdown() }
+            } else {
+                workspace.addStopHook { [weak self] in
+                    self?.remoteStopped = true
+                    self?.remoteSync?.cancel()
+                    self?.remoteSync = nil
+                    manager.detach()
+                }
+                if workspace.uiStateRestored { startRemoteSync() } else { workspace.onUIStateRestored = { [weak self] in self?.startRemoteSync() } }
+            }
             onRestart = { [weak self] pane in
                 guard let self else { return }
                 manager.restart(pane, cwd: self.lastCwd(of: pane))
@@ -85,10 +163,93 @@ final class TerminalPanelStore {
         guard let manager else { return }
         let panes = layout.panesToSpawn()
         guard !panes.isEmpty else { return }
-        manager.spawnIfNeeded(panes.map { (id: $0, cwd: lastCwd(of: $0)) })
-        for pane in panes {
-            workspace.terminalLayout.markSpawned(pane)
-            if let input = workspace.takeTerminalStartupInput(pane) { manager.write(pane, Array(input.utf8)) }
+        // A remote window asks the server what it already runs before it starts anything (a restored pane reattaches).
+        if remote != nil, !remoteListed { startRemoteSync(); return }
+        var startup: [UUID: [UInt8]] = [:]
+        for pane in panes { if let input = workspace.takeTerminalStartupInput(pane) { startup[pane] = Array(input.utf8) } }
+        manager.spawnIfNeeded(panes.map { (id: $0, cwd: lastCwd(of: $0)) }, startupInput: startup)
+        for pane in panes { workspace.terminalLayout.markSpawned(pane) }
+    }
+
+    // MARK: Remote shells
+
+    /// Once the saved layout is in: lists the server's ptys of this project, then spawns what the layout needs. One run at a time.
+    private func startRemoteSync() {
+        guard let remote, !remoteStopped, remoteSync == nil, workspace.uiStateRestored else { return }
+        let host = remote.host, root = workspace.projectRoot
+        // The task holds the store only weakly, and only between attempts: a window that is gone is not kept alive by it.
+        remoteSync = Task { [weak self] in
+            var delay = Duration.milliseconds(500)
+            while !Task.isCancelled {
+                if let infos = try? await host.ptyList(root: root) {
+                    guard !Task.isCancelled, let self else { return }
+                    self.remoteSync = nil
+                    self.adoptRemote(infos)
+                    return
+                }
+                // The link is down (or busy): the shells are not known yet, so none is started and none is duplicated.
+                try? await Task.sleep(for: delay)
+                delay = min(delay * 2, .seconds(5))
+                if self == nil { return }
+            }
+        }
+    }
+
+    /// A pane of the layout whose pty the server has reattaches (at its spawn). A running pty no pane of this Mac's layout owns
+    /// (another Mac's, or a layout that was lost) becomes a tab. An ended one nobody shows is acknowledged and dropped.
+    private func adoptRemote(_ infos: [HostRPC.PtyInfo]) {
+        guard let remote else { return }
+        let inLayout = Set(workspace.terminalLayout.tabs.flatMap { $0.tree.paneIDs })
+        // Shells this window closed but could not hang up are killed now, not adopted as tabs; one the server no longer lists is done.
+        let pending = Set(workspace.terminalPendingKills)
+        workspace.terminalPendingKills.removeAll { id in !infos.contains { $0.streamID == id } }
+        let doomed = infos.filter { pending.contains($0.streamID) && !inLayout.contains($0.paneID) }
+        for info in doomed where info.running { Task { await killPending(info.streamID) } }
+        var attach = infos.filter { inLayout.contains($0.paneID) }
+        let orphans = infos.filter { !inLayout.contains($0.paneID) && $0.running && !pending.contains($0.streamID) }.sorted { $0.processID < $1.processID }
+        for ended in infos where !inLayout.contains(ended.paneID) && !ended.running { dropEnded(ended) }
+        attach += orphans
+        remote.tracker.record(attach)
+        remoteListed = true
+        if orphans.isEmpty {
+            spawn(workspace.terminalLayout)
+            return
+        }
+        var layout = workspace.terminalLayout
+        let (active, visible) = (layout.activeTab, layout.visible)
+        for info in orphans { layout.addTab(cwd: workspace.terminalDefaultCwd, paneID: info.paneID) }
+        // Adopting never takes over what the user was looking at.
+        if let active { layout.selectTab(active) }
+        layout.visible = visible
+        workspace.terminalLayout = layout
+        spawn(workspace.terminalLayout)
+    }
+
+    /// One try at killing the shell of `stream` (a pending kill): done when the daemon answers or no longer has it.
+    private func killPending(_ stream: UUID) async {
+        guard let remote else { return }
+        do {
+            try await remote.host.ptySignal(streamID: stream, signal: .kill)
+        } catch let error as NSError where error.domain == "AlloyRemote" && error.code == HostRPC.ErrorCode.unknownStream.rawValue {
+        } catch { return }
+        workspace.terminalPendingKills.removeAll { $0 == stream }
+    }
+
+    /// The link is back (a reconnect, or "Reopen here"): the kills that never got through are tried again.
+    func retryPendingKills() async {
+        guard remote != nil, !remoteStopped else { return }
+        for stream in workspace.terminalPendingKills { await killPending(stream) }
+    }
+
+    /// Attaches live to an ended pty (no replay of its ring: the output is not wanted) and acknowledges through its end item, so the
+    /// server forgets it, then lets go.
+    private func dropEnded(_ info: HostRPC.PtyInfo) {
+        guard let remote else { return }
+        let host = remote.host, root = remote.root
+        Task {
+            guard let stream = try? await host.attachStream(id: info.streamID, epoch: info.epoch, kind: .pty, root: root, after: nil) else { return }
+            await stream.acknowledge()
+            stream.close()
         }
     }
 
@@ -112,6 +273,10 @@ final class TerminalPanelStore {
     /// without a session, takes nothing.
     func sendInput(_ pane: UUID, _ bytes: [UInt8]) {
         guard !bytes.isEmpty, paneState(pane) == .running else { return }
+        // While the link is down (or another Mac has the project) the shell is out of reach: the keys are dropped, and the window's
+        // banner says why.
+        guard workspace.remoteReadOnlyReason == nil else { return }
+        inputObserver?(bytes)
         manager?.write(pane, bytes)
     }
 
@@ -156,14 +321,57 @@ final class TerminalPanelStore {
     /// Opens a URL in the browser; `main.swift` sets `TerminalLinkHooks.openURL`, so tests never launch one.
     @ObservationIgnored var openURL: (URL) -> Void = { TerminalLinkHooks.openURL($0) }
 
+    /// What the project's host said about paths the pointer passed over. The view asks synchronously, so an unseen path
+    /// starts a lookup and reads as missing until it lands; a known one is served as is (stale after 2 s) while a
+    /// refresh runs. Bounded: the oldest quarter goes when it passes 512 entries.
+    private struct RemoteLink { var exists: Bool; var real: String; var at: Date }
+    @ObservationIgnored private var remoteLinks: [String: RemoteLink] = [:]
+    @ObservationIgnored private var remoteLookups: Set<String> = []
+
+    private func remoteLink(_ path: String) -> RemoteLink? {
+        let known = remoteLinks[path]
+        if (known.map { Date().timeIntervalSince($0.at) >= 2 } ?? true), remoteLookups.insert(path).inserted {
+            let fs = workspace.host.fs
+            Task { [weak self] in
+                let url = URL.hostPath(path)
+                let kind = await fs.kind(url)
+                let real = kind == .missing ? path : await fs.realpath(url).path
+                guard let self else { return }
+                self.remoteLinks[path] = RemoteLink(exists: kind != .missing, real: real, at: Date())
+                self.remoteLookups.remove(path)
+                if self.remoteLinks.count > 512 {
+                    let drop = self.remoteLinks.sorted { $0.value.at < $1.value.at }.prefix(128).map(\.key)
+                    for key in drop { self.remoteLinks[key] = nil }
+                }
+            }
+        }
+        return known
+    }
+
+    private func remoteFileExists(_ path: String) -> Bool {
+        _ = remoteLink(workspace.projectRoot.path)   // its realpath is needed by the escape check
+        return remoteLink(path)?.exists ?? false
+    }
+
+    /// The host's `realpath` of a path the link check already found; the path itself while unknown.
+    private func remoteRealPath(_ path: String) -> String { remoteLink(path)?.real ?? path }
+
     /// A terminal link question: `.hover` gives the target under the cell, `.exit` nothing, `.activate` opens it.
     /// Paths resolve against the pane's cwd (OSC 7, else spawn), then the project root; only existing project files count.
     func linkQuery(_ pane: UUID, _ query: TerminalLinkQuery) -> TerminalLinkTarget? {
         guard query.phase != .exit else { return nil }
         let root = workspace.projectRoot.path
         let bases = [lastCwd(of: pane), root]
-        guard let target = TerminalLinkOpener.target(
-            for: query, bases: bases, projectRoot: root, fileExists: { FileManager.default.fileExists(atPath: $0) })
+        let host = workspace.host
+        let exists: (String) -> Bool = host.id == .local
+            // host-local: guarded by host.id == .local (a project on another host takes the host branch)
+            ? { FileManager.default.fileExists(atPath: $0) }
+            : { [weak self] in self?.remoteFileExists($0) ?? false }
+        let real: (String) -> String = host.id == .local
+            // host-local: guarded by host.id == .local (a project on another host takes the host branch)
+            ? { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }
+            : { [weak self] in self?.remoteRealPath($0) ?? $0 }
+        guard let target = TerminalLinkOpener.target(for: query, bases: bases, projectRoot: root, fileExists: exists, realPath: real)
         else { return nil }
         guard query.phase == .activate else { return target }
         switch TerminalLinkOpener.action(for: target.payload) {
@@ -306,7 +514,8 @@ final class TerminalPanelStore {
 
     /// The shell's name: the last path component of the configured shell, else `$SHELL`, else `zsh`.
     var shellName: String {
-        let path = workspace.settings.terminal.shellPath ?? ProcessInfo.processInfo.environment["SHELL"] ?? "zsh"
+        let path = workspace.settings.terminal.shellPath ?? remote.map { $0.host.loginShell ?? "zsh" }
+            ?? ProcessInfo.processInfo.environment["SHELL"] ?? "zsh"
         let name = (path as NSString).lastPathComponent
         return name.isEmpty ? "zsh" : name
     }
@@ -393,6 +602,19 @@ final class TerminalPanelStore {
         states = states.filter { live.contains($0.key) }
         notices = notices.filter { live.contains($0.key) }
         manager?.retain(only: live)
+        // A pane closed before its shell was ever attached still ends the shell (a closed pane kills).
+        if let remote {
+            for info in remote.tracker.forget(notIn: live) {
+                let host = remote.host, tracker = remote.tracker
+                tracker.beginKill(info.streamID)
+                Task {
+                    switch await RemotePtyHandle.signal(host: host, streamID: info.streamID, .hangup) {
+                    case .delivered, .gone: tracker.completeKill(info.streamID)
+                    case .undelivered, .abandoned: break  // stays pending: killed on the next reattach or open
+                    }
+                }
+            }
+        }
         if let pane = findPane, !live.contains(pane) { findPane = nil; findStatus = .idle }
         if let pending = pendingPaste, !live.contains(pending.pane) { pendingPaste = nil }
         if titles.count + states.count + notices.count != before { revision &+= 1 }
@@ -446,4 +668,21 @@ struct TerminalTabSummary: Equatable, Sendable {
 enum TerminalPaneState: Equatable, Sendable {
     case running
     case exited(Int32)
+}
+
+extension TerminalPanelStore {
+    /// The window's own store: a project on a remote host gets its shells on that host (`RemotePtySpawner`), a local one on this Mac.
+    static func forWindow(workspace: Workspace) -> TerminalPanelStore {
+        guard let host = workspace.host as? RemoteHost else { return TerminalPanelStore(workspace: workspace, spawner: LivePtySpawner()) }
+        let weakWorkspace = WeakWorkspace(workspace)
+        let spawner = RemotePtySpawner(host: host, root: workspace.projectRoot, scrollbackLines: {
+            MainActor.assumeIsolated { weakWorkspace.value?.settings.terminal.scrollbackLines ?? TerminalSettings().scrollbackLines }
+        })
+        return TerminalPanelStore(workspace: workspace, spawner: spawner)
+    }
+}
+
+private final class WeakWorkspace: @unchecked Sendable {
+    weak var value: Workspace?
+    init(_ value: Workspace) { self.value = value }
 }

@@ -18,9 +18,9 @@ extension PluginCoordinator {
 
     /// The project-relative path a file URI names, or nil for a URI outside the project.
     func relativePath(forURI uri: String) -> String? {
-        guard let root = workspace?.projectRoot, let url = URL(string: uri), url.isFileURL else { return nil }
-        let base = root.standardizedFileURL.path
-        let path = url.standardizedFileURL.path
+        guard let root = workspace?.projectRoot, let host = workspace?.host, let url = URL(string: uri), url.isFileURL else { return nil }
+        let base = root.standardized(for: host).path
+        let path = url.standardized(for: host).path
         guard path.hasPrefix(base + "/") else { return nil }
         return String(path.dropFirst(base.count + 1))
     }

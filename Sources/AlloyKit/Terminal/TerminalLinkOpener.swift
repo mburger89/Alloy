@@ -21,7 +21,9 @@ enum TerminalLinkOpener {
 
     /// The link under `query.cell`, in cell columns. Nil for a non-link, a missing file, or a path outside the project.
     static func target(for query: TerminalLinkQuery, bases: [String], projectRoot: String,
-                       fileExists: (String) -> Bool) -> TerminalLinkTarget? {
+                       fileExists: (String) -> Bool,
+                       // host-local: default probe for a local project; a remote project's terminal passes host-backed closures
+                       realPath: (String) -> String = { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }) -> TerminalLinkTarget? {
         // The detector speaks in Character offsets, the view in cells: a wide character takes two.
         let chars = Array(query.rowText)
         var starts: [Int] = []
@@ -37,7 +39,7 @@ enum TerminalLinkOpener {
         case .url(let url):
             return TerminalLinkTarget(columns: columns, payload: url)
         case .file(let path, let line, _):
-            guard let relative = LinkDetector.resolve(path, bases: bases, projectRoot: projectRoot, fileExists: fileExists)
+            guard let relative = LinkDetector.resolve(path, bases: bases, projectRoot: projectRoot, fileExists: fileExists, realPath: realPath)
             else { return nil }
             var n = line ?? 1
             if n < 1 || n > maxLine { n = 1 }

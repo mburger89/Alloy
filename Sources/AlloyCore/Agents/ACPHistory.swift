@@ -8,25 +8,65 @@ public final class ACPHistory: @unchecked Sendable {
     public let url: URL
     private let lock = NSLock()
     private var handle: FileHandle?
+    /// With a host file system (a project not on this Mac): lines go through it, in order, on one writer task.
+    private let queue: AsyncStream<Job>.Continuation?
 
-    public init(directory: URL, sessionID: UUID) {
-        url = directory.appendingPathComponent("\(sessionID.uuidString.lowercased()).jsonl")
+    private enum Job: Sendable { case line(Data), flush(CheckedContinuation<Void, Never>) }
+
+    /// `writable` is asked before each line reaches a host file system (a remote project's window that is offline or
+    /// taken over drops the line); nil for this Mac's.
+    public init(directory: URL, sessionID: UUID, fs: any HostFileSystem, writable: (@Sendable () async -> Bool)?) {
+        let url = directory.appendingHostPath("\(sessionID.uuidString.lowercased()).jsonl")
+        self.url = url
+        // Asked of `fs.isLocal`: this type is built from a file system alone (no `ProjectHost` here).
+        if !fs.isLocal {
+            let (jobs, continuation) = AsyncStream<Job>.makeStream()
+            queue = continuation
+            Task.detached {
+                for await job in jobs {
+                    switch job {
+                    case .line(let data):
+                        if let writable, !(await writable()) { continue }
+                        try? await fs.append(data, to: url, mode: 0o600)
+                    case .flush(let done): done.resume()
+                    }
+                }
+            }
+        } else {
+            queue = nil
+        }
     }
 
     public static func url(directory: URL, sessionID: UUID) -> URL {
-        ACPHistory(directory: directory, sessionID: sessionID).url
+        directory.appendingHostPath("\(sessionID.uuidString.lowercased()).jsonl")
     }
 
-    deinit { try? handle?.close() }
+    deinit { try? handle?.close(); queue?.finish() }
+
+    /// Returns once every line appended so far has reached the host's file.
+    public func flush() async {
+        guard let queue else { return }
+        await withCheckedContinuation { queue.yield(.flush($0)) }
+    }
 
     /// Appends one line (a newline is added). Failures are silent: history is a convenience, never a reason to fail a turn.
     public func append(_ line: Data) {
+        if let queue {
+            var out = line
+            out.append(0x0A)
+            queue.yield(.line(out))
+            return
+        }
         lock.withLock {
             if handle == nil {
+                // host-local: local history file; a remote project's history goes through the host queue and read(fs:)
                 try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                // host-local: local history file; a remote project's history goes through the host queue and read(fs:)
                 if !FileManager.default.fileExists(atPath: url.path) {
+                    // host-local: local history file; a remote project's history goes through the host queue and read(fs:)
                     FileManager.default.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600])
                 }
+                // host-local: local history file; a remote project's history goes through the host queue and read(fs:)
                 handle = try? FileHandle(forWritingTo: url)
                 _ = try? handle?.seekToEnd()
             }
@@ -39,7 +79,14 @@ public final class ACPHistory: @unchecked Sendable {
 
     /// Every complete or cut-off line of the file; an empty list when the file is missing.
     public func read() -> [Data] {
+        // host-local: local history file; a remote project's history goes through the host queue and read(fs:)
         guard let data = try? Data(contentsOf: url) else { return [] }
+        return data.split(separator: 0x0A, omittingEmptySubsequences: true).map { Data($0) }
+    }
+
+    /// As `read()`, from the project's host.
+    public func read(fs: any HostFileSystem) async -> [Data] {
+        guard let data = try? await fs.read(url, limit: nil) else { return [] }
         return data.split(separator: 0x0A, omittingEmptySubsequences: true).map { Data($0) }
     }
 

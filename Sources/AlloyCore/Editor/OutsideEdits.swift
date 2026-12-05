@@ -167,13 +167,17 @@ extension Workspace {
 
     /// Whether a live session has an Edit or Write tool call running for `url` (not one awaiting permission).
     private func hasRunningEdit(for url: URL) -> Bool {
-        let target = url.path, resolved = url.resolvingSymlinksInPath().path
+        // A project on another host compares lexically: this Mac's links say nothing about the host's paths.
+        let local = host.id == .local
+        // host-local: link resolution on this Mac's disk, for a local project only.
+        let target = url.path, resolved = local ? url.resolvingSymlinksInPath().path : url.path
         for s in sessions where live[s.id] != nil {
             for case .tool(let t) in s.transcript.blocks where t.status == .running && (t.kind == .edit || t.kind == .write) {
                 guard let fp = t.input["file_path"]?.stringValue ?? t.input["notebook_path"]?.stringValue
                         ?? (t.input["acpKind"] != nil ? t.input["path"]?.stringValue : nil) else { continue }
-                let u = URL(fileURLWithPath: fp, relativeTo: projectRoot).standardizedFileURL
-                guard u.path == target || u.resolvingSymlinksInPath().path == resolved else { continue }
+                let u = (fp.hasPrefix("/") ? URL.hostPath(fp) : projectRoot.appendingHostPath(fp)).standardized(for: host)
+                // host-local: as above.
+                guard u.path == target || (local && u.resolvingSymlinksInPath().path == resolved) else { continue }
                 if !Self.awaitsPermission(s, toolUseID: t.toolUseID) { return true }
             }
         }
@@ -185,7 +189,27 @@ extension Workspace {
     /// Starts watching the project for changes made outside Alloy. Calling it again does nothing.
     public func startWatching() {
         guard watchTask == nil, !isShuttingDown else { return }
-        eventRoots = [projectRoot.standardizedFileURL.path, FSEventsSource.realPath(projectRoot)]
+        let spelled = projectRoot.standardized(for: host).path
+        if host.id == .local {
+            // host-local: FSEvents reports real paths; this Mac's disk resolves the root.
+            eventRoots = [spelled, FSEventsSource.realPath(projectRoot)]
+        } else {
+            // The host's real path arrives from the host; until then the spelled form stands in for it.
+            eventRoots = [spelled, spelled]
+            let fs = host.fs, root = projectRoot
+            track { [weak self] in
+                // What `project.attach` answered first (no lookup, and none that can fail quietly), then what is learned; a lookup only
+                // when neither is known. A lookup that failed answers the spelled path, which `noteRemoteRealRoot` does not take.
+                guard let self else { return }
+                let attached = self.host.attachedRealRoot(of: root)
+                let real: String
+                if let known = attached ?? self.remoteRealRoot { real = known } else { real = await fs.realpath(root).path }
+                guard !self.isShuttingDown, self.eventRoots.count == 2 else { return }
+                self.eventRoots[1] = real
+                // The CLI reports the host's real path in hook paths; the local lookup at init could not know it.
+                self.noteRemoteRealRoot(real, authoritative: attached != nil)
+            }
+        }
         let stream = changeFactory(projectRoot).changes()
         watchTask = Task { @MainActor [weak self] in
             for await paths in stream {
@@ -222,8 +246,10 @@ extension Workspace {
         }
     }
 
-    private func flushOutside() async {
+    func flushOutside() async {
         outsideDebounce = nil
+        // While a remote host cannot be used every read would fail: the batch waits for the reconnect re-sync.
+        guard !remoteState.suspended else { return }
         let batch = pendingOutside
         pendingOutside = [:]
         guard !isShuttingDown else { return }
@@ -328,11 +354,12 @@ extension Workspace {
 
     // MARK: One changed file
 
-    private func processOutsideChange(_ rel: String, arrival: Double) async {
-        let url = projectRoot.appendingPathComponent(rel).standardizedFileURL
+    func processOutsideChange(_ rel: String, arrival: Double) async {
+        let url = projectRoot.appendingHostPath(rel).standardized(for: host)
         await waitForRunningEditResult(of: url)
         for _ in 0..<3 {
             guard !isShuttingDown else { return }
+            guard !remoteState.suspended else { keepForResync(rel, arrival: arrival); return }
             outsideReadCount += 1
             let read = await readSettled(rel, url)
             guard !isShuttingDown else { return }
@@ -340,7 +367,9 @@ extension Workspace {
             switch read {
             case .binary: return
             case .unreadable:
-                if !FileManager.default.fileExists(atPath: url.path) { handleDeleted(rel) }
+                // host-local: a local file's absence is looked up in place; another host is asked.
+                let gone = host.id == .local ? !FileManager.default.fileExists(atPath: url.path) : await host.fs.kind(url) == .missing
+                if gone { handleDeleted(rel) } else if remoteState.suspended { keepForResync(rel, arrival: arrival) }
                 return
             case .text(let bytes, _, let truncated):
                 deletedNotified.remove(rel)
@@ -412,12 +441,20 @@ extension Workspace {
         // is attributed (to that session, against HEAD's text).
         guard case .session = author else { return }
         gitSpawnCount += 1
-        guard let baseline = await Self.gitHead(root: projectRoot, rel: rel, differingFrom: facts.text), !isShuttingDown else { return }
+        guard let baseline = await Self.gitHead(root: projectRoot, rel: rel, differingFrom: facts.text, host: host), !isShuttingDown else { return }
         await appendToLedger(rel, saved: nil, baseline: baseline, edits: [(author, facts.text)])
     }
 
+    /// Puts a change back for the reconnect re-sync: the link dropped before it could be looked at.
+    private func keepForResync(_ rel: String, arrival: Double) {
+        let root = eventRoots.first ?? projectRoot.standardized(for: host).path
+        let key = root + "/" + rel
+        if pendingOutside[key] == nil { pendingOutside[key] = arrival }
+    }
+
     private func handleDeleted(_ rel: String) {
-        guard let doc = documents[rel], doc.state == .editable else { return }
+        // Never while a remote host cannot be used: a failed read there says nothing about the file.
+        guard !remoteState.suspended, let doc = documents[rel], doc.state == .editable else { return }
         if doc.isDirty {
             // Unsaved typing is never thrown away: the buffer stays editable and the next save recreates the file.
             // Once per deletion: the path is cleared again when the file is seen to exist.
@@ -461,7 +498,7 @@ extension Workspace {
         for start in stride(from: 0, to: paths.count, by: 400) {
             let chunk = Array(paths[start..<min(start + 400, paths.count)])
             gitSpawnCount += 1
-            guard let out = await Self.gitRun(["--literal-pathspecs", "ls-files", "-z", "--"] + chunk, in: projectRoot) else { continue }
+            guard let out = await Self.gitRun(["--literal-pathspecs", "ls-files", "-z", "--"] + chunk, in: projectRoot, host: host) else { continue }
             for name in out.split(separator: 0) { tracked.insert(String(decoding: name, as: UTF8.self)) }
         }
         return tracked
@@ -469,15 +506,15 @@ extension Workspace {
 
     /// HEAD's text of `rel` (`git cat-file blob`, which never runs textconv), when it differs from `text`. Not a git
     /// repository, an untracked path, an unreadable output and a hung git (killed after 10 s) all read as nil.
-    nonisolated static func gitHead(root: URL, rel: String, differingFrom text: String) async -> String? {
-        guard let data = await gitRun(["cat-file", "blob", "HEAD:./" + rel], in: root),
+    nonisolated static func gitHead(root: URL, rel: String, differingFrom text: String, host: any ProjectHost) async -> String? {
+        guard let data = await gitRun(["cat-file", "blob", "HEAD:./" + rel], in: root, host: host),
               let head = String(data: data, encoding: .utf8) else { return nil }
         return await Task.detached { TextDiff.same(head, text) ? nil : head }.value
     }
 
     /// Runs git in `root` (read-only) and returns its standard output when it exits 0, else nil. See `GitProcess.run`.
-    nonisolated static func gitRun(_ args: [String], in root: URL, terminateAfter: Double = 10, killAfter: Double = 12) async -> Data? {
-        let r = await GitProcess.run(args, in: root, readOnly: true, terminateAfter: terminateAfter, killAfter: killAfter)
+    nonisolated static func gitRun(_ args: [String], in root: URL, host: any ProjectHost, terminateAfter: Double = 10, killAfter: Double = 12) async -> Data? {
+        let r = await host.processes.git(args, in: root, stdin: nil, readOnly: true, terminateAfter: terminateAfter, killAfter: killAfter)
         return r.status == 0 ? r.stdout : nil
     }
 }

@@ -8,6 +8,10 @@
 
 **Tech Stack:** Swift 6, Swift Testing, Foundation, POSIX (`stat`, `rename`, Unix sockets), the existing AlloyRPC `JSONRPCConnection` and `RPCByteChannel`.
 
+> **Naming:** the protocol this plan calls `Host` was renamed `ProjectHost` in the code. Read every `Host` below as `ProjectHost` where it means the seam.
+>
+> **Control channel:** the control RPC runs on mux channel 1; mux channel 0 is the multiplexer's own control (credit grants, channel close).
+
 **Spec:** `docs/superpowers/specs/2026-11-27-remote-workspaces-design.md` (approved 2026-11-27).
 
 ## Parallel layout
@@ -467,7 +471,7 @@ public struct Handshake: Codable, Sendable, Equatable {
 // The daemon never exits on its own (spec: persistent). Idle = no client && nothing running →
 //   IdleState.enter(): drop registered caches (Idle.register(_ drop: @Sendable () -> Void)),
 //   then malloc_zone_pressure_relief(nil, 0) (macOS) / malloc_trim(0) (Linux).
-// Control RPC on channel 0: "ping" → "pong"; "stop".
+// Control RPC on channel 1 (channel 0 is mux control): "ping" → "pong"; "stop".
 ```
 
 - [ ] **Step 1: Failing tests.** Each one starts the built `alloy-host` with `ALLOY_HOST_HOME` set to a `TempDir` and tracks its PID to kill it in `defer`.

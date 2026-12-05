@@ -31,12 +31,16 @@ struct SessionRecord: Codable {
     var backend: SessionBackend = .claude
     /// The agent's own session id for an ACP session, so a restart can resume or load it.
     var acpSessionID: String?
+    /// The tool scopes a session on another host launched with (`MCPToolScope.recordName`), so one found running after a restart keeps
+    /// them; nil for a local session and for a record from before.
+    var launchScopes: [String]?
 
     init(id: UUID, name: String, colorIndex: Int, hasConversation: Bool,
          cliSessionID: String? = nil, model: String? = nil, permissionMode: String? = nil,
          slashCommands: [SlashCommandInfo]? = nil, forkSource: String? = nil, forkPoint: String? = nil,
          purpose: SessionPurpose? = nil, effort: String? = nil, backend: SessionBackend = .claude,
-         acpSessionID: String? = nil, hasTurn: Bool? = nil) {
+         acpSessionID: String? = nil, hasTurn: Bool? = nil, launchScopes: [String]? = nil) {
+        self.launchScopes = launchScopes
         self.hasTurn = hasTurn
         self.backend = backend
         self.acpSessionID = acpSessionID
@@ -66,11 +70,12 @@ struct SessionRecord: Codable {
         purpose = try c.decodeIfPresent(SessionPurpose.self, forKey: .purpose)
         backend = try c.decodeIfPresent(SessionBackend.self, forKey: .backend) ?? .claude
         acpSessionID = try c.decodeIfPresent(String.self, forKey: .acpSessionID)
+        launchScopes = try c.decodeIfPresent([String].self, forKey: .launchScopes)
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, name, colorIndex, hasConversation, hasTurn, cliSessionID, model, effort, permissionMode, slashCommands
-        case forkSource, forkPoint, purpose, backend, acpSessionID
+        case forkSource, forkPoint, purpose, backend, acpSessionID, launchScopes
     }
 
     /// The keys a Claude record has always had; `backend` and `acpSessionID` are written only for ACP sessions.
@@ -91,6 +96,7 @@ struct SessionRecord: Codable {
         try c.encodeIfPresent(purpose, forKey: .purpose)
         if backend != .claude { try c.encode(backend, forKey: .backend) }
         try c.encodeIfPresent(acpSessionID, forKey: .acpSessionID)
+        try c.encodeIfPresent(launchScopes, forKey: .launchScopes)
     }
 }
 
@@ -221,7 +227,22 @@ public final class Workspace {
     @ObservationIgnored var saving: [String: Task<Void, Error>] = [:]
     /// Counts finished saves per path, so a read can tell that a save finished while it ran.
     @ObservationIgnored var saveEpoch: [String: Int] = [:]
-    @ObservationIgnored private var ledgerWrite: Task<Void, Never>?
+    /// The ledger writes, one after another; each answers whether its snapshot reached the store.
+    @ObservationIgnored private var ledgerWrite: Task<Bool, Never>?
+    /// The remote store's sessions writes, one after another (a local host writes them inline).
+    @ObservationIgnored private var sessionsWrite: Task<Void, Never>?
+    /// A remote host's store files, read ahead by `prepareStore()` for the synchronous loader.
+    @ObservationIgnored var prefetchedStore: [URL: Data] = [:]
+    @ObservationIgnored var storePrefetched = false
+    @ObservationIgnored private var storePrepare: Task<Void, Never>?
+    /// Set once the store has loaded: a later load (`reloadStoreAfterTakeover`) merges and leaves the knowledge pool alone.
+    @ObservationIgnored private var storeLoadedBefore = false
+    /// A remote store file that could not be read or decoded: never written over until it is dealt with.
+    @ObservationIgnored var blockedStoreFiles: Set<URL> = []
+    /// A remote store file found corrupt, to be moved aside before `prepareStore()` returns.
+    @ObservationIgnored var corruptStoreFiles: [URL] = []
+    /// A persist asked for before the remote store was loaded; it runs once the store is.
+    @ObservationIgnored var storePersistDeferred = false
     /// Open `withLedgerBatch` scopes; while any is open `persistLedger` only notes that a write is due.
     @ObservationIgnored private var ledgerBatchDepth = 0
     @ObservationIgnored private var ledgerDirty = false
@@ -269,6 +290,36 @@ public final class Workspace {
     public internal(set) var serverURL: URL?
     /// Tokens minted at launch, by session; revoked when the session stops or exits.
     @ObservationIgnored var mcpTokens: [UUID: String] = [:]
+    /// The tool scopes each session of a project on another host launched with, minus revoked ones: `remoteToolCall` answers from
+    /// these, so a running session keeps the tools it started with whatever the settings say later (as a local session's token does).
+    @ObservationIgnored var remoteLaunchScopes: [UUID: Set<MCPToolScope>] = [:]
+    /// Per session on another host: what its reloaded transcript already shows, so the live stream does not show it again.
+    @ObservationIgnored var remoteReplayFilters: [UUID: RemoteReplayFilter] = [:]
+    /// The window of a project on another host sets this when its daemon runs agents; agents are off in the UI until then.
+    public var remoteAgentsAvailable = false
+    /// The window of a project on another host sets this when its daemon has ptys (the "pty" feature); terminals are off until then.
+    public var remoteTerminalsAvailable = false
+    /// The window's terminal store was given a spawner that is not host-routed (set by `TerminalPanelStore`): terminals are off for a remote project.
+    public var remoteTerminalsUnrouted = false
+    /// True when the daemon has no login session on its host (`hello.agentsAvailable == false`): one login there turns agents on.
+    /// False for a daemon that has one but lacks the "agents" feature (an older daemon).
+    public var remoteAgentsNeedLogin = false
+    /// Run by `restore()` once the recorded sessions are rebuilt and before it returns: a remote window imports what agents wrote
+    /// while it was away and attaches the sessions still running on the host.
+    @ObservationIgnored public var remoteAfterRestore: (@MainActor () async -> Void)?
+    /// Run by a remote window once the while-away import is done and before the running sessions are attached (the window starts its
+    /// watches here).
+    /// Runs after a store load the link held back past the restore (its sessions are shown now): the window asks the host again for the
+    /// sessions it could not attach before.
+    @ObservationIgnored public var remoteAfterStoreLoad: (@MainActor () -> Void)?
+    #if DEBUG
+    /// TEST ONLY: a session this window never heard of (as one the other Mac started, before the store loaded).
+    func forgetSessionForTest(_ id: Session.ID) { sessions.removeAll { $0.id == id }; records.removeAll { $0.id == id } }
+    #endif
+    @ObservationIgnored public var remoteAfterImport: (@MainActor () -> Void)?
+    /// A remote window's: the ledger can be written now: a write of it succeeded, or the outermost ledger batch ended. An import that
+    /// could not clear the host's log for want of a written ledger tries again on this.
+    @ObservationIgnored public var remoteLedgerWritable: (@MainActor () -> Void)?
     /// Every file a session read, with the file's stamp at that moment (Plan 5a).
     public internal(set) var readIndex = ReadIndex()
     /// What each session was last told about each file (`told.json`), so a file is noted to a session once.
@@ -339,6 +390,8 @@ public final class Workspace {
     @ObservationIgnored var messageLog: [(from: UUID, to: UUID, at: Date)] = []
     /// The project root as hook paths may spell it: standardised and symlink-resolved (computed once, in `init`).
     @ObservationIgnored var hookRootForms: [String] = []
+    /// The host's real path of the project root once known (a project on another host), for the ledger of a store loaded later.
+    @ObservationIgnored var remoteRealRoot: String?
     /// Hook `file_path` -> project-relative path, so a repeated path costs a lookup.
     @ObservationIgnored var hookPathCache: [String: String] = [:]
     /// Read tool_use ids already judged, so a repeated delivery of a block is not counted twice.
@@ -359,6 +412,11 @@ public final class Workspace {
     /// first built, so Code mode builds its split only after this; it never goes back to false.
     public internal(set) var uiStateRestored = false
     /// The terminal panel's tabs and focus (see Workspace+Terminal.swift). A change schedules the `ui-state.json` write.
+    /// Streams of remote shells this window closed whose hang-up never got through (see `UIState.terminalPendingKills`). Changing it
+    /// schedules the `ui-state.json` write.
+    public var terminalPendingKills: [UUID] = [] {
+        didSet { if terminalPendingKills != oldValue { scheduleUIStateWrite() } }
+    }
     public var terminalLayout = TerminalLayout() {
         didSet {
             guard terminalLayout != oldValue else { return }
@@ -370,6 +428,9 @@ public final class Workspace {
     /// Called after a real layout change (toggle, tab, select, split, restore); `markSpawned` does not count, so spawning from
     /// this hook cannot re-fire it. The terminal panel store spawns `panesToSpawn()` here.
     @ObservationIgnored public var onTerminalLayoutChanged: (@MainActor (TerminalLayout) -> Void)?
+    /// Called once `restoreUIState` has installed the saved layout. A remote window's terminal store adopts the server's shells
+    /// here, after the saved tabs are known (a restore replaces whatever the layout held before it).
+    @ObservationIgnored public var onUIStateRestored: (@MainActor () -> Void)?
     /// Mirrors `terminalLayout.visible` as a property of its own, so a view that reads only this does not rerun on tab changes.
     public internal(set) var terminalVisible = false
     /// Set by the terminal manager: how many terminals run a foreground process. Nil means none.
@@ -428,6 +489,12 @@ public final class Workspace {
     @ObservationIgnored public var gitChanged: (([String]) -> Void)?
     /// Called with the project-relative, non-`.git` paths of an outside-change batch (before the open-document filter).
     @ObservationIgnored public var worktreeChanged: (([String]) -> Void)?
+    /// The machine the project lives on.
+    public let host: any ProjectHost
+    /// Whether that machine can be used now: `.local` for good on this Mac; see Workspace+Remote.swift.
+    public internal(set) var remoteAvailability: RemoteAvailability = .local
+    /// What a remote workspace holds back while its host cannot be used (see Workspace+Remote.swift).
+    @ObservationIgnored var remoteState = RemoteSuspension()
     // Outside-edit watcher state (see OutsideEdits.swift).
     @ObservationIgnored let changeFactory: (URL) -> any FileChangeSource
     @ObservationIgnored var watchTask: Task<Void, Never>?
@@ -487,7 +554,8 @@ public final class Workspace {
         while !background.isEmpty {
             for t in Array(background.values) { await t.value }
         }
-        await ledgerWrite?.value
+        _ = await ledgerWrite?.value
+        await sessionsWrite?.value
         await generationsWrite?.value
         pool?.flush()
         await toldWrite?.value
@@ -518,7 +586,7 @@ public final class Workspace {
     public internal(set) var detectedAgents: [String: AgentStatus] = [:]
     /// Set by the app: "Add agent..." in the New Session menu opens Settings with it.
     @ObservationIgnored public var onAddAgent: (@MainActor () -> Void)?
-    @ObservationIgnored private let locate: @Sendable (String?) throws -> URL
+    @ObservationIgnored private let locate: @Sendable (String?) async throws -> URL
     @ObservationIgnored private let makeTransport: TransportFactory
     @ObservationIgnored let makeACPTransport: ACPTransportFactory?
     @ObservationIgnored let baseAgentDefinitions: @Sendable () -> [AgentDefinition]
@@ -528,11 +596,15 @@ public final class Workspace {
     @ObservationIgnored let loginPATH: @Sendable () -> String?
     @ObservationIgnored var cachedLoginPATH: String??
     @ObservationIgnored let now: () -> Date
-    /// Writes the file; `abortIf` is asked right before the rename and a true answer leaves the file alone (the result is then true).
-    @ObservationIgnored let writeFile: @Sendable (Data, URL, () -> Bool) throws -> Bool
+    /// Writes the file (data, target, the stamp it was last known by). A non-nil stamp that no longer matches the file, checked
+    /// before writing and right before the rename, leaves the file alone and the result is true; nil writes unconditionally.
+    @ObservationIgnored let writeFile: @Sendable (Data, URL, FileStamp?) async throws -> Bool
     @ObservationIgnored var live: [UUID: (transport: any SessionTransport, task: Task<Void, Never>)] = [:]
     /// Sessions whose `stop()` arrived while they were still launching.
     @ObservationIgnored var stoppedDuringLaunch: Set<UUID> = []
+    /// Sessions the user stopped (`stop(_:)`) and that have not been launched or attached since. For a project on another host this
+    /// is the only thing that ends a session there: closing the window or quitting detaches (`stopAll`) and never sets it.
+    @ObservationIgnored var userStoppedSessions: Set<UUID> = []
     /// Messages sent before the transport was live, delivered (in order) once it is.
     @ObservationIgnored private var queued: [UUID: [(message: OutgoingMessage, uuid: UUID, context: String?, pending: PendingTold?)]] = [:]
     /// Sessions that must relaunch at their next idle point because a launch setting changed.
@@ -556,11 +628,15 @@ public final class Workspace {
     /// ACP: open approvals for writes to protected paths (`acp-fs-N` request ids; see Workspace+ACPFiles.swift).
     @ObservationIgnored var acpFsApprovals: [String: (session: UUID, continuation: CheckedContinuation<Bool, Never>)] = [:]
     @ObservationIgnored var acpFsCounter = 0
+    /// Remote workspaces: the path policy of agent file requests the server forwards (made once), and which of their writes
+    /// are already in the ledger (see Workspace+RemoteAgentFiles.swift).
+    @ObservationIgnored var acpForwardedPolicy: ACPPathPolicy?
+    @ObservationIgnored var whileAwayKeys = WhileAwayKeys()
     /// ACP: overlap warnings from an agent's file writes, told to it with its next prompt.
     @ObservationIgnored var acpOverlapContext: [UUID: [String]] = [:]
     /// Text typed into a new terminal pane once its shell runs (the sign-in of an ACP agent).
     @ObservationIgnored var terminalStartupInput: [UUID: String] = [:]
-    @ObservationIgnored private var promptInputs: [String: (session: UUID, input: JSONValue)] = [:]
+    @ObservationIgnored var promptInputs: [String: (session: UUID, input: JSONValue)] = [:]
     /// Sessions whose queued messages are being delivered; new sends join the queue to keep order.
     @ObservationIgnored private var draining: Set<UUID> = []
     /// Sessions whose process exited while their queued messages were still being delivered.
@@ -612,23 +688,20 @@ public final class Workspace {
         if sweptLaunchRoots.withLock({ $0.insert(files.root.path).inserted }) { files.removeAll() }
     }
     @ObservationIgnored private var launchWaiters: [CheckedContinuation<Void, Never>] = []
-    @ObservationIgnored private var restored = false
+    @ObservationIgnored var restored = false
     @ObservationIgnored private let home: URL
     /// Restored sessions with a conversation whose earlier history has not been read yet.
-    @ObservationIgnored private var historyPending: Set<UUID> = []
+    @ObservationIgnored var historyPending: Set<UUID> = []
     /// Whether the session's earlier conversation is still to be loaded into its transcript.
     public func isHistoryPending(_ id: Session.ID) -> Bool { historyPending.contains(id) }
-    @ObservationIgnored private var historyLoads: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored var historyLoads: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored var loaded = false
     @ObservationIgnored var records: [SessionRecord] = []
     @ObservationIgnored private var cachedExecutable: URL?
 
     public init(projectRoot: URL, appSupport: URL, settings: AlloySettings,
-                locate: @escaping @Sendable (String?) throws -> URL = {
-                    try ClaudeLocator.locate(override: $0, loginShellLookup: ClaudeLocator.loginShellLookup,
-                                             isExecutable: { FileManager.default.isExecutableFile(atPath: $0) },
-                                             home: NSHomeDirectory())
-                },
+                host: any ProjectHost,
+                locate: (@Sendable (String?) async throws -> URL)? = nil,
                 makeTransport: @escaping TransportFactory = { ClaudeProcess(configuration: $0) },
                 makeACPTransport: ACPTransportFactory? = nil,
                 agentDefinitions: @escaping @Sendable () -> [AgentDefinition] = { AgentPresets.all },
@@ -636,30 +709,34 @@ public final class Workspace {
                 agentDetector: AgentDetector = AgentDetector(),
                 loginPATH: @escaping @Sendable () -> String? = { nil },
                 now: @escaping () -> Date = Date.init,
-                writeFile: @escaping @Sendable (Data, URL, () -> Bool) throws -> Bool = { try Workspace.writeKeepingMode($0, to: $1, abortIf: $2) },
-                home: URL = FileManager.default.homeDirectoryForCurrentUser,
+                writeFile: (@Sendable (Data, URL, FileStamp?) async throws -> Bool)? = nil,
+                home: URL? = nil,
                 autosaveClock: any AutosaveClock = SystemAutosaveClock(),
-                changes: @escaping (URL) -> any FileChangeSource = { FSEventsSource(root: $0) },
+                changes: ((URL) -> any FileChangeSource)? = nil,
                 poolBusyTimeoutMS: Int = 1000) {
         self.poolBusyTimeoutMS = poolBusyTimeoutMS
         self.autosaveClock = autosaveClock
-        self.changeFactory = changes
-        self.home = home
-        self.fileIndex = FileIndex(root: projectRoot)
+        self.host = host
+        assert((host.id == .local) == host.fs.isLocal && host.fs.isLocal == host.processes.isLocal,
+               "host.id, host.fs.isLocal and host.processes.isLocal must agree")
+        self.changeFactory = changes ?? { host.changes(root: $0) }
+        // host-local: guarded by host.id == .local (a project on another host takes the host branch)
+        self.home = home ?? (host.id == .local ? FileManager.default.homeDirectoryForCurrentUser : host.processes.home)
+        self.fileIndex = FileIndex(root: projectRoot, host: host)
         self.projectRoot = projectRoot; self.appSupport = appSupport; self.settings = settings
-        self.locate = locate; self.loginPATH = loginPATH; self.makeTransport = makeTransport; self.now = now; self.writeFile = writeFile
+        self.locate = locate ?? Self.hostLocate(host); self.loginPATH = loginPATH; self.makeTransport = makeTransport; self.now = now; self.writeFile = writeFile ?? Self.hostWriteFile(host)
         self.makeACPTransport = makeACPTransport; self.baseAgentDefinitions = agentDefinitions
         self.agentSecrets = agentSecrets; self.agentDetector = agentDetector
-        self.storedLedger = ProjectLedger(projectRoot: projectRoot)
-        self.knowledgeScope = KnowledgeScope(ownRoot: projectRoot.path)
+        self.storedLedger = ProjectLedger(projectRoot: projectRoot, resolvesOnDisk: host.id == .local)
+        self.knowledgeScope = KnowledgeScope(ownRoot: projectRoot.path, resolvesOnDisk: host.id == .local)
         self.hasCurrentNote = { [weak self] path, stamp in
             self?.notes.notes(for: .file(path)).contains { $0.stamp == stamp } ?? false
         }
         self.notesTools = NotesTools.make(workspace: self)
         self.coordinationTools = CoordinationTools.make(workspace: self)
         self.themeTools = ThemeTools.make(workspace: self)
-        self.hookRootForms = Self.hookRootForms(of: projectRoot)
-        self.branchName = Self.readBranchName(projectRoot: projectRoot)
+        self.hookRootForms = host.id == .local ? Self.hookRootForms(of: projectRoot) : [Self.lexicalPath(projectRoot.path)]
+        self.branchName = host.id == .local ? Self.readBranchName(projectRoot: projectRoot) : nil   // remote: loaded by watchExternalGitDirectory
         codeLayout.onChatCollapsedChange = { [weak self] in self?.scheduleUIStateWrite() }
         codeLayout.onSidebarTabChange = { [weak self] in self?.scheduleUIStateWrite() }
         search.attach(self)
@@ -668,6 +745,7 @@ public final class Workspace {
             guard let self, let path = fileTreeSelection, !fileTree.snapshot.contains(path) else { return }
             fileTreeSelection = nil
         }
+        if host.id != .local { remoteAvailability = .online }
     }
 
     // MARK: Local server
@@ -677,6 +755,18 @@ public final class Workspace {
     /// The plugin scopes a session launched now holds (set by the plugin coordinator; none without plugins).
     @ObservationIgnored public var pluginToolScopes: @MainActor () -> Set<MCPToolScope> = { [] }
 
+    /// Every tool a session can reach: what the local server serves, and what `remoteToolCall` answers from.
+    var allMCPTools: [any MCPTool] { notesTools + coordinationTools + themeTools + pluginMCPTools }
+
+    /// The tool scopes a session of this workspace holds: shared notes when sharing is on, the theme tools for a theme session,
+    /// and the plugins' own.
+    func toolScopes(for s: Session) -> Set<MCPToolScope> {
+        var scopes: Set<MCPToolScope> = settings.shareKnowledge ? [.shared] : []
+        if s.purpose == .theme { scopes.insert(.theme) }
+        scopes.formUnion(pluginToolScopes())
+        return scopes
+    }
+
     public func setPluginMCPTools(_ tools: [any MCPTool]) async {
         pluginMCPTools = tools
         await localServer?.setPluginTools(tools)
@@ -684,6 +774,7 @@ public final class Workspace {
 
     /// Takes `.plugin(id)` from every live token at once.
     public func revokePluginScope(_ id: String) async {
+        for session in Array(remoteLaunchScopes.keys) { remoteLaunchScopes[session]?.remove(.plugin(id)) }
         await localServer?.removeScope(.plugin(id))
     }
 
@@ -696,7 +787,7 @@ public final class Workspace {
         guard !isShuttingDown else { return }
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
-            let server = LocalServer(tools: notesTools + coordinationTools + themeTools + pluginMCPTools, onListenerFailure: { [weak self] error in
+            let server = LocalServer(tools: allMCPTools, onListenerFailure: { [weak self] error in
                 Task { @MainActor in await self?.listenerFailed(error) }
             }, report: { [weak self] message in
                 Task { @MainActor in self?.report(message) }
@@ -746,6 +837,8 @@ public final class Workspace {
     @ObservationIgnored private var revocations: [UUID: Task<Void, Never>] = [:]
 
     private func revokeToken(for id: UUID) {
+        remoteLaunchScopes.removeValue(forKey: id)
+        remoteReplayFilters.removeValue(forKey: id)
         guard mcpTokens.removeValue(forKey: id) != nil, let server = localServer else { return }
         let previous = revocations[id]
         revocations[id] = track { [weak self] in
@@ -791,7 +884,7 @@ public final class Workspace {
     @discardableResult
     func newSession(name: String, purpose: SessionPurpose, select: Bool = false,
                     backend: SessionBackend = .claude) async -> Session {
-        ensureLoaded()
+        if host.id == .local { ensureLoaded() } else { await prepareStore() }
         let s = Session(id: UUID(), name: allowedName(name, for: nil), colorIndex: records.count % 12, projectRoot: projectRoot,
                         purpose: purpose, backend: backend, agentName: agentDisplayName(for: backend))
         if Self.isReserved(name) { s.transcript.appendNotice(kind: .commandOutput, text: Self.reservedNotice(for: s.name)) }
@@ -814,7 +907,7 @@ public final class Workspace {
         let path = settings.effectiveClaudePath()
         let loginPATH = self.loginPATH
         let generation = settingsGeneration
-        let (url, login) = try await Task.detached { (try locate(path), loginPATH()) }.value
+        let (url, login) = try await Task.detached { (try await locate(path), loginPATH()) }.value
         // Settings changed while locating: this result is for the old path, so use it once but do not cache it.
         if generation == settingsGeneration {
             cachedExecutable = url
@@ -902,7 +995,7 @@ public final class Workspace {
             shellWindows.removeValue(forKey: id)
             // Waited for, so two processes never resume one conversation at once. The CLI restores the model and
             // the permission mode on `--resume` (probed), so nothing is re-sent.
-            await entry.transport.stopAndWait(timeout: .seconds(3))
+            await endForReplacement(entry.transport)
         }
         turnPending.remove(id)
         s.transcript.finalizeStreaming()
@@ -928,7 +1021,7 @@ public final class Workspace {
         if let entry = live.removeValue(forKey: id) {
             entry.task.cancel()
             shellWindows.removeValue(forKey: id)
-            await entry.transport.stopAndWait(timeout: .seconds(3))
+            await endForReplacement(entry.transport)
         }
         turnPending.remove(id)
         s.transcript.finalizeStreaming()
@@ -972,7 +1065,10 @@ public final class Workspace {
                 return nil
             }
         }
-        ensureLoaded()
+        if host.id != .local {
+            await prepareStore()
+            guard !isShuttingDown, session(id) != nil else { return nil }
+        } else { ensureLoaded() }
         // A source that never ran a turn has no conversation file for the CLI to resume or fork (its init only
         // announced an id): the fork is simply a fresh session with the source's settings.
         if !source.hasTurn, source.forkSource == nil {
@@ -991,11 +1087,8 @@ public final class Workspace {
         // The point the fork starts from. An unsent fork being forked again keeps its own point (it has no file yet).
         let point: String?
         if source.forkSource != nil { point = source.forkPoint } else {
-            let url = TranscriptFile.url(cliSessionID: source.cliSessionID, projectRoot: projectRoot, home: home)
-            point = await Task.detached { () -> String? in
-                guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
-                return TranscriptFile.lastMessageUUID(in: data)
-            }.value
+            let url = await transcriptURL(source.cliSessionID)
+            point = await transcriptProbe(url) { TranscriptFile.lastMessageUUID(in: $0) } ?? nil
             if isShuttingDown || session(id) == nil { return nil }
         }
         let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -1047,15 +1140,37 @@ public final class Workspace {
     /// point that is gone is dropped (the fork then starts from the source's latest point) and the user is told.
     private func checkForkPoint(_ s: Session) async {
         guard let source = s.forkSource, let point = s.forkPoint else { return }
-        let url = TranscriptFile.url(cliSessionID: source, projectRoot: projectRoot, home: home)
-        let there = await Task.detached { () -> Bool in
-            guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return true }   // a missing file is wake's concern
-            return TranscriptFile.contains(data, uuid: point)
-        }.value
+        let url = await transcriptURL(source)
+        // A missing file is wake's concern.
+        guard let there = await transcriptProbe(url, { TranscriptFile.contains($0, uuid: point) }) else { return }
         guard !there, s.forkPoint == point else { return }
         s.forkPoint = nil
         s.transcript.appendNotice(kind: .commandOutput, text: "This fork's source has moved on; the fork now starts from its latest point.")
         persistSessions()
+    }
+
+    /// The CLI's transcript file of `cliSessionID`. It lives on the machine that runs the agent, so for a project on
+    /// another host the slug comes from the host's real path and the home is the host's.
+    private func transcriptURL(_ cliSessionID: String) async -> URL {
+        if host.id == .local { return TranscriptFile.url(cliSessionID: cliSessionID, projectRoot: projectRoot, home: home) }
+        // The root the host answered at attach (or the one already learned); a lookup per history load only when neither is known.
+        let real: String
+        if let known = host.attachedRealRoot(of: projectRoot) ?? remoteRealRoot { real = known } else { real = await host.fs.realpath(projectRoot).path }
+        return TranscriptFile.url(cliSessionID: cliSessionID, realProjectPath: real, home: home)
+    }
+
+    /// `probe` over a transcript file's bytes; nil when the file cannot be read. This Mac maps and probes it in one
+    /// detached task off the main actor (a transcript can be large); another host reads it through `host.fs` first.
+    private func transcriptProbe<T: Sendable>(_ url: URL, _ probe: @escaping @Sendable (Data) -> T) async -> T? {
+        if host.id == .local {
+            return await Task.detached { () -> T? in
+                // host-local: guarded by host.id == .local (a project on another host takes the host branch)
+                guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
+                return probe(data)
+            }.value
+        }
+        guard let data = try? await host.fs.read(url, limit: nil) else { return nil }
+        return await Task.detached { probe(data) }.value
     }
 
     /// Fills `detectedClaudePath` with what auto-detection finds (no override), for the settings placeholder.
@@ -1063,15 +1178,19 @@ public final class Workspace {
     public func detectClaude() async {
         if detectedClaudePath != nil { return }
         let locate = self.locate
-        detectedClaudePath = await Task.detached { (try? locate(nil))?.path }.value
+        detectedClaudePath = await Task.detached { (try? await locate(nil))?.path }.value
     }
 
     private func launch(_ s: Session, resume: Bool, forkFrom: String? = nil, forkAt: String? = nil) async {
         if isShuttingDown { markStopped(s); return }
         launchesInFlight += 1
         exitedWhileDraining.remove(s.id)
+        // A launch starts the stream afresh: no filter of an earlier attach applies, and an earlier stop is over.
+        remoteReplayFilters.removeValue(forKey: s.id)
+        userStoppedSessions.remove(s.id)
         defer {
             stoppedDuringLaunch.remove(s.id)
+            userStoppedSessions.remove(s.id)
             exitedWhileDraining.remove(s.id)
             launchesInFlight -= 1
             if launchesInFlight == 0 {
@@ -1092,12 +1211,14 @@ public final class Workspace {
             failLaunch(s, "Could not locate claude: \(error.localizedDescription)", hint: Self.claudeInstallHint)
             return
         }
+        // The scopes the session had before this launch froze today's (a session that turns out to be running keeps the ones it launched with).
+        let priorRemoteScopes = remoteLaunchScopes[s.id]
         // Sharing needs the server and this session's token; without either the session launches as if sharing were off.
-        var scopes: Set<MCPToolScope> = settings.shareKnowledge ? [.shared] : []
-        if s.purpose == .theme { scopes.insert(.theme) }
-        scopes.formUnion(pluginToolScopes())
+        let scopes = toolScopes(for: s)
         let shared = scopes.contains(.shared), theme = scopes.contains(.theme)
-        let token = scopes.isEmpty ? nil : await mcpToken(for: s.id, scopes: scopes)
+        // A session on another host gets its server from that host (`AlloyToolsRequest`): no token is minted here.
+        let remote = host.id != .local
+        let token = scopes.isEmpty || remote ? nil : await mcpToken(for: s.id, scopes: scopes)
         if stoppedDuringLaunch.contains(s.id) || isShuttingDown { markStopped(s); return }
         s.beginProcess()
         sessionRunEnded.remove(s.id)
@@ -1115,7 +1236,18 @@ public final class Workspace {
         configuration.effort = s.effort
         configuration.resumeSessionAt = forkFrom != nil ? forkAt : nil
         if configuration.resumeSessionAt != nil { launchedAtForkPoint.insert(s.id) } else { launchedAtForkPoint.remove(s.id) }
-        if let token, let url = serverURL {
+        if remote, !scopes.isEmpty {
+            // The host writes the launch files (with its own token) and tunnels the tools back here; nothing is written or minted on
+            // this Mac. The scopes are the same a local launch would get, frozen for the session.
+            remoteLaunchScopes[s.id] = scopes
+            persistSessions()
+            var prompts: [String] = []
+            if shared { prompts.append(Guidance.text(shareKnowledge: settings.shareKnowledge, shareAcrossProjects: settings.shareAcrossProjects)) }
+            if theme { prompts.append(ThemeGuidance.text) }
+            configuration.alloyTools = AlloyToolsRequest(mcp: true, hooks: shared, guidance: prompts.isEmpty ? nil : prompts.joined(separator: "\n\n"))
+            configuration.allowedTools = settings.askBeforeSharedNotes ? []
+                : (shared ? Guidance.alloyToolNames : []) + (theme ? Guidance.themeToolNames : [])
+        } else if let token, let url = serverURL {
             // The token goes to the CLI in 0600 files, never in the arguments. A write failure fails the launch
             // visibly: falling back to inline JSON would put the token in `ps`.
             do {
@@ -1135,56 +1267,63 @@ public final class Workspace {
             configuration.appendSystemPrompt = prompts.joined(separator: "\n\n")
             configuration.allowedTools = settings.askBeforeSharedNotes ? []
                 : (shared ? Guidance.alloyToolNames : []) + (theme ? Guidance.themeToolNames : [])
-        } else if theme {
+        } else if theme, !remote {
             s.transcript.appendNotice(kind: .error, text: "Theme tools are unavailable: Alloy's local server is not running.")
         }
         launchAllowedTools[s.id] = Set(configuration.allowedTools)
         let transport = makeTransport(configuration)
+        if host.id != .local, transport is any LocalProcessTransport {
+            failLaunch(s, Self.remoteAgentsUnavailable)
+            return
+        }
         let stream: AsyncStream<ProcessEvent>
         do { stream = try await transport.start() } catch {
             failLaunch(s, "Could not start claude: \(error.localizedDescription)", hint: Self.claudeInstallHint)
             return
         }
         if stoppedDuringLaunch.contains(s.id) || isShuttingDown {
-            await transport.stopAndWait(timeout: .seconds(3))
+            await release(transport, sessionID: s.id)
             markStopped(s)
             return
         }
-        await runSession(s, transport: transport, stream: stream, initialStatus: .idle)
+        // A session of another host that this launch found already running is attached like a restored one (its chat is reloaded, and it
+        // is not initialised again); the local path is exactly as before.
+        let attachedRunning = host.id != .local ? await attachedToRunning(transport) : false
+        if attachedRunning {
+            restorePriorRemoteScopes(priorRemoteScopes, for: s)
+            guard await reloadAttachedChat(s, transport: transport) else { return }
+        }
+        await runSession(s, transport: transport, stream: stream, initialStatus: .idle, initializing: !attachedRunning)
     }
 
-    /// Registers a started transport, forwards its events, and delivers what waited for it. Shared by both backends.
-    func runSession(_ s: Session, transport: any SessionTransport, stream: AsyncStream<ProcessEvent>,
-                    initialStatus: SessionStatus) async {
-        // stream-json emits init only after the first message, so a started Claude session is idle; an ACP session
-        // is starting until its handshake completes.
-        s.status = initialStatus
-        let task = Task { @MainActor [weak self] in
-            for await event in stream {
-                guard let self else { return }
-                self.handle(event, session: s)
+    /// After the chat was rebuilt from the transcript, which lacks the messages that woke or waited for this session (they wait in `queued`):
+    /// they show again, as they did when they were sent.
+    func reshowQueuedMessages(of s: Session) {
+        // A bubble the rebuilt chat already shows (a send that landed after the rebuild began, or a message the transcript holds) is not shown twice.
+        for m in queued[s.id] ?? [] where !s.transcript.contains(id: m.uuid) {
+            if let origin = m.message.origin {
+                s.transcript.appendSessionMessage(id: m.uuid, direction: origin.isSystem ? .system : .from, peer: AlreadyRead.oneLine(origin.senderName),
+                                                  peerID: origin.sender, text: origin.body, queued: nil, wire: m.message.text)
+            } else {
+                s.transcript.appendUser(text: m.message.text, imageCount: m.message.images.count, id: m.uuid, queued: nil)
             }
         }
-        live[s.id] = (transport, task)
+    }
+
+    /// Delivers, in order, the messages sent while a session was being attached (it was starting, so they queued). Joined by sends that
+    /// land meanwhile, like `runSession`'s loop; nothing is left in the queue when it ends.
+    func deliverQueuedAfterAttach(_ s: Session, transport: any SessionTransport) async {
+        guard queued[s.id]?.isEmpty == false else { return }
         draining.insert(s.id)
         defer { draining.remove(s.id) }
-        // First on the wire, so the command list arrives before the user types a slash.
-        await sendControl(.initialize, kind: .initialize, via: transport, to: s)
-        // Model or mode changes asked for before the process was up go out before any queued message, so
-        // "/plan" then "do X" on a dormant session runs "do X" in plan mode.
-        while let c = deferredControls[s.id]?.first, live[s.id] != nil {
-            deferredControls[s.id]?.removeFirst()
-            switch c {
-            case .model(let m): await sendControl(.setModel(m), kind: .setModel(m), via: transport, to: s)
-            case .mode(let m): await sendControl(.setPermissionMode(m.rawValue), kind: .setMode(m.rawValue), via: transport, to: s)
-            }
-        }
-        deferredControls.removeValue(forKey: s.id)
-        // The last await before `draining` is released: a send that lands while a message is delivered joins
-        // this loop, and nothing can land in the queue after it ends.
+        await drainQueuedMessages(of: s, via: transport)
+    }
+
+    /// Delivers the session's queued messages in order, including those that join meanwhile. Stopped while delivering: the rest is dropped
+    /// silently. Exited: the rest is dropped and the user told once. Nothing is left queued when it ends. The caller holds `draining`.
+    private func drainQueuedMessages(of s: Session, via transport: any SessionTransport) async {
         while let m = queued[s.id]?.first {
             queued[s.id]?.removeFirst()
-            // Stopped while delivering: drop the rest silently. Exited: say so once.
             guard live[s.id] != nil else {
                 settleTold(m.pending, sent: false)
                 discardQueue(for: s.id)
@@ -1197,6 +1336,69 @@ public final class Workspace {
                               uuid: m.uuid, pending: m.pending, via: transport, to: s)
         }
         discardQueue(for: s.id)
+    }
+
+    /// An attach that failed (the session ended between the list and the attach, or the link dropped) leaves the messages sent meanwhile
+    /// undelivered: they are let go of and the user is told, so none is stranded silently (the bubble stays; sending again wakes the session).
+    func noteQueuedMessagesNotSent(of s: Session) {
+        guard discardQueue(for: s.id) else { return }
+        s.transcript.appendNotice(kind: .error, text: "Message not sent: could not attach to the running session. Send it again.")
+    }
+
+    /// A launch that attached to a running session puts back the scopes the session launched with (the launch froze today's before it knew).
+    func restorePriorRemoteScopes(_ prior: Set<MCPToolScope>?, for s: Session) {
+        guard remoteLaunchScopes[s.id] != prior else { return }
+        if let prior { remoteLaunchScopes[s.id] = prior } else { remoteLaunchScopes.removeValue(forKey: s.id) }
+        persistSessions()
+    }
+
+    /// A transport of a session on another host that attached to one the host already runs.
+    func attachedToRunning(_ transport: any SessionTransport) async -> Bool {
+        guard let remote = transport as? any DetachingTransport else { return false }
+        return await remote.attachedToRunningSession()
+    }
+
+    /// Reloads the chat of a session a launch attached to (as `attachRemoteSession` does). False when a stop or a quit came meanwhile:
+    /// the transport is then let go of (or stopped, for the user's Stop) and the session marked stopped.
+    func reloadAttachedChat(_ s: Session, transport: any SessionTransport) async -> Bool {
+        if s.hasConversation {
+            await reloadChat(s)
+            reshowQueuedMessages(of: s)
+        }
+        if stoppedDuringLaunch.contains(s.id) || isShuttingDown {
+            await release(transport, sessionID: s.id)
+            markStopped(s)
+            return false
+        }
+        return true
+    }
+
+    /// Registers a started transport, forwards its events, and delivers what waited for it. Shared by both backends. `initializing`
+    /// false: the session was already running (its host initialised it), so nothing is sent to set it up.
+    func runSession(_ s: Session, transport: any SessionTransport, stream: AsyncStream<ProcessEvent>,
+                    initialStatus: SessionStatus, initializing: Bool = true) async {
+        // stream-json emits init only after the first message, so a started Claude session is idle; an ACP session
+        // is starting until its handshake completes.
+        s.status = initialStatus
+        let task = consume(stream, of: s)
+        live[s.id] = (transport, task)
+        draining.insert(s.id)
+        defer { draining.remove(s.id) }
+        // First on the wire, so the command list arrives before the user types a slash.
+        if initializing { await sendControl(.initialize, kind: .initialize, via: transport, to: s) }
+        // Model or mode changes asked for before the process was up go out before any queued message, so
+        // "/plan" then "do X" on a dormant session runs "do X" in plan mode.
+        while let c = deferredControls[s.id]?.first, live[s.id] != nil {
+            deferredControls[s.id]?.removeFirst()
+            switch c {
+            case .model(let m): await sendControl(.setModel(m), kind: .setModel(m), via: transport, to: s)
+            case .mode(let m): await sendControl(.setPermissionMode(m.rawValue), kind: .setMode(m.rawValue), via: transport, to: s)
+            }
+        }
+        deferredControls.removeValue(forKey: s.id)
+        // The last await before `draining` is released: a send that lands while a message is delivered joins
+        // this loop, and nothing can land in the queue after it ends.
+        await drainQueuedMessages(of: s, via: transport)
         // A setting that changed while this launch ran takes effect at the first idle point after it.
         if pendingRelaunch.contains(s.id) { track { [weak self] in await self?.applyPendingRelaunch(s.id) } }
     }
@@ -1272,7 +1474,10 @@ public final class Workspace {
         s.status = .exited(status: 0, message: "Stopped")
     }
 
-    private func handle(_ event: ProcessEvent, session s: Session) {
+    func handle(_ event: ProcessEvent, session s: Session) {
+        // A session on another host that the user is stopping: its exit, which the host publishes before it answers the stop, is `stop`'s
+        // to show ("Stopped"), not an "exited" notice.
+        if host.id != .local, userStoppedSessions.contains(s.id), case .exited = event { return }
         let persisted = persistedState(s)
         if case .message(.controlResponse(let rid, let result)) = event {
             // Only answers to requests Alloy issued; anything else is not ours.
@@ -1336,6 +1541,18 @@ public final class Workspace {
             // The tool finished (or failed): its proposal is over even if the PostToolUse hook never arrived.
             overlapIndex.resolve(toolUseID: r.toolUseID)
             if r.isError { dropWarnings(ofFailedTool: r.toolUseID) }
+            // A result for a session on another host that the ledger already holds an edit for (a replay racing the store reload after
+            // "Reopen here": the other Mac recorded it) is not recorded again: its stale `originalFile` would record a spurious outside
+            // revert and a duplicate. The chat still shows the tool's outcome and the edits the ledger has.
+            if host.id != .local, ledger.hasEdit(ofToolUse: r.toolUseID, for: r.result) {
+                let have = Set(s.transcript.blocks.compactMap { b -> [UUID]? in if case .tool(let t) = b, t.toolUseID == r.toolUseID { t.editIDs } else { nil } }.flatMap { $0 })
+                let known = ledger.edits(ofToolUse: r.toolUseID)
+                let missing = known.filter { !have.contains($0.id) }
+                if !missing.isEmpty { s.transcript.attach(editIDs: missing.map(\.id), toToolUseID: r.toolUseID) }
+                for ref in missing where editDiffs[ref.id] == nil { editDiffs[ref.id] = DiffSlice.visible(diffLines(path: ref.path), editIDs: [ref.id]) }
+                resumeToolResultWaiters()
+                return
+            }
             let fileCount = ledger.files.count
             let recs = ledger.record(r.result, author: .session(s.id), toolUseID: r.toolUseID, date: now())
             if !recs.isEmpty {
@@ -1413,12 +1630,15 @@ public final class Workspace {
         // An ACP agent takes one prompt at a time: a message sent mid-turn waits (in the transport) and shows queued.
         let priority = busy ? (message.priority ?? (s.backend.isACP ? .later : nil)) : nil
         let waitsForProcess = s.status == .dormant || s.status == .starting || draining.contains(id)
-        if let origin = message.origin {
-            s.transcript.appendSessionMessage(id: uuid, direction: origin.isSystem ? .system : .from, peer: AlreadyRead.oneLine(origin.senderName), peerID: origin.sender,
-                                              text: origin.body, queued: waitsForProcess ? nil : priority, wire: message.text)
-        } else {
-            s.transcript.appendUser(text: message.text, imageCount: message.images.count, id: uuid, queued: waitsForProcess ? nil : priority)
+        func showBubble() {
+            if let origin = message.origin {
+                s.transcript.appendSessionMessage(id: uuid, direction: origin.isSystem ? .system : .from, peer: AlreadyRead.oneLine(origin.senderName), peerID: origin.sender,
+                                                  text: origin.body, queued: waitsForProcess ? nil : priority, wire: message.text)
+            } else {
+                s.transcript.appendUser(text: message.text, imageCount: message.images.count, id: uuid, queued: waitsForProcess ? nil : priority)
+            }
         }
+        showBubble()
         // The shared-knowledge block is built once, here, so queued and live sends agree. The bubble keeps the typed
         // text; the block only joins the wire content. Sends of one session pass this point in order.
         await acquireContext(id)
@@ -1435,6 +1655,8 @@ public final class Workspace {
             s.transcript.appendNotice(kind: .error, text: "Message not sent: Alloy is quitting")
             return
         }
+        // The chat was rebuilt from the transcript while the context was built (an attach, a gap reload): the bubble went with the old one.
+        if !s.transcript.contains(id: uuid) { showBubble() }
         // Context is computed now, at send time, even for a queued or dormant session; a message that never goes
         // out leaves `told` alone, so the next send tells again.
         if let context { sharedFiles[uuid] = context.files }
@@ -1649,8 +1871,10 @@ public final class Workspace {
         guard !isShuttingDown, let s = session(id), s.status == .dormant else { return }
         if let source = s.forkSource {
             // An unsent fork resumes its source; if that conversation is gone the CLI would only fail obscurely.
-            let url = TranscriptFile.url(cliSessionID: source, projectRoot: projectRoot, home: home)
-            let exists = await Task.detached { FileManager.default.fileExists(atPath: url.path) }.value
+            let url = await transcriptURL(source)
+            // host-local: guarded by host.id == .local (a project on another host takes the host branch)
+            let exists = host.id == .local ? await Task.detached { FileManager.default.fileExists(atPath: url.path) }.value
+                                           : await host.fs.kind(url) != .missing
             guard s.status == .dormant else { return }
             if !exists {
                 failLaunch(s, "Fork source no longer exists")
@@ -1698,6 +1922,22 @@ public final class Workspace {
     }
 
     public func stop(_ id: Session.ID) async {
+        userStoppedSessions.insert(id)
+        // A session on another host is stopped there FIRST, with nothing of it torn down: a stop the host did not take leaves the agent
+        // running, so the session stays exactly as it was (scopes, replay filter, prompts, claims, queued echoes) and the chat says so
+        // (a later send then goes to the same transport, never a second one on the same stream). Its events still flow meanwhile.
+        var terminated = false
+        if host.id != .local, let entry = live[id], let remote = entry.transport as? any DetachingTransport {
+            await remote.terminate()
+            terminated = true
+            if let failure = await remote.terminationFailure() {
+                userStoppedSessions.remove(id)
+                if let s = session(id) {
+                    _ = s.transcript.appendNotice(kind: .error, text: "Could not stop this session on the server: \(failure) It is still running; stop it again to retry.")
+                }
+                return
+            }
+        }
         cancelACPFsApprovals(session: id)
         exitedWhileDraining.remove(id)
         deferredControls.removeValue(forKey: id)
@@ -1715,7 +1955,7 @@ public final class Workspace {
         entry.task.cancel()
         shellWindows.removeValue(forKey: id)
         noteThemeSessionEnded(id)
-        await entry.transport.terminate()
+        if !terminated { await entry.transport.terminate() }
         sessionLaunchFiles.remove(sessionID: id)
         if let s = session(id) {
             noteRunEnded(s)
@@ -1747,13 +1987,19 @@ public final class Workspace {
         live.removeAll()
         for entry in entries.values { entry.task.cancel() }
         // A session still launching stops itself as soon as its process starts.
+        // On another host that is a quit, not a stop: nothing marks the session stopped-by-the-user, so its launch only lets go.
+        let detaching = host.id != .local
         for s in sessions where entries[s.id] == nil && s.status == .starting {
-            stoppedDuringLaunch.insert(s.id); markStopped(s)
+            if !detaching { stoppedDuringLaunch.insert(s.id) }
+            markStopped(s)
         }
+        // A session on another host keeps running there: quitting or closing the window detaches from it.
         await withTaskGroup(of: Void.self) { group in
             for entry in entries.values {
                 let transport = entry.transport
-                group.addTask { await transport.stopAndWait(timeout: .seconds(3)) }
+                group.addTask {
+                    if detaching, let detachable = transport as? any DetachingTransport { await detachable.detach() } else { await transport.stopAndWait(timeout: .seconds(3)) }
+                }
             }
         }
         // Launches in flight see `isShuttingDown` and stop their own transport; wait for them, then sweep up
@@ -1767,7 +2013,9 @@ public final class Workspace {
         await withTaskGroup(of: Void.self) { group in
             for entry in late.values {
                 let transport = entry.transport
-                group.addTask { await transport.stopAndWait(timeout: .seconds(3)) }
+                group.addTask {
+                    if detaching, let detachable = transport as? any DetachingTransport { await detachable.detach() } else { await transport.stopAndWait(timeout: .seconds(3)) }
+                }
             }
         }
         for id in Array(entries.keys) + Array(late.keys) {
@@ -1806,7 +2054,7 @@ public final class Workspace {
 
     /// Empties a session's queue of undelivered messages, releasing what they were going to tell. True if any waited.
     @discardableResult
-    private func discardQueue(for id: UUID) -> Bool {
+    func discardQueue(for id: UUID) -> Bool {
         guard let dropped = queued.removeValue(forKey: id) else { return false }
         for m in dropped { settleTold(m.pending, sent: false) }
         return true
@@ -1826,12 +2074,12 @@ public final class Workspace {
         setActive(path, in: pane)
         if closing.contains(CloseKey(pane: pane, path: path)) { reopened.insert(CloseKey(pane: pane, path: path)) }
         if documents[path] == nil, tabMessages[path] == nil, opening.insert(path).inserted {
-            let root = projectRoot.standardizedFileURL.path
-            let url = projectRoot.appendingPathComponent(path).standardizedFileURL
+            let root = projectRoot.standardized(for: host).path
+            let url = projectRoot.appendingHostPath(path).standardized(for: host)
             if !url.path.hasPrefix(root + "/") {
                 tabMessages[path] = "This file is outside the project."
             } else {
-                let result = await Task.detached { Self.readForEditing(url: url) }.value
+                let result = await host.fs.readForEditing(url, limit: Self.previewLimit)
                 if holds(path) {
                     install(result, path: path, url: url)
                     await reconcileOnOpen(path, result)
@@ -1876,7 +2124,10 @@ public final class Workspace {
 
     func install(_ result: EditorFileRead, path: String, url: URL) {
         switch result {
-        case .unreadable: tabMessages[path] = "Can't read \(path)."
+        case .unreadable:
+            tabMessages[path] = "Can't read \(path)."
+            // A remote file may be unreadable only because the link is down: the reconnect reads it again.
+            if host.id != .local { remoteState.unreadable.insert(path) }
         case .binary: tabMessages[path] = "Binary file"
         case .text(let bytes, let stamp, let truncated):
             let buffer = CodeBuffer(utf8: bytes)
@@ -1892,6 +2143,7 @@ public final class Workspace {
             latestFold.removeValue(forKey: path)
             ensureSelectionStates(forInstalled: path)
             if state == .editable { autosave.watch(doc) { [weak self] d in self?.documents[d.path] === d } }
+            if let reason = remoteReadOnlyReason { holdForRemote(doc, reason: reason) }
             onDocumentEvent?(.opened(path: path, version: Int(buffer.version)))
         }
     }
@@ -1949,8 +2201,11 @@ public final class Workspace {
     public func focusLeft(_ path: String) async { try? await save(path, format: true) }
 
     /// Saves every dirty open document.
-    public func saveAll() async {
-        for path in Array(documents.keys) where untitledNumbers[path] == nil { try? await save(path) }
+    public func saveAll() async { await saveAll(skipping: []) }
+
+    /// Saves every dirty open document except those in `skipping` (a closing window whose user discarded them).
+    public func saveAll(skipping: Set<String>) async {
+        for path in Array(documents.keys) where untitledNumbers[path] == nil && !skipping.contains(path) { try? await save(path) }
     }
 
     /// Writes the buffer to disk and records the change as the user's. The write is atomic and keeps the file's
@@ -1964,6 +2219,8 @@ public final class Workspace {
     public func save(_ path: String, format: Bool = false, group: UUID? = nil) async throws {
         // An Untitled buffer is never written: it has no file until the user picks one (saveUntitled).
         guard untitledNumbers[path] == nil else { return }
+        // A remote window that is offline or taken over keeps the edit in memory and writes nothing.
+        if let reason = remoteReadOnlyReason, documents[path]?.isDirty == true { throw RemoteReadOnly(reason: reason) }
         while let running = saving[path] { _ = try? await running.value }
         guard let doc = documents[path], doc.state == .editable, doc.isDirty else { return }
         let task = Task<Void, Error> { @MainActor [weak self] in
@@ -1986,10 +2243,10 @@ public final class Workspace {
     }
 
     private func performSave(_ doc: EditorDocument, group: UUID? = nil) async throws {
-        ensureLoaded()
+        if host.id == .local { ensureLoaded() } else { await prepareStore() }
         let path = doc.path
         autosave.cancel(path)
-        let url = projectRoot.appendingPathComponent(path).standardizedFileURL
+        let url = projectRoot.appendingHostPath(path).standardized(for: host)
         var expected = doc.diskStamp
         defer { saveEpoch[path, default: 0] += 1; noteFoldsSaved(path: path) }
         // Each pass writes the buffer only if the file is still as Alloy last saw it. If something else wrote it
@@ -1998,12 +2255,21 @@ public final class Workspace {
         for _ in 0..<4 {
             let snap = doc.buffer.snapshot()
             await closeGate?(path)
-            let file = ledger.files[path], expectedStamp = expected
+            let file = ledger.files[path], expectedStamp = expected, host = self.host, epoch = remoteEpoch
             let outcome: WriteOutcome
             do {
-                outcome = try await Task.detached { try Self.write(snap, to: url, expected: expectedStamp, ledger: file) }.value
+                outcome = try await Task.detached { try await Self.write(snap, to: url, expected: expectedStamp, ledger: file, host: host) }.value
             } catch {
-                report("Can't save \(path): \(error.localizedDescription)")
+                if Self.isHostFailure(error) {
+                    // The link dropped or another Mac took the project: the edit stays in the buffer, dirty, and is
+                    // saved again (through the stamp check) by the reconnect's flush. No timer retries it meanwhile.
+                    noteHostFailure(error, epoch: epoch)
+                    // `schedule` holds the path while paused (read-only now: the reconnect's flush saves it); a failure the
+                    // connection had already moved past leaves the window online: one ordinary retry.
+                    autosave.schedule(path)
+                } else {
+                    report("Can't save \(path): \(error.localizedDescription)")
+                }
                 throw error
             }
             switch outcome {
@@ -2049,43 +2315,67 @@ public final class Workspace {
         case changed(text: String, stamp: FileStamp, known: Bool)
     }
 
-    /// Off-main half of a save: replaces the file atomically (temp file, original mode, `rename(2)`) unless its
-    /// stamp moved since `expected`. A file that vanished is written anew. The stamp is taken after the write.
+    /// Off-main half of a save: replaces the file atomically (temp file, original mode, `rename(2)`) through the host
+    /// unless its stamp moved since `expected`; the host checks before writing and right before the rename. A file that
+    /// vanished is written anew. The stamp is taken after the write.
     nonisolated private static func write(_ snap: CodeSnapshot, to url: URL, expected: FileStamp,
-                                          ledger: FileLedger?) throws -> WriteOutcome {
-        let target = url.resolvingSymlinksInPath()
-        func moved() -> WriteOutcome? {
-            guard let current = stamp(of: target), current != expected else { return nil }
-            let text = String(decoding: (try? Data(contentsOf: target)) ?? Data(), as: UTF8.self)
+                                          ledger: FileLedger?, host: any ProjectHost) async throws -> WriteOutcome {
+        let bytes = snap.utf8(in: 0..<snap.utf8Count)
+        switch try await host.fs.replaceAtomically(Data(bytes), at: url, unlessMovedFrom: expected) {
+        case .wrote(let stamp):
+            return .wrote(text: String(decoding: bytes, as: UTF8.self), stamp: stamp)
+        case .moved(let current):
+            let data: Data
+            do { data = try await host.fs.read(url, limit: nil) } catch {
+                // A host that cannot be reached says nothing about the file: never merge it in as an empty one.
+                if isHostFailure(error) { throw error }
+                data = Data()
+            }
+            let text = String(decoding: data, as: UTF8.self)
             return .changed(text: text, stamp: current, known: ledger.map { TextDiff.same($0.text.text, text) } ?? false)
         }
-        if let changed = moved() { return changed }
-        let bytes = snap.utf8(in: 0..<snap.utf8Count)
-        // Look once more right before the rename: a write that landed while the temp file was written wins.
-        if let changed = try replaceAtomically(Data(bytes), at: target, abortIf: moved) { return changed }
-        return .wrote(text: String(decoding: bytes, as: UTF8.self),
-                      stamp: stamp(of: target) ?? FileStamp(modified: nil, size: bytes.count))
     }
 
-    /// Replaces `target` with `data`: a temp file beside it, the original's POSIX mode, then `rename(2)`. `abortIf`
-    /// is asked once the temp file is written; a non-nil answer removes the temp file, leaves `target` alone and is
-    /// returned. Save and the editor's revert both write through this, so neither drops the mode.
     nonisolated private static func replaceAtomically<T>(_ data: Data, at target: URL, abortIf: () -> T?) throws -> T? {
-        let mode = (try? FileManager.default.attributesOfItem(atPath: target.path))?[.posixPermissions]
-        let temp = target.deletingLastPathComponent().appendingPathComponent(".alloy-save-\(UUID().uuidString)")
-        do {
-            try data.write(to: temp)
-            if let mode { try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: temp.path) }
-            if let stop = abortIf() { try? FileManager.default.removeItem(at: temp); return stop }
-            guard Darwin.rename(temp.path, target.path) == 0 else {
-                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno),
-                              userInfo: [NSLocalizedDescriptionKey: String(cString: strerror(errno))])
+        try LocalFileSystem.replaceAtomicallySync(data, at: target, abortIf: abortIf)
+    }
+
+    /// The default `locate` for `host`. A local host runs today's lookup, error included; any other asks the host.
+    nonisolated static func hostLocate(_ host: any ProjectHost) -> @Sendable (String?) async throws -> URL {
+        if host.id == .local {
+            return { override in
+                try ClaudeLocator.locate(override: override, loginShellLookup: ClaudeLocator.loginShellLookup,
+                                         // host-local: guarded by host.id == .local (a project on another host takes the host branch)
+                                         isExecutable: { FileManager.default.isExecutableFile(atPath: $0) },
+                                         // host-local: guarded by host.id == .local (a project on another host takes the host branch)
+                                         home: NSHomeDirectory())
             }
-        } catch {
-            try? FileManager.default.removeItem(at: temp)
-            throw error
         }
-        return nil
+        return { override in
+            guard let url = await host.processes.locate("claude", override: override, extraDirectories: []) else {
+                throw ClaudeNotFound(tried: [override].compactMap { $0 })
+            }
+            return url
+        }
+    }
+
+    /// The default `writeFile` for `host`: replace atomically, keeping the mode, unless the file's stamp is no longer
+    /// `expected`; true means it was not written. A local host checks before writing and right before the rename, as
+    /// the save path always did; any other asks the host to do both on its own disk.
+    nonisolated static func hostWriteFile(_ host: any ProjectHost) -> @Sendable (Data, URL, FileStamp?) async throws -> Bool {
+        if host.id == .local {
+            return { data, url, expected in
+                // host-local: guarded by host.id == .local (a project on another host takes the host branch)
+                if let expected, FileStamp.read(url.path) != expected { return true }
+                return try Workspace.writeKeepingMode(data, to: url,
+                                                      // host-local: guarded by host.id == .local (a project on another host takes the host branch)
+                                                      abortIf: { expected.map { FileStamp.read(url.path) != $0 } ?? false })
+            }
+        }
+        return { data, url, expected in
+            if case .moved = try await host.fs.replaceAtomically(data, at: url, unlessMovedFrom: expected) { return true }
+            return false
+        }
     }
 
     /// The default `writeFile`: the mode-keeping atomic replace of a resolved path.
@@ -2094,14 +2384,19 @@ public final class Workspace {
         return aborted ?? false
     }
 
-    nonisolated private static func stamp(of url: URL) -> FileStamp? {
-        FileStamp.read(url.path)
-    }
+    #if DEBUG
+    /// TEST ONLY: how many edits authored `.outside` were handed to the ledger (a test says none may be recorded for an agent's write).
+    @ObservationIgnored var outsideEditsRecorded = 0
+    #endif
 
     /// Records `edits` in the file's ledger (created with `saved` as its baseline), computing the diffs off the
     /// main actor. If the ledger moved meanwhile the edits are applied again on the current state.
     func appendToLedger(_ path: String, saved: CodeSnapshot?, baseline: String? = nil, edits: [(Author, String)],
                         group: UUID? = nil) async {
+        if host.id != .local { await prepareStore() }
+        #if DEBUG
+        outsideEditsRecorded += edits.filter { $0.0 == .outside }.count
+        #endif
         let existing = ledger.files[path], date = now()
         let updated = await Task.detached {
             Self.applying(edits, to: existing, path: path, saved: saved, baseline: baseline, date: date, group: group)
@@ -2164,8 +2459,9 @@ public final class Workspace {
     /// main actor. A dirty buffer gets the session's change merged in (`DirtyMerge`) and is saved at once. The
     /// read waits for any save of the file in flight and is repeated if one finished meanwhile.
     func syncOpenBuffer(_ path: String, by session: Session?) {
-        guard documents[path] != nil else { return }
-        let url = projectRoot.appendingPathComponent(path).standardizedFileURL
+        // While a remote host cannot be used the read would fail; the reconnect compares every open file's stamp.
+        guard documents[path] != nil, !remoteState.suspended else { return }
+        let url = projectRoot.appendingHostPath(path).standardized(for: host)
         syncCounter += 1
         let generation = syncCounter
         syncGeneration[path] = generation
@@ -2178,7 +2474,7 @@ public final class Workspace {
         while true {
             while let running = saving[path] { _ = try? await running.value }
             let epoch = saveEpoch[path, default: 0]
-            let result = await Task.detached { Self.readForEditing(url: url) }.value
+            let result = await host.fs.readForEditing(url, limit: Self.previewLimit)
             if saving[path] == nil, saveEpoch[path, default: 0] == epoch { return result }
         }
     }
@@ -2265,60 +2561,7 @@ public final class Workspace {
 
     /// Reads a file for editing: stats it, rejects binary, and reads at most `previewLimit` bytes.
     nonisolated static func readForEditing(url: URL) -> EditorFileRead {
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
-              let handle = try? FileHandle(forReadingFrom: url) else { return .unreadable }
-        defer { try? handle.close() }
-        let size = (attrs[.size] as? Int) ?? -1
-        // From the open handle, not the path: a file replaced after the open must not give the old bytes the new stamp.
-        let stamp = FileStamp.read(descriptor: handle.fileDescriptor) ?? FileStamp(modified: attrs[.modificationDate] as? Date, size: size)
-        // Read straight into the array that becomes the buffer's input. `FileHandle.read` returns an autoreleased
-        // `Data`, which a pool-less background thread keeps alive (a second 2 MB copy of a large file), and
-        // `[UInt8](data)` would then copy it again.
-        guard var data = readBytes(descriptor: handle.fileDescriptor, upTo: previewLimit + 1, sizeHint: size) else { return .unreadable }
-        if data.prefix(8192).contains(0) { return .binary }
-        let truncated = data.count > previewLimit
-        if truncated {
-            data.removeSubrange(previewLimit...)
-            // Cut back to a scalar boundary so the cut does not read as invalid UTF-8.
-            var end = data.count, back = 0
-            while end > 0, back < 4, data[end - 1] & 0xC0 == 0x80 { end -= 1; back += 1 }
-            if end > 0, back < 4 {
-                let lead = data[end - 1]
-                let need = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : lead >= 0xC0 ? 2 : 1
-                if need > back + 1 { end -= 1 }
-            }
-            data.removeSubrange(end...)
-        }
-        return .text(data, stamp, truncated: truncated)
-    }
-
-    /// Up to `limit` bytes from the current position of `descriptor`, in one allocation sized from `sizeHint`
-    /// (the file size, when known); nil when a read fails.
-    nonisolated private static func readBytes(descriptor: Int32, upTo limit: Int, sizeHint: Int) -> [UInt8]? {
-        let first = max(1, min(limit, sizeHint >= 0 ? sizeHint + 1 : 65_536))
-        var failed = false
-        var out = [UInt8](unsafeUninitializedCapacity: first) { buffer, count in
-            count = 0
-            guard let base = buffer.baseAddress else { return }
-            while count < first {
-                let r = read(descriptor, base + count, first - count)
-                if r < 0 { if errno == EINTR { continue }; failed = true; return }
-                if r == 0 { return }
-                count += r
-            }
-        }
-        if failed { return nil }
-        // The file grew past its size hint: take the rest in chunks.
-        if out.count == first, first < limit {
-            var chunk = [UInt8](repeating: 0, count: 65_536)
-            while out.count < limit {
-                let r = read(descriptor, &chunk, min(chunk.count, limit - out.count))
-                if r < 0 { if errno == EINTR { continue }; return nil }
-                if r == 0 { break }
-                out.append(contentsOf: chunk[0..<r])
-            }
-        }
-        return out
+        LocalFileSystem.readForEditingSync(url, limit: previewLimit)
     }
 
     // MARK: File panel content
@@ -2367,6 +2610,7 @@ public final class Workspace {
     }
 
     public func revert(edit: UUID, path: String) async -> RevertOutcome {
+        if let reason = remoteReadOnlyReason { return .conflict(reason: reason) }
         let outcome = await performRevert(edit: edit, path: path)
         reindex(path)
         switch outcome {
@@ -2397,14 +2641,14 @@ public final class Workspace {
     /// Reads the file, records unseen disk changes as an outside edit and reverts, all on a copy of the ledger.
     /// Whole-file reads, diffs and the revert itself run here, off the main actor.
     nonisolated private static func revertWork(file original: FileLedger, edit: UUID, target: URL, outsideAuthor: Author,
-                                               names: [Author: String], date: Date,
+                                               names: [Author: String], date: Date, host: any ProjectHost,
                                                gate: (@Sendable (String) async -> Void)?) async -> RevertWork {
         var file = original
-        let handle = try? FileHandle(forReadingFrom: target)
-        defer { try? handle?.close() }
-        let readStamp = handle.flatMap { FileStamp.read(descriptor: $0.fileDescriptor) }
-        guard let handle, let disk = try? handle.readToEnd() ?? Data() else {
-            return RevertWork(early: .conflict(reason: FileManager.default.fileExists(atPath: target.path)
+        // The stamp comes first: a write landing between it and the read leaves the stamp stale, so the revert's
+        // write is abandoned and the file read again.
+        let readStamp = await host.fs.stamp(target)
+        guard readStamp != nil, let disk = try? await host.fs.read(target, limit: nil) else {
+            return RevertWork(early: .conflict(reason: await host.fs.kind(target) != .missing
                                                ? "Could not read \(original.path)." : "File was deleted outside Alloy"))
         }
         var work = RevertWork()
@@ -2437,13 +2681,13 @@ public final class Workspace {
     }
 
     private func revertInSlot(edit: UUID, path: String) async -> RevertOutcome {
-        ensureLoaded()
+        if host.id == .local { ensureLoaded() } else { await prepareStore() }
         // Resolve symlinks first and write to the resolved path, which must still be inside the project.
-        let rootPath = projectRoot.resolvingSymlinksInPath().path
-        let lexical = projectRoot.appendingPathComponent(path).standardizedFileURL
-        let target = lexical.resolvingSymlinksInPath()
+        let rootPath = await hostResolved(projectRoot).path
+        let lexical = projectRoot.appendingHostPath(path).standardized(for: host)
+        let target = await hostResolved(lexical)
         let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
-        let lexicalRoot = projectRoot.standardizedFileURL.path
+        let lexicalRoot = projectRoot.standardized(for: host).path
         for _ in 0..<3 {
             guard let file = ledger.files[path] else { return .conflict(reason: "Unknown file.") }
             guard lexical.path.hasPrefix(lexicalRoot.hasSuffix("/") ? lexicalRoot : lexicalRoot + "/"),
@@ -2451,14 +2695,14 @@ public final class Workspace {
                 return .conflict(reason: "The file is outside the project.")
             }
             // Main-actor facts the off-main work needs: who an unseen disk change is attributed to, and session names.
-            let mtime = (try? FileManager.default.attributesOfItem(atPath: target.path))?[.modificationDate] as? Date
+            let mtime = await host.fs.stamp(target)?.modified
             let outsideAuthor = saveChangeAuthor(path, mtime)
             var names: [Author: String] = [:]
             for e in file.edits { if let n = authorName(e.author) { names[e.author] = n } }
             let date = now()
-            let gate = revertGate
+            let gate = revertGate, host = self.host
             let work = await Task.detached { await Self.revertWork(file: file, edit: edit, target: target, outsideAuthor: outsideAuthor,
-                                                                   names: names, date: date, gate: gate) }.value
+                                                                   names: names, date: date, host: host, gate: gate) }.value
             // A session edit reached the ledger meanwhile: look again on the current state.
             guard ledger.files[path]?.version == file.version else { continue }
             if let early = work.early { return early }
@@ -2473,14 +2717,15 @@ public final class Workspace {
                 commitOutside(); return work.outcome
             }
             let writer = writeFile, writeGate = revertWriteGate
-            let expectedStamp = work.stamp
+            let expectedStamp = work.stamp, epoch = remoteEpoch
             let moved: Bool
             do {
                 moved = try await Task.detached {
                     await writeGate?(path)
-                    return try writer(Data(newText.utf8), target, { FileStamp.read(target.path) != expectedStamp })
+                    return try await writer(Data(newText.utf8), target, expectedStamp)
                 }.value
             } catch {
+                noteHostFailure(error, epoch: epoch)
                 commitOutside()
                 return .conflict(reason: "Could not write \(path): \(error.localizedDescription)")
             }
@@ -2501,50 +2746,320 @@ public final class Workspace {
 
     // MARK: Persistence
 
-    private var ledgerURL: URL { ProjectLedger.storeURL(projectRoot: projectRoot, appSupport: appSupport) }
-    var notesURL: URL { storeDirectory.appendingPathComponent("notes.json") }
-    var storeDirectory: URL { ledgerURL.deletingLastPathComponent() }
-    /// The project's per-project store (ledger, notes, plugin state), under Alloy's application-support folder.
+    var ledgerURL: URL { storeDirectory.appendingHostPath("ledger.json") }
+    var notesURL: URL { storeDirectory.appendingHostPath("notes.json") }
+    /// The shared per-project store, on the host the project lives on.
+    var storeDirectory: URL { host.projectStore(root: projectRoot, appSupport: appSupport) }
+    /// This Mac's own per-project folder (`ui-state.json`, `plugin-state`): app-local, whichever host the project lives
+    /// on, and keyed by the host as well as the path (see `ProjectLedger.localStoreDirectory`).
+    public var localStoreDirectory: URL {
+        ProjectLedger.localStoreDirectory(projectRoot: projectRoot, host: host.id, appSupport: appSupport)
+    }
+    /// The project's shared per-project store on its host (ledger, sessions, claims).
     public var projectStoreDirectory: URL { storeDirectory }
-    var readsURL: URL { storeDirectory.appendingPathComponent("reads.json") }
-    private var sessionsURL: URL { storeDirectory.appendingPathComponent("sessions.json") }
+    var readsURL: URL { storeDirectory.appendingHostPath("reads.json") }
+    private var sessionsURL: URL { storeDirectory.appendingHostPath("sessions.json") }
 
     func report(_ message: String) { errors.append(message) }
 
     /// A problem found before the workspace existed (for example an unreadable settings file moved aside at launch).
     public func reportStartupProblem(_ message: String) { report(message) }
+    /// A notice from the terminal layer (shown with the window's other notices).
+    public func reportTerminalNotice(_ message: String) { report(message) }
 
     /// Loads persisted state once, on first use. A corrupt file is moved aside and reported, never overwritten.
+    /// A remote host's store files cannot be read here, so `prepareStore()` fetches them first; until it has, this does
+    /// nothing for such a host (`restore()` calls it before anything else).
+    ///
+    /// A remote store can load after the window has run a while (its load waits out a dropped link), so its files are
+    /// merged into what memory holds rather than replacing it; on the same key, memory wins.
     func ensureLoaded() {
         guard !loaded else { return }
+        guard host.id == .local || storePrefetched else { return }
         loaded = true
-        if let l = loadFile(ledgerURL, { try JSONDecoder().decode(ProjectLedger.self, from: $0) }) { ledger = l; for p in l.files.keys { reindex(p, detectTug: false); overlapIndex.invalidate(path: p) } }
-        if let r = loadFile(sessionsURL, { try JSONDecoder().decode([SessionRecord].self, from: $0) }) { records = r }
+        let merge = host.id != .local
+        let reload = storeLoadedBefore
+        storeLoadedBefore = true
+        if var l = loadFile(ledgerURL, { try JSONDecoder().decode(ProjectLedger.self, from: $0) }) {
+            l.resolvesOnDisk = host.id == .local
+            l.realRoots = (ledger.realRoots + (remoteRealRoot.map { [$0] } ?? [])).reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
+            if reload {
+                // Back from a takeover ("Reopen here"): what memory holds beyond the disk is an edit whose store write the host
+                // refused, and its file write may have been refused too. Replaying it onto the other Mac's ledger would
+                // record text the host never held, so the disk's ledger is taken as it is and those edits are dropped (the
+                // re-sync's stamp check records whatever the file really changed as an outside edit).
+                let onDisk = Set(l.files.values.flatMap { $0.edits.map(\.id) })
+                for file in ledger.files.values { for edit in file.edits where !onDisk.contains(edit.id) { recordIndex[edit.id] = nil } }
+            } else if merge {
+                for (path, file) in ledger.files { l.files[path] = Self.merged(disk: l.files[path], memory: file, date: now()) }
+            }
+            ledger = l; for p in l.files.keys { reindex(p, detectTug: false); overlapIndex.invalidate(path: p) }
+        }
+        if let r = loadFile(sessionsURL, { try JSONDecoder().decode([SessionRecord].self, from: $0) }) {
+            records = merge ? Self.merged(r, keeping: records, id: \.id) : r
+        }
         if let g = loadFile(generationsURL, { try JSONDecoder().decode([String: Int].self, from: $0) }) {
             generationsSnapshot = g
-            for (k, v) in g { if let id = UUID(uuidString: k) { compactionGeneration[id] = v } }
+            for (k, v) in g { if let id = UUID(uuidString: k), !merge || compactionGeneration[id] == nil { compactionGeneration[id] = v } }
         }
-        loadKnowledge()
+        // Notes and reads are this Mac's (the laptop-local pool), not the shared store's: a reload keeps the open pool.
+        if !reload { loadKnowledge() }
         if let t = loadFile(toldURL, { try JSONDecoder().decode([String: [String: ToldEntry]].self, from: $0) }) {
-            for (k, v) in t { if let id = UUID(uuidString: k) { told[id] = v } }
+            for (k, v) in t { if let id = UUID(uuidString: k) { told[id] = merge ? v.merging(told[id] ?? [:]) { $1 } : v } }
         }
-        if let c = loadFile(claimsURL, { try JSONDecoder().decode([Claim].self, from: $0) }) { claims = c }
+        if let c = loadFile(claimsURL, { try JSONDecoder().decode([Claim].self, from: $0) }) {
+            claims = merge ? Self.merged(c, keeping: claims, id: \.id) : c
+        }
         if let t = loadFile(overlapToldURL, { try JSONDecoder().decode([String: [String: Int]].self, from: $0) }) {
-            for (k, v) in t { if let id = UUID(uuidString: k) { overlapTold[id] = v } }
+            for (k, v) in t { if let id = UUID(uuidString: k) { overlapTold[id] = merge ? v.merging(overlapTold[id] ?? [:]) { $1 } : v } }
             pruneOverlapTold()
         }
     }
 
+    /// A file's ledger from a store that loaded late, with what memory recorded meanwhile: the disk's history is kept and
+    /// memory's live edits are replayed onto it (a patch that no longer applies is folded into one edit by its author
+    /// that brings the text to memory's).
+    ///
+    /// Replayed edits keep their ids (ids the UI already holds still resolve), except one the disk already uses. The
+    /// replay is kept only when it reproduces memory's text exactly; otherwise memory's change becomes one edit, under
+    /// the id of memory's last edit.
+    ///
+    /// An edit the disk already holds (by id) is not memory's to add. (A store loaded again after a takeover does not come
+    /// through here: `ensureLoaded` takes the disk's ledger as it is, since memory's extra edits were refused.)
+    private static func merged(disk: FileLedger?, memory: FileLedger, date: Date) -> FileLedger {
+        guard let disk else { return memory }
+        let onDisk = Set(disk.edits.map(\.id))
+        let fresh = memory.edits.filter { !onDisk.contains($0.id) }
+        if fresh.isEmpty { return disk }
+        let text = memory.text.text
+        if fresh.allSatisfy({ $0.state == .live }) {
+            var replayed = disk
+            if fresh.allSatisfy({ replayed.replay($0) }), TextDiff.same(replayed.text.text, text) { return replayed }
+        }
+        var out = disk
+        if !TextDiff.same(out.text.text, text) {
+            let last = fresh.last
+            out.recordMerged(author: last?.author ?? .outside, newText: text, toolUseID: last?.toolUseID,
+                             date: last?.date ?? date, group: last?.group, id: last?.id)
+        }
+        return out
+    }
+
+    /// `loaded` with `memory`'s entries put in: one with the same id replaces the loaded one in place, the others follow.
+    private static func merged<T>(_ loaded: [T], keeping memory: [T], id: (T) -> UUID) -> [T] {
+        var out = loaded
+        for m in memory {
+            if let i = out.firstIndex(where: { id($0) == id(m) }) { out[i] = m } else { out.append(m) }
+        }
+        return out
+    }
+
+    /// Learns the host's real path of the project root (once, while the host answers), so the ledger and the hook paths know the
+    /// spelling a process the host launched reports.
+    func learnRemoteRealRoot() async {
+        guard host.id != .local, remoteRealRoot == nil, remoteReadOnlyReason == nil else { return }
+        // What `project.attach` answered is the host's own word: no round trip, and no lookup that can fail quietly.
+        if let attached = host.attachedRealRoot(of: projectRoot) { noteRemoteRealRoot(attached, authoritative: true); return }
+        let real = await host.fs.realpath(projectRoot).path
+        // A lookup that failed answers the spelled path: that is not a root learned, and must not stand in for one.
+        guard Self.lexicalPath(real) != Self.lexicalPath(projectRoot.path) else { return }
+        noteRemoteRealRoot(real)
+    }
+
+    /// The Claude CLI and the daemon's agents report paths under the host's real root: the remote ledger (which compares paths
+    /// lexically) and the hook paths take that spelling as the project's own too. Merged into what is known, never replacing it.
+    ///
+    /// A spelling equal to the project's own is no real root (a lookup that failed answers it) and is ignored, unless the host itself said
+    /// so at attach (`authoritative`: the project is not behind a link, so nothing more need be learned). A root already learned is never
+    /// replaced by another spelling; others are merged in.
+    func noteRemoteRealRoot(_ real: String, authoritative: Bool = false) {
+        let form = Self.lexicalPath(real)
+        if form == Self.lexicalPath(projectRoot.path) {
+            if authoritative, remoteRealRoot == nil { remoteRealRoot = real }
+            return
+        }
+        if remoteRealRoot == nil { remoteRealRoot = real }
+        if !ledger.realRoots.contains(real) { ledger.realRoots.append(real) }
+        if !hookRootForms.contains(form) { hookRootForms.append(form) }
+    }
+
+    /// Loads the store through the host when it is not this Mac: the files are read ahead (concurrently), `ensureLoaded` runs
+    /// on them, corrupt files are moved aside, and persists asked for meanwhile run. Every caller waits for all of it. A remote
+    /// host's real root is learned first (`learnRemoteRealRoot`); a local project loads at once.
+    func prepareStore() async {
+        if host.id != .local { await learnRemoteRealRoot() }
+        guard host.id != .local else { ensureLoaded(); return }
+        if storePrepare == nil {
+            // Read while the host cannot be used, the store would come back failed or empty: it loads on the reconnect.
+            guard remoteReadOnlyReason == nil else { remoteState.storeLoad = true; return }
+            let fs = host.fs, dir = storeDirectory, epoch = remoteEpoch
+            storePrepare = Task { @MainActor [weak self] in
+                let names = ["ledger", "sessions", "generations", "told", "claims", "overlapTold", "notes", "reads"]
+                let results = await withTaskGroup(of: (URL, Data?, String?, (any Error)?).self) { group in
+                    for name in names {
+                        let url = dir.appendingHostPath(name + ".json")
+                        group.addTask {
+                            do { return (url, try await fs.read(url, limit: nil), nil, nil) } catch {
+                                if Self.isHostFailure(error) { return (url, nil, nil, error) }
+                                // Missing is normal; anything else on a file that is there is a read failure, not an empty store.
+                                return (url, nil, await fs.kind(url) == .missing ? nil : error.localizedDescription, nil)
+                            }
+                        }
+                    }
+                    var out: [(URL, Data?, String?, (any Error)?)] = []
+                    for await r in group { out.append(r) }
+                    return out
+                }
+                guard let self else { return }
+                if let failure = results.lazy.compactMap({ $0.3 }).first {
+                    // The link dropped (or the project was taken over) during the load: nothing is loaded, since part of
+                    // the store would read as an empty one. The next prepare, or the reconnect, loads it again.
+                    self.storePrepare = nil
+                    self.remoteState.storeLoad = true
+                    self.noteHostFailure(failure, epoch: epoch)
+                    return
+                }
+                // The host serves reads to a Mac that lost the project, and the link may have dropped since: a load whose
+                // window went read-only (or heard from the connection) meanwhile is not applied, since applying it
+                // moves corrupt files aside and renames legacy ones. The reconnect loads it again.
+                if self.remoteReadOnlyReason != nil || epoch != self.remoteState.epoch {
+                    self.storePrepare = nil
+                    self.remoteState.storeLoad = true
+                    return
+                }
+                for (url, data, failure, _) in results {
+                    if let data { self.prefetchedStore[url] = data }
+                    if let failure {
+                        self.blockedStoreFiles.insert(url)
+                        self.report("\(url.lastPathComponent) could not be read and is left as it is: \(failure)")
+                    }
+                }
+                self.storePrefetched = true
+                self.ensureLoaded()
+                self.prefetchedStore = [:]
+                await self.moveCorruptStoreFilesAside()
+                if self.storePersistDeferred { self.runDeferredPersists() }
+                // A load the link held back past the restore: its sessions and the HEAD baseline check run now.
+                if self.restored {
+                    self.restoreRecordedSessions()
+                    self.remoteAfterStoreLoad?()
+                    self.track { [weak self] in await self?.checkGitBaselines() }
+                }
+            }
+        }
+        await storePrepare?.value
+        // A load abandoned while the window stayed online (the connection spoke during its reads, or a host failure it
+        // had already moved past) runs again now, so every waiter (restore, the re-sync, a save) gets the loaded store:
+        // each one either starts the next attempt or joins the one another waiter started. It stops once the window is
+        // read-only (the reconnect re-sync loads it then); attempts are bounded by how often the connection speaks.
+        if !loaded, remoteReadOnlyReason == nil, !isShuttingDown {
+            remoteState.storeLoad = false
+            await prepareStore()
+        }
+    }
+
+    /// Leaving a takeover ("Reopen here"): the other Mac may have written the shared store while it had the project, so what
+    /// memory holds of it is stale, and persisting it would replace that Mac's ledger and session records. The store is
+    /// marked for loading again: the reconnect re-sync loads it first (`ensureLoaded`: the disk's ledger replaces memory's, which
+    /// holds only edits the takeover refused beyond it; sessions and the rest still merge), and every persist asked for until then waits for it
+    /// (`storeWritable` holds them while it is not loaded). A store that never loaded is already waiting for that load.
+    func reloadStoreAfterTakeover() {
+        guard host.id != .local, loaded else { return }
+        loaded = false
+        storePrefetched = false
+        storePrepare = nil
+        blockedStoreFiles = []
+        corruptStoreFiles = []
+        remoteState.storeLoad = true
+        whileAwayKeys.forgetImported()
+    }
+
+    /// The persists asked for while the remote store could not be written.
+    func runDeferredPersists() {
+        storePersistDeferred = false
+        // A generations write that failed left its snapshot as the baseline; without this it would never be retried.
+        generationsSnapshot = [:]
+        persistLedger(); persistSessions(); persistClaims()
+        persistTold(); persistOverlapTold(); persistGenerations()
+    }
+
+    /// Whether the shared store file at `url` may be written now. A remote store is not written before it has been loaded
+    /// (the write would hold a partial copy), nor over a file that could not be read, nor while its host cannot be used
+    /// (offline or taken over); the persist is kept for later.
+    func storeWritable(_ url: URL) -> Bool {
+        guard host.id != .local else { return true }
+        guard loaded, !remoteState.suspended, !blockedStoreFiles.contains(url) else { storePersistDeferred = true; return false }
+        return true
+    }
+
+    /// Moves the corrupt remote store files aside; one the window cannot write now (offline, taken over) waits for the
+    /// reconnect re-sync, still blocked from every write.
+    func moveCorruptStoreFilesAside() async {
+        while let url = corruptStoreFiles.first {
+            guard remoteReadOnlyReason == nil else { return }
+            corruptStoreFiles.removeFirst()
+            await moveAsideRemotely(url)
+        }
+    }
+
+    /// A corrupt file on a remote host: moved aside through the host, never overwritten.
+    private func moveAsideRemotely(_ url: URL) async {
+        let fs = host.fs, epoch = remoteEpoch
+        var dest = url.deletingLastPathComponent()
+            .appendingHostPath("\(url.lastPathComponent).corrupt-\(Int(now().timeIntervalSince1970))")
+        if await fs.kind(dest) != .missing {
+            dest = dest.deletingLastPathComponent().appendingHostPath("\(dest.lastPathComponent)-\(UUID().uuidString.prefix(8))")
+        }
+        guard remoteReadOnlyReason == nil else { corruptStoreFiles.append(url); return }
+        do {
+            try await hostCall(epoch: epoch) { try await fs.move(url, to: dest) }
+            report("\(url.lastPathComponent) was unreadable and was moved to \(dest.lastPathComponent).")
+            blockedStoreFiles.remove(url)
+        } catch {
+            if Self.isHostFailure(error) { corruptStoreFiles.append(url); return }
+            report("\(url.lastPathComponent) is unreadable and could not be moved aside: \(error.localizedDescription)")
+        }
+    }
+
+    /// One shared store file: its folder first, then an atomic write. A local project makes exactly today's calls
+    /// (`createDirectory`, `Data.write(options: .atomic)`); any other host replaces the file through its file system.
+    public nonisolated static func writeStoreFile(_ data: Data, to url: URL, host: any ProjectHost) async throws {
+        if host.fs.isLocal {
+            // host-local: the project is on this Mac, so the store file is written with today's exact calls
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            // host-local: the project is on this Mac, so the store file is written with today's exact calls
+            try data.write(to: url, options: .atomic)
+            return
+        }
+        try await host.fs.createDirectory(url.deletingLastPathComponent())
+        _ = try await host.fs.replaceAtomically(data, at: url, unlessMovedFrom: nil)
+    }
+
     func loadFile<T>(_ url: URL, _ decode: (Data) throws -> T) -> T? {
+        if host.id != .local {
+            guard let data = prefetchedStore[url] else { return nil }
+            do { return try decode(data) } catch {
+                // Held back from every write until `prepareStore()` has moved it aside.
+                blockedStoreFiles.insert(url)
+                corruptStoreFiles.append(url)
+                return nil
+            }
+        }
+        // host-local: guarded by host.id == .local (a project on another host takes the host branch)
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        // host-local: guarded by host.id == .local (a project on another host takes the host branch)
         do { return try decode(Data(contentsOf: url)) } catch {
             var dest = url.deletingLastPathComponent()
+                // host-local: local twin of moveAsideRemotely, guarded by host.id == .local
                 .appendingPathComponent("\(url.lastPathComponent).corrupt-\(Int(now().timeIntervalSince1970))")
+            // host-local: guarded by host.id == .local (a project on another host takes the host branch)
             if FileManager.default.fileExists(atPath: dest.path) {
                 dest = dest.deletingLastPathComponent()
+                    // host-local: local twin of moveAsideRemotely, guarded by host.id == .local
                     .appendingPathComponent("\(dest.lastPathComponent)-\(UUID().uuidString.prefix(8))")
             }
             do {
+                // host-local: guarded by host.id == .local (a project on another host takes the host branch)
                 try FileManager.default.moveItem(at: url, to: dest)
                 report("\(url.lastPathComponent) was unreadable and was moved to \(dest.lastPathComponent).")
             } catch {
@@ -2554,17 +3069,78 @@ public final class Workspace {
         }
     }
 
+    #if DEBUG
+    /// TEST ONLY: runs in each ledger write before the file is written, so a test can hold the write.
+    @ObservationIgnored var ledgerWriteGate: (@Sendable () async -> Void)?
+    /// TEST ONLY: while true, every ledger write fails as a full or unwritable disk would (not a host failure).
+    @ObservationIgnored var failLedgerWrites = false
+    /// TEST ONLY: what each `persistLedgerBeforeClear` answered, oldest first.
+    @ObservationIgnored var persistBeforeClearAnswers: [Bool] = []
+    #endif
+
+    /// Writes the ledger now and waits until it is on the host, for an import that is about to tell the host it may forget what it logged.
+    /// True only when this snapshot, which holds what the import recorded, was written. False when the store cannot be written now (a
+    /// read-only window), when a ledger batch is open (its edits are written only when it ends, and `settle` does not wait for it), or
+    /// when the write failed: the log must stay.
+    public func persistLedgerBeforeClear() async -> Bool {
+        let written = await writeLedgerBeforeClear()
+        #if DEBUG
+        persistBeforeClearAnswers.append(written)
+        #endif
+        return written
+    }
+
+    /// A remote project's ledger file could not be read and is left as it is (`blockedStoreFiles`): the ledger cannot be written, so the
+    /// host's while-away log cannot be cleared (it would lose the attribution), and it stays until the file is dealt with.
+    public var whileAwayClearIsBlocked: Bool { host.id != .local && blockedStoreFiles.contains(ledgerURL) }
+    @ObservationIgnored private var whileAwayBlockReported = false
+
+    private func writeLedgerBeforeClear() async -> Bool {
+        if whileAwayClearIsBlocked {
+            // Said once, naming the file and its effect: the log is on the server, bounded (a log past its cap refuses entries, and the
+            // watcher then sees those writes as outside edits), and cleared again once the file is moved aside or repaired.
+            if !whileAwayBlockReported {
+                whileAwayBlockReported = true
+                report("Edit history can't be saved while \(ledgerURL.lastPathComponent) is unreadable, so what agents wrote on the server while you were away stays in its while-away log, and is not cleared, until that file is moved aside or repaired.")
+            }
+            return false
+        }
+        whileAwayBlockReported = false
+        await settle()
+        guard ledgerBatchDepth == 0, storeWritable(ledgerURL) else { return false }
+        persistLedger()
+        guard let write = ledgerWrite, await write.value else { return false }
+        return storeWritable(ledgerURL)
+    }
+
     /// Writes a snapshot of the ledger off the main actor. Writes run one after another, so an older snapshot never
     /// lands after a newer one.
     func persistLedger() {
+        guard storeWritable(ledgerURL) else { return }
         if ledgerBatchDepth > 0 { ledgerDirty = true; return }
         ledgerPersistCount += 1
-        let snapshot = ledger, url = ledgerURL, previous = ledgerWrite
+        let snapshot = ledger, url = ledgerURL, previous = ledgerWrite, host = host, epoch = remoteEpoch
+        let isRemote = host.id != .local
+        #if DEBUG
+        let gate = ledgerWriteGate, fail = failLedgerWrites
+        #endif
         ledgerWrite = Task.detached { [weak self] in
-            await previous?.value
-            do { try snapshot.save(to: url) } catch {
+            _ = await previous?.value
+            #if DEBUG
+            await gate?()
+            #endif
+            do {
+                #if DEBUG
+                if fail { throw CocoaError(.fileWriteOutOfSpace) }
+                #endif
+                try await Self.writeStoreFile(JSONEncoder().encode(snapshot), to: url, host: host)
+                // Only a remote window waits on this, and not on the main actor: the chain of writes must not.
+                if isRemote { Task { @MainActor [weak self] in self?.ledgerWasWritten() } }
+                return true
+            } catch {
                 let message = "Could not save edit history: \(error.localizedDescription)"
-                await self?.report(message)
+                await self?.storeWriteFailed(error, epoch: epoch, message)
+                return false
             }
         }
     }
@@ -2578,39 +3154,63 @@ public final class Workspace {
             if ledgerBatchDepth == 0 {
                 if ledgerNotifyPending { ledgerNotifyPending = false; withMutation(keyPath: \.ledger) {}; ledgerDidChange() }
                 if ledgerDirty { ledgerDirty = false; persistLedger() }
+                remoteLedgerWritable?()
             }
         }
         return try await body()
     }
 
-    private func persistSessions() {
+    private func ledgerWasWritten() { remoteLedgerWritable?() }
+
+    func persistSessions() {
+        guard storeWritable(sessionsURL) else { return }
         for s in sessions {
             let r = SessionRecord(id: s.id, name: s.name, colorIndex: s.colorIndex, hasConversation: s.hasConversation,
                                   cliSessionID: s.cliSessionID, model: s.model, permissionMode: s.permissionMode,
                                   slashCommands: s.slashCommands.isEmpty ? nil : s.slashCommands, forkSource: s.forkSource, forkPoint: s.forkPoint,
                                   purpose: s.purpose == .coding ? nil : s.purpose, effort: s.effort,
-                                  backend: s.backend, acpSessionID: s.acpSessionID, hasTurn: s.hasTurn)
+                                  backend: s.backend, acpSessionID: s.acpSessionID, hasTurn: s.hasTurn,
+                                  launchScopes: remoteLaunchScopes[s.id].map { $0.map(\.recordName).sorted() })
             if let i = records.firstIndex(where: { $0.id == s.id }) { records[i] = r } else { records.append(r) }
         }
+        if host.id != .local {
+            // Chained like the ledger, so an older snapshot never lands after a newer one.
+            let url = sessionsURL, host = host, previous = sessionsWrite, epoch = remoteEpoch
+            let data: Data
+            do { data = try JSONEncoder().encode(records) } catch { report("Could not save sessions: \(error.localizedDescription)"); return }
+            sessionsWrite = Task.detached { [weak self] in
+                await previous?.value
+                do { try await Self.writeStoreFile(data, to: url, host: host) } catch {
+                    await self?.storeWriteFailed(error, epoch: epoch, "Could not save sessions: \(error.localizedDescription)")
+                }
+            }
+            return
+        }
         do {
+            // host-local: guarded by host.id == .local (a project on another host takes the host branch)
             try FileManager.default.createDirectory(at: storeDirectory, withIntermediateDirectories: true)
+            // host-local: guarded by host.id == .local (a project on another host takes the host branch)
             try JSONEncoder().encode(records).write(to: sessionsURL, options: .atomic)
         } catch { report("Could not save sessions: \(error.localizedDescription)") }
     }
 
     /// Shows a restored session's earlier history, read from the CLI's transcript file. Runs once per session and
     /// never launches the process: the file is parsed off the main actor, then replayed on it.
-    public func loadHistory(_ id: Session.ID) async {
+    public func loadHistory(_ id: Session.ID) async { await loadHistory(id, forStream: false) }
+
+    /// `forStream`: the chat is read to be followed by the host's live stream (an attach, a gap reload), so the events both show are
+    /// told apart (`RemoteReplayFilter`). A chat only viewed installs no filter.
+    func loadHistory(_ id: Session.ID, forStream: Bool) async {
         if let running = historyLoads[id] { await running.value; return }
         guard historyPending.remove(id) != nil, session(id) != nil else { return }
-        let task = Task { await self.replayHistory(id) }
+        let task = Task { await self.replayHistory(id, forStream: forStream) }
         historyLoads[id] = task
         await task.value
     }
 
     private static let historyLimit = 2000
 
-    private func replayHistory(_ id: Session.ID) async {
+    func replayHistory(_ id: Session.ID, forStream: Bool = false) async {
         guard let s = session(id) else { return }
         // An unsent fork has no file of its own yet: it shows its source's conversation.
         // In the run that made the fork this stays true after its first turn, whose lines are already in the chat
@@ -2620,20 +3220,37 @@ public final class Workspace {
         let historyPoint = historySource == nil ? nil : (forkHistoryPoint[s.id] ?? s.forkPoint)
         let forked = historySource != nil
         let isACP = s.backend.isACP
+        // A session on another host goes on live after this: the ids the transcript holds keep the stream from showing them twice.
+        let collectIDs = host.id != .local && forStream
         let url = isACP ? ACPHistory.url(directory: acpHistoryDirectory, sessionID: s.id)
-                        : TranscriptFile.url(cliSessionID: historySource ?? s.cliSessionID, projectRoot: projectRoot, home: home)
+                        : await transcriptURL(historySource ?? s.cliSessionID)
         let root = projectRoot, limit = Self.historyLimit
+        // A project on another host: the file is read through the host here; this Mac reads it off the main actor below.
+        let hostData: Data?? = host.id == .local ? nil : .some(try? await host.fs.read(url, limit: nil))
         // Read, parse and replay all off the main actor; only the last blocks come back.
-        let replayed = await Task.detached { () -> (blocks: [ChatBlock], skippedLines: Int)? in
-            guard var data = try? Data(contentsOf: url) else { return nil }
+        let replayed = await Task.detached { () -> (blocks: [ChatBlock], skippedLines: Int, assistantBlocks: [String: Set<String>], userIDs: Set<String>)? in
+            // host-local: guarded by host.id == .local (a project on another host takes the host branch)
+            guard var data = hostData ?? (try? Data(contentsOf: url)) else { return nil }
             if let historyPoint, let cut = TranscriptFile.truncated(data, after: historyPoint) { data = cut }
             var replay = Transcript(projectRoot: root)
-            let skipped = isACP ? ACPHistory.forEachMessage(in: data) { replay.apply($0) }
-                                : TranscriptFile.forEachMessage(in: data) { replay.apply($0, now: $1) }
+            var assistantBlocks: [String: Set<String>] = [:], userIDs: Set<String> = []
+            func note(_ message: InboundMessage) {
+                guard collectIDs else { return }
+                switch message {
+                case .assistantBlock(let messageID, let block): assistantBlocks[messageID, default: []].insert(RemoteReplayFilter.key(of: block))
+                case .userEcho(_, _, let uuid?, _): userIDs.insert(uuid)
+                default: break
+                }
+            }
+            let skipped = isACP ? ACPHistory.forEachMessage(in: data) { note($0); replay.apply($0) }
+                                : TranscriptFile.forEachMessage(in: data) { note($0); replay.apply($0, now: $1) }
             replay.finishReplay()
-            return (Array(replay.blocks.suffix(limit)), skipped)
+            return (Array(replay.blocks.suffix(limit)), skipped, assistantBlocks, userIDs)
         }.value
         guard let s = session(id) else { return }
+        if collectIDs {
+            remoteReplayFilters[id] = replayed.map { RemoteReplayFilter(assistantBlocks: $0.assistantBlocks, userIDs: $0.userIDs) }
+        }
         guard let replayed else {
             s.transcript.prepend(history: [.notice(id: UUID(), kind: .history,
                                                    text: forked ? "Fork source no longer exists" : "No earlier history found")])
@@ -2650,13 +3267,10 @@ public final class Workspace {
 
     /// Matches the ledger's edits to replayed tool blocks by tool-use id, so their diffs show in the chat again.
     private func reattachEdits(to blocks: [ChatBlock]) -> [ChatBlock] {
-        var byTool: [String: [EditRecord]] = [:]
-        for file in ledger.files.values {
-            for rec in file.edits { if let t = rec.toolUseID { byTool[t, default: []].append(rec) } }
-        }
-        guard !byTool.isEmpty else { return blocks }
-        return blocks.map { block in
-            guard case .tool(var t) = block, let recs = byTool[t.toolUseID] else { return block }
+        blocks.map { block in
+            guard case .tool(var t) = block else { return block }
+            let recs = ledger.edits(ofToolUse: t.toolUseID)
+            guard !recs.isEmpty else { return block }
             t.editIDs.append(contentsOf: recs.map(\.id))
             for rec in recs where editDiffs[rec.id] == nil {
                 editDiffs[rec.id] = DiffSlice.visible(diffLines(path: rec.path), editIDs: [rec.id])
@@ -2675,7 +3289,7 @@ public final class Workspace {
     }
 
     public func restore(opening file: String? = nil) async {
-        ensureLoaded()
+        if host.id == .local { ensureLoaded() } else { await prepareStore() }
         StartupTrace.mark("restore-ensureLoaded-done")
         guard !restored else { return }
         restored = true
@@ -2685,8 +3299,24 @@ public final class Workspace {
         if let file { openFilePath = file }
         await startServer()
         StartupTrace.mark("restore-server-started")
+        restoreRecordedSessions()
+        StartupTrace.mark("restore-sessions-rebuilt")
+        // A project on another host: what agents wrote while away is imported and the running sessions attached, before
+        // anything that resumes the watches or re-syncs runs.
+        if let hook = remoteAfterRestore { await hook() }
+        // Commits made while Alloy was closed: files the ledger still shows as changed may now equal HEAD.
+        track { [weak self] in await self?.checkGitBaselines() }
+    }
+
+    /// Rebuilds the sessions the store records that this window does not show yet, dormant.
+    func restoreRecordedSessions() {
         var renamedOnRestore = false
         for r in records where session(r.id) == nil {
+            // A session found running on another host keeps its launch scopes from the first persist on, and answers an early tool call.
+            if host.id != .local, let names = r.launchScopes {
+                let scopes = Set(names.compactMap(MCPToolScope.init(recordName:)))
+                if !scopes.isEmpty { remoteLaunchScopes[r.id] = scopes }
+            }
             let s = Session(id: r.id, name: r.name, colorIndex: r.colorIndex, projectRoot: projectRoot,
                             hasConversation: r.hasConversation, hasTurn: r.hasTurn, cliSessionID: r.cliSessionID,
                             model: r.model, permissionMode: r.permissionMode, forkSource: r.forkSource, forkPoint: r.forkPoint,
@@ -2704,10 +3334,7 @@ public final class Workspace {
             sessions.append(s)
             if selectedSessionID == nil { selectedSessionID = s.id }
         }
-        StartupTrace.mark("restore-sessions-rebuilt")
         if renamedOnRestore { persistSessions() }
-        // Commits made while Alloy was closed: files the ledger still shows as changed may now equal HEAD.
-        track { [weak self] in await self?.checkGitBaselines() }
     }
 }
 
@@ -2718,41 +3345,6 @@ public struct Notice: Equatable, Sendable {
     public var kind: NoticeKind
     public var text: String
     public init(path: String?, kind: NoticeKind, text: String) { self.path = path; self.kind = kind; self.text = text }
-}
-
-public struct FileStamp: Equatable, Sendable, Codable {
-    public var modified: Date?
-    public var size: Int
-    public init(modified: Date?, size: Int) { self.modified = modified; self.size = size }
-
-    /// Also part of equality: a file replaced or rewritten by `cp -p`, `touch -r` or `rsync -a` can keep its size
-    /// and modification date, but not its inode (a replacement) or change time (an in-place write).
-    public var inode: UInt64 = 0
-    public var changed: Date?
-
-    public init(modified: Date?, size: Int, inode: UInt64 = 0, changed: Date? = nil) {
-        self.modified = modified; self.size = size; self.inode = inode; self.changed = changed
-    }
-
-    /// The stamp of the file at `path` (following symlinks), or nil when it cannot be examined.
-    public static func read(_ path: String) -> FileStamp? {
-        var st = stat()
-        guard stat(path, &st) == 0 else { return nil }
-        return FileStamp(st)
-    }
-
-    /// The stamp of the file an open descriptor refers to, even if the path has since been replaced.
-    public static func read(descriptor: Int32) -> FileStamp? {
-        var st = stat()
-        guard fstat(descriptor, &st) == 0 else { return nil }
-        return FileStamp(st)
-    }
-
-    private init(_ st: stat) {
-        func date(_ t: timespec) -> Date { Date(timeIntervalSince1970: TimeInterval(t.tv_sec) + TimeInterval(t.tv_nsec) / 1e9) }
-        self.init(modified: date(st.st_mtimespec), size: Int(st.st_size), inode: UInt64(st.st_ino),
-                  changed: date(st.st_ctimespec))
-    }
 }
 
 public enum PermissionMode: String, CaseIterable, Sendable {
@@ -2805,10 +3397,6 @@ public struct OutgoingMessage: Sendable, Equatable {
     }
 }
 
-enum EditorFileRead: Sendable {
-    case unreadable, binary
-    case text([UInt8], FileStamp, truncated: Bool)
-}
 
 
 /// A pending "show this place" for a table: the pane that asked and the UTF-8 offset of the wanted line's start.

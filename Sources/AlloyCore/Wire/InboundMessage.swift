@@ -1,6 +1,6 @@
 import Foundation
 
-public struct SystemInit: Sendable, Equatable {
+public struct SystemInit: Sendable, Equatable, Codable {
     public var model: String
     public var permissionMode: String
     public var sessionID: String
@@ -88,7 +88,7 @@ public struct ReadResult: Sendable, Equatable {
     }
 }
 
-public struct ToolResultMessage: Sendable, Equatable {
+public struct ToolResultMessage: Sendable, Equatable, Codable {
     public var toolUseID: String
     public var isError: Bool
     public var text: String
@@ -118,7 +118,7 @@ public struct ToolResultMessage: Sendable, Equatable {
     }
 }
 
-public struct TurnResult: Sendable, Equatable {
+public struct TurnResult: Sendable, Equatable, Codable {
     public var subtype: String
     public var isError: Bool
     public var costUSD: Double
@@ -148,7 +148,7 @@ public struct TurnResult: Sendable, Equatable {
     }
 }
 
-public struct ControlRequest: Sendable, Equatable {
+public struct ControlRequest: Sendable, Equatable, Codable {
     public var requestID: String
     public var kind: Kind
 

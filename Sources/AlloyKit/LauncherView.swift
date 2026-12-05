@@ -1,4 +1,5 @@
 import AlloyCore
+import Foundation
 import MetalUI
 import Observation
 
@@ -10,8 +11,25 @@ public final class LauncherModel {
     public var message: String?
     /// Presents the open-folder panel (set by the entry point).
     public var chooseFolder: (@MainActor () -> Void)?
+    /// Projects opened lately, newest first, listed on the chooser.
+    public var recents: [RecentProject] = []
+    /// Opens a recent project: a local one in this window, a remote one in a new Alloy (set by the entry point).
+    public var openRecent: (@MainActor (RecentProject) -> Void)?
+    /// A line shown on the chooser, for what the launch could not do.
+    public var notice: String?
+    /// The remote project this window is opening: while it connects, the chooser shows its progress with Cancel.
+    public var remoteOpening: RemoteWindow?
     /// Runs when a shutdown has stopped every session, just before the quit or close is allowed.
     public var onShutdownComplete: (@MainActor () -> Void)?
+    /// A remote window's connection: ended last, after the final saves went through it (and at once when the window
+    /// closes before it had a project). Nil in a local window.
+    public var disconnect: (@MainActor () async -> Void)?
+    /// The folder on this Mac that "Save Copies to This Mac…" writes to (set by the entry point: the folder panel); nil for
+    /// Cancel.
+    public var chooseCopiesFolder: (@MainActor () async -> URL?)?
+    /// The remote window's server-side pickers (save, open). They are windows of their own, so a shutdown closes them
+    /// without a choice: none outlives its project window.
+    public var remotePickers: [RemoteSavePanelController] = []
 
     public init(workspace: Workspace? = nil) { self.workspace = workspace }
 
@@ -25,11 +43,26 @@ public final class LauncherModel {
     /// Answers a close or quit request. With sessions to stop it replies `.later`, awaits
     /// `workspace.saveAll()` (unsaved typing reaches disk) and then `workspace.stopAll()` (every `claude` exits first), then calls `reply(true)`.
     public func shutdownRequested(reply: @escaping @MainActor (Bool) -> Void) -> CloseRequestReply {
-        guard let workspace else { return .now }
+        guard let workspace else {
+            guard let disconnect else { return .now }
+            // A remote window still connecting: end the connection, then go.
+            pendingReplies.append(reply)
+            guard !shuttingDown else { return .later }
+            shuttingDown = true
+            Task { @MainActor [weak self] in
+                await disconnect()
+                guard let self else { return }
+                let replies = pendingReplies
+                pendingReplies = []
+                shuttingDown = false
+                for r in replies { r(true) }
+            }
+            return .later
+        }
         pendingReplies.append(reply)
         guard !shuttingDown else { return .later }
         // One alert covers every request that arrives while it is open.
-        guard quitPrompt == nil, !askingAboutUntitled else { return .later }
+        guard quitPrompt == nil, unsavedPrompt == nil, !askingAboutUntitled, !checkingRemoteSaves else { return .later }
         // Untitled tabs with text ask first (Save… / Don't Save / Cancel), in tab order; a Cancel stops the quit.
         let untitled = workspace.untitledKeysWithText()
         if !untitled.isEmpty {
@@ -63,7 +96,7 @@ public final class LauncherModel {
                 : "\(busy) terminals are running a process. Quit anyway?"
             return
         }
-        beginShutdown(workspace)
+        saveRemoteThenShutDown(workspace)
     }
 
     /// Replies `false` to every waiting close or quit request.
@@ -81,22 +114,78 @@ public final class LauncherModel {
         guard quitPrompt != nil else { return }
         quitPrompt = nil
         if quit, let workspace {
-            beginShutdown(workspace)
+            saveRemoteThenShutDown(workspace)
         } else {
             refuseWaitingRequests()
         }
     }
 
-    private func beginShutdown(_ workspace: Workspace) {
-        shuttingDown = true
+    // MARK: Unsaved edits a remote window can't save
+
+    /// Non-nil while the "can't be saved" alert shows: a remote window is closing with edits its server can't take now.
+    public private(set) var unsavedPrompt: UnsavedPrompt?
+    /// True while a remote window's closing saves run, so a second request waits on them.
+    private var checkingRemoteSaves = false
+
+    /// A remote window saves first and asks about what it couldn't save (read-only, or a save that threw), before anything
+    /// stops. A local window goes straight to the shutdown, which saves as it always did.
+    private func saveRemoteThenShutDown(_ workspace: Workspace) {
+        guard case .remote(let alias) = workspace.host.id else { beginShutdown(workspace); return }
+        checkingRemoteSaves = true
         Task { @MainActor [weak self] in
-            await workspace.saveAll()
+            let unsaved = await workspace.saveForClosing()
+            guard let self else { return }
+            checkingRemoteSaves = false
+            if unsaved.isEmpty { beginShutdown(workspace) } else { unsavedPrompt = UnsavedPrompt(paths: unsaved, host: alias) }
+        }
+    }
+
+    /// The alert's answer. Keep Window Open refuses every waiting request; Discard Changes closes without saving those files;
+    /// Save Copies to This Mac… asks for a folder here, writes each buffer there, then closes without saving them to the
+    /// server (Cancel in the folder panel keeps the window open; a copy that can't be written asks again, saying why).
+    public func answerUnsavedPrompt(_ answer: UnsavedPrompt.Answer) {
+        guard let prompt = unsavedPrompt, let workspace else { return }
+        unsavedPrompt = nil
+        switch answer {
+        case .keepOpen:
+            refuseWaitingRequests()
+        case .discard:
+            beginShutdown(workspace, skipping: Set(prompt.paths))
+        case .saveCopies:
+            checkingRemoteSaves = true
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                defer { checkingRemoteSaves = false }
+                guard let folder = await chooseCopiesFolder?() else { refuseWaitingRequests(); return }
+                do {
+                    try UnsavedPrompt.writeCopies(of: prompt.paths, from: workspace, to: folder)
+                    beginShutdown(workspace, skipping: Set(prompt.paths))
+                } catch {
+                    var again = prompt
+                    again.failure = "Couldn't save the copies to \(folder.lastPathComponent): \(error.localizedDescription)"
+                    unsavedPrompt = again
+                }
+            }
+        }
+    }
+
+    /// The alert went away without a button (a button's action has already run and cleared the prompt): Keep Window Open.
+    public func unsavedPromptDismissed() {
+        answerUnsavedPrompt(.keepOpen)
+    }
+
+    private func beginShutdown(_ workspace: Workspace, skipping discarded: Set<String> = []) {
+        shuttingDown = true
+        for picker in remotePickers { picker.dismiss() }
+        Task { @MainActor [weak self] in
+            await workspace.saveAll(skipping: discarded)
             await workspace.stopAll()
             // A tool result that arrived while the sessions stopped may have changed an open file.
             await workspace.settle()
-            await workspace.saveAll()
+            await workspace.saveAll(skipping: discarded)
             // Let the ledger write for those saves finish before the app is told it may quit.
             await workspace.settle()
+            await self?.disconnect?()
             guard let self else { return }
             // Every session has stopped: a waiting update may now install as the app exits.
             onShutdownComplete?()
@@ -104,6 +193,55 @@ public final class LauncherModel {
             pendingReplies = []
             shuttingDown = false
             for r in replies { r(true) }
+        }
+    }
+}
+
+/// A remote window closing (or quitting) with edits it can't save to its server now: the alert's text, its answers, and
+/// what "Save Copies to This Mac…" writes.
+public struct UnsavedPrompt: Equatable, Sendable {
+    public enum Answer: Sendable { case saveCopies, keepOpen, discard }
+
+    /// The project-relative paths of the unsaved files, sorted.
+    public var paths: [String]
+    /// The server's name.
+    public var host: String
+    /// Why the last "Save Copies" failed, shown under the list.
+    public var failure: String?
+
+    public init(paths: [String], host: String, failure: String? = nil) { self.paths = paths; self.host = host; self.failure = failure }
+
+    /// "N unsaved changes can't be saved to <host> right now."
+    public var title: String {
+        "\(paths.count) unsaved \(paths.count == 1 ? "change" : "changes") can't be saved to \(host) right now."
+    }
+
+    public var message: String {
+        let list = paths.count <= 8 ? paths.joined(separator: "\n") : (paths.prefix(7) + ["and \(paths.count - 7) more"]).joined(separator: "\n")
+        return failure.map { "\(list)\n\n\($0)" } ?? list
+    }
+
+    /// Writes each path's buffer to `folder/<path>` on this Mac (the project's folders made as needed). A name that is taken
+    /// there gets " 2", " 3"… before its extension, as the Finder does, so no file on this Mac is overwritten. Throws on
+    /// the first copy that can't be written.
+    @MainActor
+    static func writeCopies(of paths: [String], from workspace: Workspace, to folder: URL) throws {
+        for path in paths {
+            guard let text = workspace.document(path)?.buffer.snapshot().text else { continue }
+            // host-local: the copies go to a folder the user picked on this Mac, never to the project's host
+            let wanted = folder.appendingPathComponent(path)
+            // host-local: as above (the copy's folder on this Mac)
+            try FileManager.default.createDirectory(at: wanted.deletingLastPathComponent(), withIntermediateDirectories: true)
+            var target = wanted, n = 1
+            // host-local: as above (a free name on this Mac)
+            while FileManager.default.fileExists(atPath: target.path) {
+                n += 1
+                let ext = wanted.pathExtension, base = wanted.deletingPathExtension().lastPathComponent
+                // host-local: as above
+                target = wanted.deletingLastPathComponent().appendingPathComponent(ext.isEmpty ? "\(base) \(n)" : "\(base) \(n).\(ext)")
+            }
+            // host-local: as above (never over an existing file)
+            try Data(text.utf8).write(to: target, options: [.withoutOverwriting])
         }
     }
 }
@@ -140,6 +278,18 @@ public func launcherRoot(model: LauncherModel, themes: ThemeController? = nil, u
     } message: {
         Text(verbatim: model.quitPrompt ?? "")
     }
+    // "Keep Window Open" is the default (the first plain button); none is destructive, so Return keeps the window.
+    .alert(model.unsavedPrompt?.title ?? "", isPresented: Binding(get: { model.unsavedPrompt != nil },
+                                                                 set: { if !$0 { model.unsavedPromptDismissed() } })) {
+        Button("Keep Window Open") { model.answerUnsavedPrompt(.keepOpen) }
+            .accessibilityIdentifier("unsaved-keep-open")
+        Button("Save Copies to This Mac\u{2026}") { model.answerUnsavedPrompt(.saveCopies) }
+            .accessibilityIdentifier("unsaved-save-copies")
+        Button("Discard Changes") { model.answerUnsavedPrompt(.discard) }
+            .accessibilityIdentifier("unsaved-discard")
+    } message: {
+        Text(verbatim: model.unsavedPrompt?.message ?? "")
+    }
     .alert(UntitledPrompt.question(for: model.workspace?.untitledPrompt?.title ?? ""),
            isPresented: Binding(get: { model.workspace?.untitledPrompt != nil },
                                 set: { if !$0 { model.workspace?.untitledPrompt?.answer(.cancel) } })) {
@@ -173,12 +323,53 @@ struct ChooseProjectView: Component {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    /// The folder's name, whichever machine it is on.
+    static func title(of recent: RecentProject) -> String {
+        let path = recent.remote?.path ?? recent.local ?? ""
+        let name = (path as NSString).lastPathComponent
+        return name.isEmpty ? path : name
+    }
+
+    /// Where it is: the path, with the server's name in front for a remote one.
+    static func detail(of recent: RecentProject) -> String {
+        if let remote = recent.remote { return "\(remote.alias):\(remote.path)" }
+        return recent.local ?? ""
+    }
+
     @ElementBuilder
     private func chooser(_ model: LauncherModel) -> some ElementGroup {
         VStack(spacing: Pixels(12)) {
             Text("Choose a project folder to open in Alloy.").font(size: 14)
             Button("Choose folder…") { model.chooseFolder?() }
                 .accessibilityIdentifier("choose-folder")
+            if let remote = model.remoteOpening, let progress = remote.openProgress {
+                Text(verbatim: progress).font(size: 12).foregroundColor(.mutedInk).accessibilityIdentifier("chooser-remote-progress")
+                Button("Cancel") { Task { await remote.close() } }
+                    .accessibilityIdentifier("chooser-remote-cancel")
+            } else if let notice = model.notice {
+                Text(verbatim: notice).font(size: 12).foregroundColor(.mutedInk).accessibilityIdentifier("chooser-notice")
+            }
+            if !model.recents.isEmpty {
+                Text("Recent").font(size: 12).foregroundColor(.mutedInk)
+                VStack(alignment: .leading, spacing: Pixels(0)) {
+                    ForEach(Array(model.recents.enumerated()), id: \.offset) { index, recent in
+                        HStack(spacing: Pixels(8)) {
+                            // A server project carries a server icon.
+                            Image(systemName: recent.remote == nil ? "folder" : "server.rack").font(.system(size: 12))
+                                .foregroundColor(.mutedInk).accessibilityHidden(true)
+                            Text(verbatim: Self.title(of: recent)).font(size: 13).lineLimit(1)
+                            Text(verbatim: Self.detail(of: recent)).font(size: 11).foregroundColor(.mutedInk).lineLimit(1)
+                            Spacer()
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(Edges(top: Pixels(5), right: Pixels(10), bottom: Pixels(5), left: Pixels(10)))
+                        .onTapGesture { model.openRecent?(recent) }
+                        .accessibilityElement(children: .contain)
+                        .accessibilityIdentifier("recent-row-\(index)")
+                    }
+                }
+                .frame(width: Pixels(420))
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .alert("Alloy can't use that folder", isPresented: Binding(get: { model.message != nil }, set: { if !$0 { model.message = nil } })) {

@@ -12,6 +12,7 @@ public enum ClaudeLocator {
         if let override, !override.isEmpty { candidates.append(override) }
         if let found = loginShellLookup(), !found.isEmpty { candidates.append(found) }
         candidates += ["\(home)/.local/bin/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude"]
+        // host-local: locates the claude CLI on this Mac
         for c in candidates where isExecutable(c) { return URL(fileURLWithPath: c) }
         throw ClaudeNotFound(tried: candidates)
     }
@@ -82,7 +83,9 @@ public enum ClaudeLocator {
 
     /// Runs `script` in a zsh login shell; nil on any failure or after 5 s.
     public static func runLoginScript(_ script: String) -> String? {
+        // host-local: login-shell PATH probe on this Mac (LocalProcesses.loginPATH, app-local plugins); a remote host answers through host.processes.loginPATH
         let p = Process()
+        // host-local: runs a login shell on this Mac to find the claude CLI
         p.executableURL = URL(fileURLWithPath: "/bin/zsh")
         p.arguments = ["-lc", script]
         p.standardInput = FileHandle.nullDevice
@@ -121,6 +124,7 @@ public enum CommandLocator {
         var candidates: [String] = []
         if let found = loginShellLookup(), !found.isEmpty { candidates.append(found) }
         candidates += ["\(home)/.local/bin/\(name)", "/opt/homebrew/bin/\(name)", "/usr/local/bin/\(name)"]
+        // host-local: locates the claude CLI on this Mac
         for c in candidates where isExecutable(c) { return URL(fileURLWithPath: c) }
         return nil
     }

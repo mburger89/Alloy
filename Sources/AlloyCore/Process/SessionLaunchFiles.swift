@@ -13,6 +13,9 @@ public struct SessionLaunchFiles: Sendable {
     public struct Paths: Sendable, Equatable {
         public var mcpConfigPath: String?
         public var settingsPath: String?
+        public init(mcpConfigPath: String? = nil, settingsPath: String? = nil) {
+            self.mcpConfigPath = mcpConfigPath; self.settingsPath = settingsPath
+        }
     }
 
     private func directory(for id: UUID) -> URL {
@@ -37,6 +40,14 @@ public struct SessionLaunchFiles: Sendable {
         }
         return paths
     }
+
+    /// Adds one more 0600 file (a host session's `token`) to this session's directory, which `write` made.
+    public func addFile(named name: String, text: String, sessionID: UUID) throws -> String {
+        try writeFile(text, named: name, in: directory(for: sessionID))
+    }
+
+    /// The directory of one session's files.
+    public func directoryURL(for id: UUID) -> URL { directory(for: id) }
 
     /// Deletes this session's files only.
     public func remove(sessionID: UUID) {

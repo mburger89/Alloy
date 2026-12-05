@@ -29,12 +29,19 @@ private final class AEnv {
     let ws: Workspace
     private var stamps = 0
 
-    init() {
+    /// `viaSymlink`: the workspace names the project by a symlink to its folder (as `/var/...` names `/private/var/...`).
+    init(viaSymlink: Bool = false) {
         base = TempFiles.url("alloy-acpf")
         let project = base.appendingPathComponent("p"), support = base.appendingPathComponent("s")
         try? FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
-        root = project.resolvingSymlinksInPath()
+        if viaSymlink {
+            let link = base.appendingPathComponent("link")
+            try? FileManager.default.createSymbolicLink(at: link, withDestinationURL: project.resolvingSymlinksInPath())
+            root = link
+        } else {
+            root = project.resolvingSymlinksInPath()
+        }
         let rig = rig, source = changes, c = clock, baseTime = baseDate
         ws = Workspace(projectRoot: root, appSupport: support, settings: AlloySettings(),
                        locate: { _ in URL(fileURLWithPath: "/fake/claude") },
@@ -134,6 +141,18 @@ private final class AEnv {
         #expect(!FileManager.default.fileExists(atPath: outside.appendingPathComponent("y.txt").path))
         #expect(!FileManager.default.fileExists(atPath: outside.appendingPathComponent("z.txt").path))
         #expect(e.ws.ledger.files.isEmpty)
+    }
+
+    /// A local project named through a symlink (`/var/...` for `/private/var/...`): a write by absolute path through the link and one by
+    /// relative path land under one ledger key, once each, as the session's.
+    @Test func writeUnderASymlinkedLocalRootKeepsOneLedgerKey() async throws {
+        let e = AEnv(viaSymlink: true); defer { e.cleanup() }
+        #expect(e.root.resolvingSymlinksInPath() != e.root, "the root must be a symlinked spelling")
+        let a = await e.start("A")
+        try await a.files.writeTextFile(path: e.url("n.txt").path, content: "one\n")
+        try await a.files.writeTextFile(path: "n.txt", content: "one\ntwo\n")
+        #expect(Array(e.ws.ledger.files.keys) == ["n.txt"])
+        #expect(e.authors("n.txt") == [.session(a.session.id), .session(a.session.id)])
     }
 
     @Test func writeCreatesMissingFileAndAttributesLines() async throws {

@@ -32,6 +32,7 @@ public enum SessionBackend: Codable, Sendable, Equatable, Hashable {
 }
 
 /// A selectable mode or model an agent offers.
+/// Wire format: Codable is synthesized, so a field added later must be optional (an older peer's message lacks it).
 public struct AgentChoice: Codable, Sendable, Equatable, Identifiable {
     public var id: String
     public var name: String
@@ -42,7 +43,7 @@ public struct AgentChoice: Codable, Sendable, Equatable, Identifiable {
 }
 
 /// Context use and cost an agent reports for a session.
-public struct SessionUsage: Sendable, Equatable {
+public struct SessionUsage: Sendable, Equatable, Codable {
     public var used: Int?
     public var size: Int?
     public var cost: Double?

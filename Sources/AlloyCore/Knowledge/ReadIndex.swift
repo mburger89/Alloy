@@ -160,9 +160,9 @@ extension Workspace {
             }
             guard let read = parsed, let entryLines = Self.readLines(read) else { return }
             let sid = s.id, generation = compactionGeneration[s.id, default: 0], date = now(), root = projectRoot
-            let scope = knowledgeScope, name = s.name
+            let scope = knowledgeScope, name = s.name, host = host
             track { [weak self] in
-                let found = await Task.detached { Self.keyAndStamp(read.filePath, root: root, scope: scope) }.value
+                let found = await Self.keyAndStamp(read.filePath, root: root, scope: scope, host: host)
                 guard let self, let (_, stamp, canonical) = found else { return }
                 self.recordRead(ReadEntry(session: sid, path: canonical, lines: entryLines.range, stamp: stamp,
                                           date: date, generation: generation, authorName: name, project: scope.ownRoot),
@@ -173,16 +173,27 @@ extension Workspace {
         }
     }
 
+    /// `keyAndStamp` for the project's host: this Mac's disk answers off the main actor for a local host; any other host
+    /// is asked through its file system.
+    nonisolated static func keyAndStamp(_ file: String, root: URL, scope: KnowledgeScope, host: any ProjectHost) async
+        -> (key: String, stamp: FileStamp, canonical: String)? {
+        if host.id == .local { return await Task.detached { keyAndStamp(file, root: root, scope: scope) }.value }
+        return await hostKeyAndStamp(file, root: root, scope: scope, fs: host.fs)
+    }
+
     /// The scope key (relative in the own project, absolute in another known one) and the stamp of the file a Read
     /// named, or nil when it is outside every known project or unreadable. Does file system lookups.
     nonisolated static func keyAndStamp(_ file: String, root: URL, scope: KnowledgeScope) -> (key: String, stamp: FileStamp, canonical: String)? {
         let joined = file.hasPrefix("/") ? file : root.path + "/" + file
+        // host-local: local twin of hostKeyAndStamp; keyAndStamp(host:) picks it only for a local host
         guard let real = NotePath.realPath(joined), let scoped = scope.key(forReal: real),
+              // host-local: local twin: a remote project takes the host-aware variant (keyAndStamp(host:) picks this only for a local host)
               let stamp = FileStamp.read(real) else { return nil }
         // An own-project file is keyed as the path was typed (a link inside the project stays `link/x`), the form
         // `NotePath.resolve` uses; another project's file keeps its absolute real key.
         let key = scoped.hasPrefix("/") ? scoped
-            : (ProjectLedger.relativePath(URL(fileURLWithPath: joined).standardizedFileURL.path, root: root) ?? scoped)
+            // host-local: local twin: a remote project takes the host-aware variant (keyAndStamp(host:) picks this only for a local host)
+            : (ProjectLedger.relativePath(URL(fileURLWithPath: joined).standardizedFileURL.path, root: root, resolvesOnDisk: true) ?? scoped)
         return (key, stamp, scoped)
     }
 
@@ -234,10 +245,10 @@ extension Workspace {
     private func judgeRead(path file: String, requested: ClosedRange<Int>?, session s: Session) {
         refreshKnowledge()
         let sid = s.id, generation = compactionGeneration[s.id, default: 0], root = projectRoot
-        let scope = knowledgeScope
+        let scope = knowledgeScope, host = host
         let snapshot = readIndex
         track { [weak self] in
-            let found = await Task.detached { Self.keyAndStamp(file, root: root, scope: scope) }.value
+            let found = await Self.keyAndStamp(file, root: root, scope: scope, host: host)
             guard let self, let (_, stamp, canonical) = found else { return }
             let seen = snapshot.current(path: canonical, stamp: stamp).contains {
                 ($0.session != sid || $0.generation == generation) && ReadIndex.covers($0.lines, requested)

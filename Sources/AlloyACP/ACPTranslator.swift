@@ -8,6 +8,13 @@ public struct ACPTranslator: Sendable {
     /// The current text of a file, nil when it is missing or unreadable. Called for edit tool calls only, and only for
     /// paths inside the project.
     public var readFile: @Sendable (String) -> String?
+    /// Reads a file on the project's host. Set for a project that is not on this Mac: the transport fetches the files
+    /// of an edit call with it before `translate` (which stays synchronous) and `readFile` then serves them. Nil: `readFile`
+    /// reads the disk itself, as it always did.
+    public var read: (@Sendable (URL) async -> Data?)?
+    /// The project root as the host resolves it (symlinks followed); set with `read`.
+    public var realProjectRoot: String?
+    private var fetched: [String: String?] = [:]
     /// True while `session/load` replays history: user chunks become replayed user echoes.
     public var isReplaying = false
 
@@ -45,8 +52,10 @@ public struct ACPTranslator: Sendable {
     }
 
     public static let readFromDisk: @Sendable (String) -> String? = { path in
+        // host-local: local project only: a remote project passes `read` and takes the lexical branch above
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
               (attrs[.size] as? Int ?? 0) <= 4_000_000,
+              // host-local: local project only: a remote project passes `read` and takes the lexical branch above
               let data = FileManager.default.contents(atPath: path) else { return nil }
         return String(data: data, encoding: .utf8)
     }
@@ -112,18 +121,77 @@ public struct ACPTranslator: Sendable {
     // MARK: tool calls
 
     private func absolute(_ path: String) -> String {
-        path.hasPrefix("/") ? path : projectRoot.appendingPathComponent(path).path
+        if path.hasPrefix("/") { return path }
+        // A project on another machine: no URL built from its paths may probe this disk for a directory.
+        if read != nil {
+            return URL(filePath: projectRoot.path, directoryHint: .isDirectory).appending(path: path, directoryHint: .notDirectory).path
+        }
+        // host-local: local arm; a remote project takes the stat-free branch above
+        return projectRoot.appendingPathComponent(path).path
     }
 
     private func isInsideProject(_ path: String) -> Bool {
+        if read != nil {
+            // A project on another machine: nothing of it is on this disk, so compare with the host-resolved root lexically.
+            let p = URL(filePath: path, directoryHint: .notDirectory).standardized.path
+            return [URL(filePath: projectRoot.path, directoryHint: .isDirectory).standardized.path, realProjectRoot].compactMap { $0 }.contains {
+                p == $0 || p.hasPrefix($0.hasSuffix("/") ? $0 : $0 + "/")
+            }
+        }
+        // host-local: local project only: a remote project passes `read` and takes the lexical branch above
         let root = projectRoot.resolvingSymlinksInPath().standardizedFileURL.path
+        // host-local: local project only: a remote project passes `read` and takes the lexical branch above
         let p = URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
         return p == root || p.hasPrefix(root.hasSuffix("/") ? root : root + "/")
     }
 
     private func snapshot(_ path: String) -> String? {
-        isInsideProject(path) ? readFile(path) : nil
+        isInsideProject(path) ? current(path) : nil
     }
+
+    private func current(_ path: String) -> String? {
+        read == nil ? readFile(path) : (fetched[path] ?? nil)
+    }
+
+    /// The files `translate(update)` will want to read, as absolute paths inside the project: those of an edit call,
+    /// whose before and after text attributes the change. Empty unless `read` is set.
+    public func pathsToFetch(for update: ACPSessionUpdate) -> [String] {
+        guard read != nil else { return [] }
+        let call: ACPToolCall
+        switch update {
+        case .toolCall(let c), .toolCallUpdate(let c): call = c
+        default: return []
+        }
+        let known = tools[call.toolCallId]
+        let kind = call.kind ?? known?.kind ?? "other"
+        var raw: [String] = (known?.diffs.map(\.path) ?? []) + (known?.locations ?? [])
+        raw += [Self.pathInInput(known?.input["rawInput"]), Self.pathInInput(call.rawInput)].compactMap { $0 }
+        var hasDiff = !(known?.diffs.isEmpty ?? true)
+        for c in call.content ?? [] { if case .diff(let path, _, _) = c { raw.append(path); hasDiff = true } }
+        raw += (call.locations ?? []).map(\.path)
+        guard ["edit", "delete", "move"].contains(kind) || hasDiff else { return [] }
+        // The before text once per path, and the after text when the call ends: not on every streaming update.
+        let terminal = call.status == "completed" || call.status == "failed"
+        var out: [String] = []
+        for p in raw {
+            let a = absolute(p)
+            if isInsideProject(a), !out.contains(a), terminal || known?.before[a] == nil { out.append(a) }
+        }
+        return out
+    }
+
+    /// Reads `paths` through `read`; hand the result to `use(fetched:)` right before `translate`.
+    public func fetch(_ paths: [String]) async -> [String: String?] {
+        guard let read else { return [:] }
+        var out: [String: String?] = [:]
+        for p in paths {
+            let data = await read(URL(filePath: p, directoryHint: .notDirectory))
+            out[p] = .some(data.flatMap { $0.count <= 4_000_000 ? String(data: $0, encoding: .utf8) : nil })
+        }
+        return out
+    }
+
+    public mutating func use(fetched files: [String: String?]) { fetched = files }
 
     private static func pathInInput(_ input: JSONValue?) -> String? {
         for key in ["path", "filePath", "file_path", "filepath"] {
@@ -235,7 +303,7 @@ public struct ACPTranslator: Sendable {
         var results: [ToolUseResult] = []
         for path in paths where isInsideProject(path) {
             let before: String? = t.before[path] ?? nil
-            let after = readFile(path)
+            let after = current(path)
             let diff = t.diffs.last { absolute($0.path) == path }
             if let result = Self.change(path: path, before: before, after: after, diff: diff.map { ($0.oldText, $0.newText) }) {
                 results.append(result)

@@ -1,4 +1,5 @@
 import AlloyCore
+import AlloyRemote
 import Foundation
 import MetalUI
 
@@ -10,7 +11,8 @@ public enum BuiltinCommands {
     @MainActor
     public static func register(into center: CommandCenter, launcher: LauncherModel,
                          settings: @escaping @MainActor () -> SettingsWindowController?,
-                         themes: @escaping @MainActor () -> ThemeController?) {
+                         themes: @escaping @MainActor () -> ThemeController?,
+                         connect: @escaping @MainActor () -> ConnectWindowController?) {
         let registry = center.registry
         let quickOpen = center.quickOpen
         let palette = center.palette
@@ -95,8 +97,9 @@ public enum BuiltinCommands {
             if let workspace = current() { center?.newFile(in: workspace) }
         }
         // ⇧⌘N (the sidebar's + button has no shortcut of its own).
+        // A remote project's agents run in its server's daemon: disabled there while the daemon runs none (`remoteAgentsOff`).
         add("session.new", "New Session", .session, chord([.cmd, .shift], ch("n")), .menu, menu: .file, recents: true,
-            menuID: "file-new-session", enabled: hasWorkspace) { current()?.startNewSession() }
+            menuID: "file-new-session", enabled: { current().map { !$0.remoteAgentsOff } ?? false }) { current()?.startNewSession() }
         // ⌘T does nothing outside a focused terminal, so the key never shadows anything.
         add("tab.new", "New Terminal Tab", .tab, chord(.primary, ch("t")), .menu, menu: .file,
             menuID: "file-new-terminal-tab", enabled: { current()?.terminalHasFocus ?? false }) {
@@ -107,13 +110,43 @@ public enum BuiltinCommands {
             enabled: hasWorkspace) { [weak center] in
             guard let center else { return }
             Task { @MainActor in
-                let urls = await center.chooseFiles(center.workspace?.projectRoot)
-                guard let workspace = center.workspace else { return }
-                let root = workspace.projectRoot.resolvingSymlinksInPath().standardizedFileURL.path
-                for url in urls {
-                    let path = url.resolvingSymlinksInPath().standardizedFileURL.path
-                    if path.hasPrefix(root + "/") { await workspace.open(String(path.dropFirst(root.count + 1))) } else { center.openOutsideProject(url) }
+                // A remote window browses the server (open mode of its picker), never this Mac's panel.
+                let urls: [URL]
+                if let workspace = center.workspace, case .remote(let alias) = workspace.host.id {
+                    let request = RemoteSaveRequest(fs: workspace.host.fs, alias: alias, root: workspace.projectRoot,
+                                                    folder: workspace.projectRoot, name: "", mode: .open)
+                    urls = await center.chooseRemoteOpenURL(request).map { [$0] } ?? []
+                } else {
+                    urls = await center.chooseFiles(center.workspace?.projectRoot)
                 }
+                guard let workspace = center.workspace else { return }
+                // A project on another host compares lexically: this Mac's links say nothing about the host's paths.
+                let remote = workspace.host.id != .local
+                // host-local: link resolution on this Mac's disk, for a local project only.
+                let root = remote ? workspace.projectRoot.standardized.path : workspace.projectRoot.resolvingSymlinksInPath().standardizedFileURL.path
+                for url in urls {
+                    // host-local: as above, the picked file's links resolve on this Mac only for a local project.
+                    let path = remote ? url.standardized.path : url.resolvingSymlinksInPath().standardizedFileURL.path
+                    if path.hasPrefix(root + "/") { await workspace.open(String(path.dropFirst(root.count + 1))) }
+                    // A server path is meaningless to a new Alloy on this Mac: a remote window refuses instead.
+                    else if remote { workspace.reportRemoteOpenOutsideProject(url) } else { center.openOutsideProject(url) }
+                }
+            }
+        }
+        // Opens a project on a server in a new Alloy; it needs no project of its own, so it works from the chooser too.
+        add("file.connect", "Connect to Server\u{2026}", .file, chord([.ctrl, .cmd], ch("k")), .menu, menu: .file,
+            menuID: "file-connect", enabled: { true }) { connect()?.open(themes: themes()) }
+        // A remote window's File > Stop Server: asks, then stops the daemon on the host. Registered in remote windows only.
+        if center.remote != nil {
+            add("remote.stopServer", "Stop Server", .file, nil, .menu, menu: .file, menuID: "file-stop-server",
+                enabled: { [weak center] in center?.remote?.canStopServer ?? false }) { [weak center] in
+                center?.remote?.requestStopServer()
+            }
+            // Next to Stop Server: ends the shells and agents on the host and leaves the server and its windows running.
+            add("remote.stopSessions", "Stop Server Sessions\u{2026}", .file, nil, .menu, menu: .file, menuID: "file-stop-server-sessions",
+                enabled: { [weak center] in center?.remote?.canStopSessions ?? false }) { [weak center] in
+                guard let remote = center?.remote else { return }
+                Task { await remote.requestStopSessions() }
             }
         }
         add("go.quickOpen", "Quick Open", .go, chord(.primary, ch("p")), .menu, menu: .file, recents: true,
@@ -153,6 +186,15 @@ public enum BuiltinCommands {
             if workspace.isUntitled(path) { Task { @MainActor in await center.saveUntitledTab(path, in: workspace) }; return }
             Task { @MainActor in
                 let name = (path as NSString).lastPathComponent
+                // A remote window picks the target on the server, never with this Mac's panel.
+                if case .remote(let alias) = workspace.host.id {
+                    let folder = workspace.projectRoot.appendingHostPath((path as NSString).deletingLastPathComponent, isDirectory: true)
+                    let request = RemoteSaveRequest(fs: workspace.host.fs, alias: alias, root: workspace.projectRoot, folder: folder, name: name)
+                    guard let target = await center.chooseRemoteSaveTarget(request) else { return }
+                    try? await workspace.saveAs(path, to: target.url, in: pane, replacing: target.replacing)
+                    return
+                }
+                // host-local: the save panel runs on this Mac; its starting folder is only a hint
                 let folder = workspace.projectRoot.appendingPathComponent((path as NSString).deletingLastPathComponent)
                 guard let target = await center.chooseSaveURL(name, folder) else { return }
                 try? await workspace.saveAs(path, to: target, in: pane)

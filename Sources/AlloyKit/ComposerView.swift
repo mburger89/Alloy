@@ -189,9 +189,11 @@ struct ComposerView: Component {
                         .foregroundColor(Color(.accent))
                 }
                     .buttonStyle(.plain)
-                    .help("Send")
+                    .help(workspace.remoteReadOnlyReason ?? "Send")
                     .accessibilityLabel("Send")
                     .keyboardShortcut(.return)
+                    // A remote window that is offline or taken over sends nothing; the draft is kept.
+                    .disabled(workspace.remoteReadOnlyReason != nil)
                     .accessibilityIdentifier("send")
             }
             if let message = model.error {

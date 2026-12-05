@@ -43,14 +43,14 @@ public enum ReferenceParsing {
     /// `currentPath` (the unsaved text) and from `readLines` for other files (called once per file with the wanted line
     /// numbers; it returns the raw lines it could read, none for a missing or binary file).
     public static func parse(_ result: JSONValue, root: URL, currentPath: String, currentSnapshot: CodeSnapshot,
-                             encoding: PositionEncoding = .utf16,
+                             encoding: PositionEncoding = .utf16, resolvingSymlinks: Bool,
                              readLines: (_ path: String, _ lines: Set<Int>) -> [Int: String]) -> ReferenceResult {
         var found: [(path: String, range: LSPRange)] = []
         var outside = 0
         for item in result.arrayValue ?? [] {
             guard let text = item["uri"]?.stringValue ?? item["targetUri"]?.stringValue, let url = URL(string: text), url.isFileURL,
                   let range = DefinitionParsing.lspRange(item["range"] ?? item["targetSelectionRange"]) else { continue }
-            if let path = DefinitionParsing.relativePath(of: url, root: root) { found.append((path, range)) } else { outside += 1 }
+            if let path = DefinitionParsing.relativePath(of: url, root: root, resolvingSymlinks: resolvingSymlinks) { found.append((path, range)) } else { outside += 1 }
         }
         found.sort {
             if $0.path != $1.path { return $0.path < $1.path }
@@ -83,8 +83,37 @@ public enum ReferenceParsing {
     /// The wanted lines of the file at `path` under `root`; none when it is missing, unreadable or binary (a NUL in its
     /// first 8 KiB). Stops scanning after the last wanted line.
     public static func readLines(root: URL, path: String, lines wanted: Set<Int>) -> [Int: String] {
-        guard let last = wanted.max(), let data = try? Data(contentsOf: root.appendingPathComponent(path), options: .mappedIfSafe),
-              !data.prefix(8192).contains(0) else { return [:] }
+        // host-local: local project only: a remote project (`!fs.isLocal`) reads reference lines through the host
+        guard let last = wanted.max(), let data = try? Data(contentsOf: root.appendingPathComponent(path), options: .mappedIfSafe)
+        else { return [:] }
+        return scanLines(data, wanted: wanted, last: last)
+    }
+
+    /// `readLines` through the project host's filesystem.
+    public static func readLines(fs: any HostFileSystem, root: URL, path: String, lines wanted: Set<Int>) async -> [Int: String] {
+        guard let last = wanted.max(), let data = try? await fs.read(root.appendingHostPath(path), limit: nil) else { return [:] }
+        return scanLines(data, wanted: wanted, last: last)
+    }
+
+    /// Fills the previews `parse` left empty for files other than `currentPath` by reading them through `fs`.
+    public static func fillPreviews(_ result: ReferenceResult, currentPath: String, root: URL,
+                                    fs: any HostFileSystem) async -> ReferenceResult {
+        var wanted: [String: Set<Int>] = [:]
+        for hit in result.hits where hit.path != currentPath { wanted[hit.path, default: []].insert(hit.line) }
+        var lines: [String: [Int: String]] = [:]
+        for (path, set) in wanted { lines[path] = await readLines(fs: fs, root: root, path: path, lines: set) }
+        var out = result
+        out.hits = result.hits.map { hit in
+            guard hit.path != currentPath else { return hit }
+            var h = hit
+            h.preview = preview(lines[hit.path]?[hit.line])
+            return h
+        }
+        return out
+    }
+
+    private static func scanLines(_ data: Data, wanted: Set<Int>, last: Int) -> [Int: String] {
+        guard !data.prefix(8192).contains(0) else { return [:] }
         var out: [Int: String] = [:]
         var row = 0
         var start = data.startIndex
@@ -108,7 +137,8 @@ extension LSPManager {
     /// out after 10 s; cancelling the calling task cancels the request.
     public func references(path: String, utf8Offset: Int, snapshot: CodeSnapshot) async -> LSPOutcome<ReferenceResult> {
         guard let root = requestTarget(path: path)?.root else { return .unavailable }
-        return await send(.references, path: path, snapshot: snapshot, timeout: .seconds(10),
+        let fs = fs, isLocal = fs.isLocal
+        let outcome = await send(.references, path: path, snapshot: snapshot, timeout: .seconds(10),
                           params: { uri, encoding in
                               var body = Self.textDocumentPosition(uri: uri, offset: utf8Offset, snapshot: snapshot, encoding: encoding)
                               if case .object(var dict) = body {
@@ -118,8 +148,11 @@ extension LSPManager {
                               return body
                           },
                           parse: { answer, encoding, snapshot in
-                              ReferenceParsing.parse(answer, root: root, currentPath: path, currentSnapshot: snapshot, encoding: encoding,
-                                                     readLines: { ReferenceParsing.readLines(root: root, path: $0, lines: $1) })
+                              ReferenceParsing.parse(answer, root: root, currentPath: path, currentSnapshot: snapshot, encoding: encoding, resolvingSymlinks: isLocal,
+                                                     readLines: { isLocal ? ReferenceParsing.readLines(root: root, path: $0, lines: $1) : [:] })
                           })
+        // On a host the previews are read here, through its filesystem, instead of from this Mac's disk.
+        guard !isLocal, case .answered(let result) = outcome else { return outcome }
+        return .answered(await ReferenceParsing.fillPreviews(result, currentPath: path, root: root, fs: fs))
     }
 }

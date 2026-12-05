@@ -70,8 +70,18 @@ struct SessionMenuHeader: Component, Equatable {
                         .accessibilityIdentifier("code-session-\(session.id.uuidString)")
                 }
                 Divider()
-                Button("New Session") { workspace.startNewSession() }
+                if workspace.remoteAgentsOff {
+                    // Off, and the notice says why (as help, not in the title).
+                    Button("New Session") {}
+                        .disabled(true)
+                        .help(workspace.remoteAgentsOffNotice)
+                        .accessibilityIdentifier("code-session-new")
+                } else {
+                    Button("New Session") {
+                        workspace.startNewSession()
+                    }
                     .accessibilityIdentifier("code-session-new")
+                }
             } label: {
                 Text(verbatim: current?.name ?? "Sessions").font(size: codeSessionHeaderFontSize).lineLimit(1)
             }

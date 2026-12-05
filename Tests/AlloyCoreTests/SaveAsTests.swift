@@ -44,4 +44,53 @@ import Testing
         #expect(e.ws.tabs == ["a.txt", "b.txt", "c.txt"])
         #expect(e.ws.document("b.txt") != nil)
     }
+
+    /// Master wrote with `String.write(atomically: true)`: onto a symlink that replaces the link with a regular file and
+    /// leaves what it pointed at alone. The local branch keeps that exact call.
+    @Test func localSaveAsOntoASymlinkReplacesTheLink() async throws {
+        let e = Env(); defer { e.cleanup() }
+        try await open3(e)
+        let dir = TempDir("alloy-core-saveas-link")
+        let real = dir.file("real.txt"), link = dir.file("link.txt")
+        try "original".write(to: real, atomically: true, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        try await e.ws.saveAs("b.txt", to: link)
+        let attrs = try FileManager.default.attributesOfItem(atPath: link.path)
+        #expect(attrs[.type] as? FileAttributeType == .typeRegular, "the link was replaced, not followed")
+        #expect(try String(contentsOf: link, encoding: .utf8) == "xhello\n")
+        #expect(try String(contentsOf: real, encoding: .utf8) == "original")
+    }
+
+    /// Save Untitled onto an existing symlink does the same.
+    @Test func localSaveUntitledOntoASymlinkReplacesTheLink() async throws {
+        let e = Env(); defer { e.cleanup() }
+        let dir = TempDir("alloy-core-untitled-link")
+        let real = dir.file("real.txt"), link = dir.file("link.txt")
+        try "original".write(to: real, atomically: true, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        let key = e.ws.newUntitled()
+        _ = try #require(e.ws.document(key)).buffer.replace(0..<0, with: "fresh")
+        _ = try await e.ws.saveUntitled(key, to: link, in: e.ws.defaultPane)
+        let attrs = try FileManager.default.attributesOfItem(atPath: link.path)
+        #expect(attrs[.type] as? FileAttributeType == .typeRegular)
+        #expect(try String(contentsOf: link, encoding: .utf8) == "fresh")
+        #expect(try String(contentsOf: real, encoding: .utf8) == "original")
+    }
+
+    /// A local store file is a plain `Data.write(options: .atomic)`: it replaces a link at the path (no follow) and the
+    /// folder is created first.
+    @Test func localStoreWriteIsAPlainAtomicWrite() async throws {
+        let dir = TempDir("alloy-core-store")
+        let real = dir.file("real.json"), store = dir.file("nested/deeper/ledger.json"), link = dir.file("claims.json")
+        try "old".write(to: real, atomically: true, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        try await Workspace.writeStoreFile(Data("new".utf8), to: link, host: LocalHost())
+        #expect(try FileManager.default.attributesOfItem(atPath: link.path)[.type] as? FileAttributeType == .typeRegular)
+        #expect(try String(contentsOf: link, encoding: .utf8) == "new")
+        #expect(try String(contentsOf: real, encoding: .utf8) == "old")
+        try await Workspace.writeStoreFile(Data("x".utf8), to: store, host: LocalHost())
+        #expect(try String(contentsOf: store, encoding: .utf8) == "x")
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: store.deletingLastPathComponent().path)
+        #expect(leftovers == ["ledger.json"])
+    }
 }

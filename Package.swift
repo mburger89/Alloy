@@ -6,6 +6,8 @@ let package = Package(
     platforms: [.macOS(.v14)],
     products: [
         .executable(name: "Alloy", targets: ["Alloy"]),
+        // The server-side program of remote workspaces. Depends on AlloyRemote, AlloyACP and AlloyTerminal (agents and ptys; no AppKit, AlloyKit or UI).
+        .executable(name: "alloy-host", targets: ["AlloyHost"]),
         .library(name: "AlloyKit", targets: ["AlloyKit"]),
         .library(name: "AlloyCore", targets: ["AlloyCore"]),
         .library(name: "AlloyHighlight", targets: ["AlloyHighlight"]),
@@ -40,6 +42,9 @@ let package = Package(
         .target(name: "AlloyCore", dependencies: [.product(name: "MetalUICodeBuffer", package: "MetalUI")]),
         // JSON-RPC over stdio: framing, connection, child process (shared by the language-server client and plugins). UI-free.
         .target(name: "AlloyRPC", dependencies: ["AlloyCore"]),
+        // Remote workspaces: the wire protocol (frames, multiplexed channels) between the app and `alloy-host`. UI-free.
+        .target(name: "AlloyRemote", dependencies: ["AlloyCore", "AlloyRPC"]),
+        .executableTarget(name: "AlloyHost", dependencies: ["AlloyRemote", "AlloyACP", "AlloyTerminal", .product(name: "MetalUITerminal", package: "MetalUI")]),
         // Language Server Protocol client: sessions, document sync. UI-free.
         .target(
             name: "AlloyLSP",
@@ -101,6 +106,7 @@ let package = Package(
                 "AlloyLSP",
                 "AlloyRPC",
                 "AlloyPlugins",
+                "AlloyRemote",
                 "AlloyTerminal",
                 .product(name: "MetalUI", package: "MetalUI"),
                 .product(name: "MetalUIMarkdown", package: "MetalUI"),
@@ -134,6 +140,11 @@ let package = Package(
                            .product(name: "MetalUICodeBuffer", package: "MetalUI")]
         ),
         .testTarget(name: "AlloyPluginsTests", dependencies: ["AlloyPlugins", "AlloyCore", "AlloyRPC", "AlloyTestSupport", "AlloyFakePlugin"]),
+        .testTarget(
+            name: "AlloyRemoteTests",
+            dependencies: ["AlloyRemote", "AlloyRPC", "AlloyCore", "AlloyTestSupport", "AlloyHost", "AlloyFakeACP"],
+            resources: [.copy("Support")]
+        ),
         .testTarget(name: "AlloyRPCTests", dependencies: ["AlloyRPC", "AlloyCore", "AlloyLSPTestSupport"]),
         .testTarget(
             name: "AlloyHighlightTests",
@@ -159,10 +170,13 @@ let package = Package(
                 "AlloyLSP",
                 "AlloyRPC",
                 "AlloyPlugins",
+                "AlloyRemote",
                 "AlloyTestSupport",
                 "AlloyLSPTestSupport",
                 "AlloyFakeLSP",
                 "AlloyFakePlugin",
+                // The daemon the remote-window tests reach through the fake ssh (built beside the tests).
+                "AlloyHost",
                 .product(name: "MetalUI", package: "MetalUI"),
                 .product(name: "MetalUITesting", package: "MetalUI"),
                 .product(name: "MetalUITestingSnapshot", package: "MetalUI"),

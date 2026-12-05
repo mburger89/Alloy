@@ -359,7 +359,12 @@ struct ServerStatusLabel: Component {
         let main = lsp?.status.byPath[path]
         let linters = lsp?.status.linters[path] ?? []
         let isProblem = main.map { Self.isProblem($0.state) } ?? false
-        if let text = Self.text(main: main, linters: linters) {
+        if lsp == nil, workspace.remoteToolsOff {
+            // A remote project has no language servers yet (`LSPCoordinator.installLive` refuses it).
+            Text(verbatim: "Language servers: \(RemoteGating.laterUpdate)").font(size: 11).foregroundColor(.mutedInk)
+                .lineLimit(1).layoutPriority(1)
+                .accessibilityIdentifier("file-panel-lsp-remote-off")
+        } else if let text = Self.text(main: main, linters: linters) {
             Text(verbatim: text).font(size: 11).foregroundColor(isProblem ? .warningInk : .mutedInk)
                 .lineLimit(1).layoutPriority(1)
                 .accessibilityIdentifier("file-panel-lsp-status")

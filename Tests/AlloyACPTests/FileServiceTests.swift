@@ -51,6 +51,28 @@ import Testing
         #expect(accepted(p, "inner/h.txt") == "real/h.txt")
     }
 
+    @Test func asyncResolveAgreesWithSyncResolve() async throws {
+        let p = policy()
+        let outside = scratch.url.appendingPathComponent("outside")
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        try "x".write(to: outside.appendingPathComponent("f.txt"), atomically: true, encoding: .utf8)
+        let fm = FileManager.default
+        try fm.createSymbolicLink(at: root.appendingPathComponent("escape"), withDestinationURL: outside)
+        try fm.createSymbolicLink(at: root.appendingPathComponent("evil"), withDestinationURL: outside.appendingPathComponent("missing.txt"))
+        try fm.createSymbolicLink(at: root.appendingPathComponent("loopA"), withDestinationURL: root.appendingPathComponent("loopB"))
+        try fm.createSymbolicLink(at: root.appendingPathComponent("loopB"), withDestinationURL: root.appendingPathComponent("loopA"))
+        try fm.createDirectory(at: root.appendingPathComponent("real"), withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: root.appendingPathComponent("inner"), withDestinationURL: root.appendingPathComponent("real"))
+        try fm.createSymbolicLink(at: root.appendingPathComponent("dangling-in"), withDestinationURL: root.appendingPathComponent("nowhere"))
+        let paths = ["a.txt", "sub/new/b.txt", "sub/../c.txt", "../x", "", "/etc/hosts", "escape/f.txt", "escape/n/g.txt", "evil",
+                     "loopA", "loopB/x", "inner/h.txt", "dangling-in", "dangling-in/x", root.path + "/real", outside.path + "/f.txt"]
+        for path in paths {
+            let sync = p.resolve(path), async = await p.resolve(path, fs: LocalFileSystem())
+            // Compared as paths: both lookups must agree on where the path really resolves.
+            #expect(sync.map(\.path) == async.map(\.path), "\(path): sync \(sync) vs async \(async)")
+        }
+    }
+
     @Test func protectedPaths() {
         let p = policy()
         for rel in [".git/config", ".git/hooks/pre-commit", ".env", ".env.local", "apps/web/.env", "opencode.json",

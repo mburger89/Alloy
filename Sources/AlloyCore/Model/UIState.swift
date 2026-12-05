@@ -32,6 +32,12 @@ public struct UIState: Codable, Equatable, Sendable {
     /// The Git tab's unsent commit message; nil when empty.
     public var gitCommitDraft: String?
 
+    /// Streams of shells on a remote host this window closed but could not hang up (the link was down): the next open kills them
+    /// instead of adopting them as tabs. Capped at `pendingKillLimit`.
+    public var terminalPendingKills: [UUID]
+
+    public static let pendingKillLimit = 64
+
     /// Saved folds by pane (`"chat"` or the group's UUID string), then project-relative path.
     public var folds: [String: [String: [FoldLines]]]
 
@@ -41,7 +47,8 @@ public struct UIState: Codable, Equatable, Sendable {
                 chatCollapsed: Bool = false, layout: CodeLayoutState? = nil, expandedFolders: [String] = [],
                 terminal: TerminalLayout? = nil, recentCommands: [String] = [],
                 sidebarTab: SidebarTab = .files, lastSearch: SearchQuery? = nil, gitCommitDraft: String? = nil,
-                folds: [String: [String: [FoldLines]]] = [:]) {
+                folds: [String: [String: [FoldLines]]] = [:], terminalPendingKills: [UUID] = []) {
+        self.terminalPendingKills = terminalPendingKills
         self.folds = folds
         self.gitCommitDraft = gitCommitDraft
         self.version = version; self.mode = mode; self.paneSizes = paneSizes
@@ -49,7 +56,7 @@ public struct UIState: Codable, Equatable, Sendable {
         self.terminal = terminal; self.recentCommands = recentCommands; self.sidebarTab = sidebarTab; self.lastSearch = lastSearch
     }
 
-    private enum CodingKeys: String, CodingKey { case version, mode, paneSizes, chatCollapsed, layout, expandedFolders, terminal, recentCommands, sidebarTab, lastSearch, gitCommitDraft, folds }
+    private enum CodingKeys: String, CodingKey { case version, mode, paneSizes, chatCollapsed, layout, expandedFolders, terminal, recentCommands, sidebarTab, lastSearch, gitCommitDraft, folds, terminalPendingKills }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -68,6 +75,7 @@ public struct UIState: Codable, Equatable, Sendable {
         recentCommands = (try? c.decodeIfPresent([String].self, forKey: .recentCommands)) ?? []
         gitCommitDraft = (try? c.decodeIfPresent(String.self, forKey: .gitCommitDraft)) ?? nil
         folds = (try? c.decodeIfPresent([String: [String: [FoldLines]]].self, forKey: .folds)) ?? [:]
+        terminalPendingKills = Array(((try? c.decodeIfPresent([UUID].self, forKey: .terminalPendingKills)) ?? []).prefix(Self.pendingKillLimit))
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -84,6 +92,7 @@ public struct UIState: Codable, Equatable, Sendable {
         try c.encodeIfPresent(lastSearch, forKey: .lastSearch)
         try c.encodeIfPresent(gitCommitDraft, forKey: .gitCommitDraft)
         if !folds.isEmpty { try c.encode(folds, forKey: .folds) }
+        if !terminalPendingKills.isEmpty { try c.encode(Array(terminalPendingKills.prefix(Self.pendingKillLimit)), forKey: .terminalPendingKills) }
     }
 }
 

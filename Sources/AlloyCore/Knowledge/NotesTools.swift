@@ -24,15 +24,18 @@ struct NotePath: Sendable, Equatable {
     /// `realpath` of the deepest existing ancestor of `path`, with the missing components appended. Nil when a
     /// component is a dangling symlink (it names something, so it cannot be treated as missing).
     static func realPath(_ path: String) -> String? {
+        // host-local: local twin: a remote project takes the host-aware variant (resolve/noteStamps/stamp(of:) with `host:`)
         var current = URL(fileURLWithPath: path).standardizedFileURL.path
         var tail: [String] = []
         while true {
+            // host-local: local twin of the host-aware resolve/stamp functions below; a remote project takes the host variant
             if let c = Darwin.realpath(current, nil) {
                 defer { free(c) }
                 let base = String(cString: c)
                 return tail.isEmpty ? base : (base == "/" ? "" : base) + "/" + tail.reversed().joined(separator: "/")
             }
             var st = stat()
+            // host-local: local twin: a remote project takes the host-aware variant (resolve/noteStamps/stamp(of:) with `host:`)
             if lstat(current, &st) == 0 { return nil }
             if current == "/" { return nil }
             tail.append((current as NSString).lastPathComponent)
@@ -48,7 +51,7 @@ struct NotePath: Sendable, Equatable {
 
     /// Resolves `raw` (absolute or relative to `root`) in a scope of only the own project.
     static func resolve(_ raw: String, root: URL) -> NotePath? {
-        resolve(raw, root: root, scope: KnowledgeScope(ownRoot: root.path))
+        resolve(raw, root: root, scope: KnowledgeScope(ownRoot: root.path, resolvesOnDisk: true))
     }
 
     /// Resolves `raw` (absolute or relative to the session's own `root`) before any disk access to the file itself.
@@ -58,12 +61,38 @@ struct NotePath: Sendable, Equatable {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !trimmed.contains("\0") else { return nil }
         let joined = trimmed.hasPrefix("/") ? trimmed : root.path + "/" + trimmed
+        // host-local: local twin: a remote project takes the host-aware variant (resolve/noteStamps/stamp(of:) with `host:`)
         let standard = URL(fileURLWithPath: joined).standardizedFileURL
+        // host-local: local twin: a remote project takes the host-aware variant (resolve/noteStamps/stamp(of:) with `host:`)
         guard let resolved = realPath(standard.path), let scoped = scope.key(forReal: resolved),
               let home = scope.root(ofKey: scoped) else { return nil }
         // The key a session's Read would have been indexed under (own project only).
-        let key = scoped.hasPrefix("/") ? scoped : (ProjectLedger.relativePath(standard.path, root: root) ?? scoped)
+        let key = scoped.hasPrefix("/") ? scoped : (ProjectLedger.relativePath(standard.path, root: root, resolvesOnDisk: true) ?? scoped)
+        // host-local: local twin: a remote project takes the host-aware variant (resolve with `host:`)
         return NotePath(relative: key, url: URL(fileURLWithPath: resolved), root: home, canonicalKey: scoped)
+    }
+}
+
+extension NotePath {
+    /// `resolve` for the host the project lives on. A local host resolves on this Mac's disk, exactly as `resolve` does; any
+    /// other asks the host for the real path, and the key a session's Read is indexed under is taken lexically.
+    static func resolve(_ raw: String, root: URL, scope: KnowledgeScope, host: any ProjectHost) async -> NotePath? {
+        guard host.id != .local else { return resolve(raw, root: root, scope: scope) }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains("\0") else { return nil }
+        let joined = trimmed.hasPrefix("/") ? trimmed : root.path + "/" + trimmed
+        let standard = URL.hostPath(joined).standardized
+        let resolved = await host.fs.realpath(standard).path
+        guard let scoped = scope.key(forReal: resolved), let home = scope.root(ofKey: scoped) else { return nil }
+        let base = root.standardized.path, prefix = base.hasSuffix("/") ? base : base + "/"
+        let lexical = standard.path.hasPrefix(prefix) && standard.path.count > prefix.count ? String(standard.path.dropFirst(prefix.count)) : nil
+        let key = scoped.hasPrefix("/") ? scoped : (lexical ?? scoped)
+        return NotePath(relative: key, url: URL.hostPath(resolved), root: home, canonicalKey: scoped)
+    }
+
+    /// `resolve` in a scope of only the own project.
+    static func resolve(_ raw: String, root: URL, host: any ProjectHost) async -> NotePath? {
+        await resolve(raw, root: root, scope: KnowledgeScope(ownRoot: root.path, resolvesOnDisk: host.id == .local), host: host)
     }
 }
 
@@ -103,6 +132,7 @@ enum NotesTools {
         let real = String(decoding: buf.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
         guard NotePath.isUnder(real, root: p.root) else { close(fd); return .outside }
         var st = stat()
+        // host-local: local twin of the host-aware resolve/stamp functions below; a remote project takes the host variant
         guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG, let stamp = FileStamp.read(descriptor: fd) else {
             close(fd); return .notRegular
         }
@@ -116,6 +146,35 @@ enum NotesTools {
         case .outside: return (nil, true)
         case .notRegular, .gone: return (nil, false)
         }
+    }
+
+    /// `stamp(of:)` on the host the project lives on. A local host stamps on this Mac's disk, off the calling thread; any
+    /// other asks the host (a regular file whose real path is under the root).
+    static func stamp(of p: NotePath, host: any ProjectHost) async -> (stamp: FileStamp?, outside: Bool) {
+        guard host.id != .local else { return await Task.detached { stamp(of: p) }.value }
+        let fs = host.fs
+        guard NotePath.isUnder(await fs.realpath(p.url).path, root: p.root) else { return (nil, true) }
+        guard await fs.kind(p.url) == .file else { return (nil, false) }
+        return (await fs.stamp(p.url), false)
+    }
+
+    /// `readServable(_:)` on the host the project lives on, with the same refusals.
+    static func readServable(_ p: NotePath, host: any ProjectHost) async -> Disk {
+        guard host.id != .local else { return await Task.detached { readServable(p) }.value }
+        let rel = p.relative, fs = host.fs
+        let tooBig = "\(rel) is larger than 1 MB, so notes_read does not serve it; read it with the Read tool."
+        guard NotePath.isUnder(await fs.realpath(p.url).path, root: p.root) else { return .outside(outsideText(rel)) }
+        switch await fs.kind(p.url) {
+        case .file: break
+        case .missing: return .refuse(notFresh(rel))
+        case .directory, .other: return .refuse("\(rel) is not a regular file, so notes_read does not serve it.")
+        }
+        guard let stamp = await fs.stamp(p.url) else { return .refuse(notFresh(rel)) }
+        if stamp.size > ReadIndex.servableLimit { return .refuse(tooBig) }
+        guard let bytes = try? await fs.readBytes(p.url, limit: ReadIndex.servableLimit) else { return .refuse(notFresh(rel)) }
+        guard await fs.stamp(p.url) == stamp else { return .refuse(notFresh(rel)) }
+        if bytes.prefix(8192).contains(0) { return .refuse("\(rel) is a binary file, so notes_read does not serve it.") }
+        return .text(bytes, stamp)
     }
 
     /// Reads the bytes and the stamp from one descriptor; refuses a file that changed while it was read.
@@ -134,8 +193,10 @@ enum NotesTools {
         if stamp.size > ReadIndex.servableLimit { return .refuse(tooBig) }
         // read(upToCount:) answers nil at once for an empty file.
         let data: Data
+        // host-local: local twin of the host-aware resolve/stamp functions below; a remote project takes the host variant
         do { data = try FileHandle(fileDescriptor: fd, closeOnDealloc: false).read(upToCount: ReadIndex.servableLimit + 1) ?? Data() }
         catch { return .refuse(notFresh(rel)) }
+        // host-local: local twin: a remote project takes the host-aware variant (resolve/noteStamps/stamp(of:) with `host:`)
         if FileStamp.read(descriptor: fd) != stamp { return .refuse(notFresh(rel)) }
         if data.prefix(8192).contains(0) { return .refuse("\(rel) is a binary file, so notes_read does not serve it.") }
         if data.count > ReadIndex.servableLimit { return .refuse(tooBig) }
@@ -238,6 +299,7 @@ struct NotesLookupTool: MCPTool {
 
     func call(_ arguments: JSONValue, caller: MCPCaller) async -> MCPToolResult {
         guard let ws = ref.workspace, let root = await ws.notesRoot(), let scope = await ws.refreshedScope() else { return NotesTools.closing }
+        let host = ws.host
         let path = arguments["path"]?.stringValue, topic = arguments["topic"]?.stringValue
         guard (path == nil) != (topic == nil) else {
             return MCPToolResult(text: "Pass exactly one of path or topic.", isError: true)
@@ -250,8 +312,8 @@ struct NotesLookupTool: MCPTool {
             guard let text = await ws.lookupTopic(name) else { return NotesTools.closing }
             return MCPToolResult(text: text)
         }
-        guard let path, let resolved = NotePath.resolve(path, root: root, scope: scope) else { return NotesTools.outside(path ?? "") }
-        let (stamp, escaped) = await Task.detached { NotesTools.stamp(of: resolved) }.value
+        guard let path, let resolved = await NotePath.resolve(path, root: root, scope: scope, host: host) else { return NotesTools.outside(path ?? "") }
+        let (stamp, escaped) = await NotesTools.stamp(of: resolved, host: host)
         if escaped { return NotesTools.outside(path) }
         guard let text = await ws.lookupFile(resolved.relative, key: resolved.key, stamp: stamp) else { return NotesTools.closing }
         return MCPToolResult(text: text)
@@ -283,10 +345,10 @@ struct NotesReadTool: MCPTool {
         if let start, start < 1 { return MCPToolResult(text: "startLine must be at least 1.", isError: true) }
         if let start, let end, end < start { return MCPToolResult(text: "endLine is before startLine.", isError: true) }
         if let end, end < 1 { return MCPToolResult(text: "endLine must be at least 1.", isError: true) }
-        guard let resolved = NotePath.resolve(path, root: root, scope: scope) else { return NotesTools.outside(path) }
+        guard let resolved = await NotePath.resolve(path, root: root, scope: scope, host: ws.host) else { return NotesTools.outside(path) }
         let rel = resolved.relative
 
-        let disk = await Task.detached { NotesTools.readServable(resolved) }.value
+        let disk = await NotesTools.readServable(resolved, host: ws.host)
         switch disk {
         case .refuse(let text): return MCPToolResult(text: text)
         case .outside(let text): return MCPToolResult(text: text, isError: true)
@@ -333,8 +395,8 @@ struct NotesWriteTool: MCPTool {
             }
             subject = .topic(name); stamp = nil; label = "topic \"\(name)\""
         } else {
-            guard let path, let resolved = NotePath.resolve(path, root: root, scope: scope) else { return NotesTools.outside(path ?? "") }
-            let (found, escaped) = await Task.detached { NotesTools.stamp(of: resolved) }.value
+            guard let path, let resolved = await NotePath.resolve(path, root: root, scope: scope, host: ws.host) else { return NotesTools.outside(path ?? "") }
+            let (found, escaped) = await NotesTools.stamp(of: resolved, host: ws.host)
             if escaped { return NotesTools.outside(path) }
             guard let found else {
                 return MCPToolResult(text: "\(AlreadyRead.oneLine(scope.display(resolved.relative))) does not exist or is not a file.", isError: true)
@@ -456,7 +518,12 @@ extension Workspace {
             self.noteCheckQueued = false
             self.noteCheckRuns += 1
             // Notes are keyed by the real path, so typed paths are resolved off the main actor.
-            let found = await Task.detached { Self.noteStamps(of: batch, scope: scope, noted: noted) }.value
+            let found: [String: FileStamp?]
+            if self.host.id == .local {
+                found = await Task.detached { Self.noteStamps(of: batch, scope: scope, noted: noted) }.value
+            } else {
+                found = await Self.noteStamps(of: batch, scope: scope, noted: noted, host: self.host)
+            }
             for (key, stamp) in found where self.notes.paths.contains(key) { self.reconcileNotes(key, stamp: stamp) }
         }
     }
@@ -469,7 +536,25 @@ extension Workspace {
         var out: [String: FileStamp?] = [:]
         for path in paths {
             let key = canonicalKey(of: path, scope: scope, directories: &directories)
+            // host-local: local twin of the host-aware resolve/stamp functions below; a remote project takes the host variant
             if out[key] == nil, noted.contains(key) { out[key] = FileStamp.read(scope.absolute(key)) }
+        }
+        return out
+    }
+
+    /// `noteStamps` through the host: a folder is resolved once for all its files, and only a file with a note is stamped. A
+    /// note on a file reached through a link in its own name is not found here (the host resolves folders, not files).
+    nonisolated static func noteStamps(of paths: Set<String>, scope: KnowledgeScope, noted: Set<String>,
+                                       host: any ProjectHost) async -> [String: FileStamp?] {
+        var directories: [String: String] = [:]
+        var out: [String: FileStamp?] = [:]
+        for path in paths {
+            let absolute = URL.hostPath(scope.absolute(path)).standardized(for: host)
+            let folder = absolute.deletingLastPathComponent()
+            if directories[folder.path] == nil { directories[folder.path] = await host.fs.realpath(folder).path }
+            guard let real = directories[folder.path],
+                  let key = scope.key(forReal: (real == "/" ? "" : real) + "/" + absolute.lastPathComponent) else { continue }
+            if out[key] == nil, noted.contains(key) { out[key] = .some(await host.fs.stamp(URL.hostPath(scope.absolute(key)))) }
         }
         return out
     }
@@ -477,14 +562,17 @@ extension Workspace {
     /// `canonicalReadKey` for a file that is not a symlink, using `directories` (path to real path) for its folder.
     /// A symlink or an unresolvable folder takes the full `realpath` route.
     private nonisolated static func canonicalKey(of path: String, scope: KnowledgeScope, directories: inout [String: String?]) -> String {
+        // host-local: local twin: a remote project takes the host-aware variant (resolve/noteStamps/stamp(of:) with `host:`)
         let absolute = URL(fileURLWithPath: scope.absolute(path)).standardizedFileURL.path
         let folder = (absolute as NSString).deletingLastPathComponent, name = (absolute as NSString).lastPathComponent
         var info = stat()
+        // host-local: local twin: a remote project takes the host-aware variant (resolve/noteStamps/stamp(of:) with `host:`)
         if lstat(absolute, &info) == 0 {
             guard (info.st_mode & S_IFMT) != S_IFLNK else { return canonicalReadKey(path, scope: scope) }
         } else if errno != ENOENT {
             return canonicalReadKey(path, scope: scope)
         }
+        // host-local: local twin of the host-aware resolve/stamp functions below; a remote project takes the host variant
         if directories[folder] == nil { directories[folder] = .some(NotePath.realPath(folder)) }
         guard let real = directories[folder] ?? nil else { return canonicalReadKey(path, scope: scope) }
         return scope.key(forReal: (real == "/" ? "" : real) + "/" + name) ?? path

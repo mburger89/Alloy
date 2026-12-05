@@ -20,7 +20,7 @@ public struct SearchLimits: Sendable, Equatable {
     public init() {}
 }
 
-public struct SearchFileResult: Sendable, Equatable {
+public struct SearchFileResult: Sendable, Equatable, Codable {
     /// Position among the paths that passed the include/exclude filter; results arrive in increasing order.
     public var index: Int
     public var path: String
@@ -33,7 +33,7 @@ public struct SearchFileResult: Sendable, Equatable {
     }
 }
 
-public struct SearchSummaryFacts: Sendable, Equatable {
+public struct SearchSummaryFacts: Sendable, Equatable, Codable {
     public var totalMatches = 0
     public var totalFiles = 0
     public var cappedMatches = false
@@ -47,7 +47,7 @@ public struct SearchSummaryFacts: Sendable, Equatable {
     public init() {}
 }
 
-public struct SearchBatch: Sendable {
+public struct SearchBatch: Sendable, Codable {
     public var files: [SearchFileResult]
     /// Set on the last batch only.
     public var finished: SearchSummaryFacts?
@@ -60,11 +60,13 @@ public struct SearchBatch: Sendable {
 /// Streams project search results over a list of relative paths. UI-free: the model drives it.
 public actor SearchEngine {
     private let root: URL
+    private let fs: any HostFileSystem
     private let limits: SearchLimits
     private var gate: (@Sendable (String) async -> Void)?
 
-    public init(root: URL, limits: SearchLimits = SearchLimits()) {
+    public init(root: URL, fs: any HostFileSystem, limits: SearchLimits = SearchLimits()) {
         self.root = root
+        self.fs = fs
         self.limits = limits
     }
 
@@ -76,7 +78,7 @@ public actor SearchEngine {
     /// (callers validate with `SearchQuery.compile()` first to show the message). Cancelling the consumer stops the scan.
     public func run(_ query: SearchQuery, paths: [String], indexTruncated: Bool, overlays: [String: CodeSnapshot],
                     extraExclude: [String], maxResults: Int) -> AsyncStream<SearchBatch> {
-        let root = root, limits = limits, gate = gate
+        let root = root, fs = fs, limits = limits, gate = gate
         return AsyncStream(bufferingPolicy: .unbounded) { continuation in
             var empty = SearchSummaryFacts()
             empty.indexTruncated = indexTruncated
@@ -88,7 +90,7 @@ public actor SearchEngine {
             let filter = GlobFilter(include: query.include, exclude: query.exclude, extraExclude: extraExclude)
             let task = Task.detached(priority: .userInitiated) {
                 let selected = paths.filter { filter.allows($0) }
-                await Self.produce(matcher: matcher, regex: matcher.isRegex, paths: selected, root: root, overlays: overlays,
+                await Self.produce(matcher: matcher, regex: matcher.isRegex, paths: selected, root: root, fs: fs, overlays: overlays,
                                    limits: limits, maxResults: maxResults, indexTruncated: indexTruncated, gate: gate,
                                    continuation: continuation)
                 continuation.finish()
@@ -113,7 +115,7 @@ public actor SearchEngine {
         var sawOnlyEmpty = false
     }
 
-    private static func produce(matcher: SearchMatcher, regex: Bool, paths: [String], root: URL,
+    private static func produce(matcher: SearchMatcher, regex: Bool, paths: [String], root: URL, fs: any HostFileSystem,
                                 overlays: [String: CodeSnapshot], limits: SearchLimits, maxResults: Int,
                                 indexTruncated: Bool, gate: (@Sendable (String) async -> Void)?,
                                 continuation: AsyncStream<SearchBatch>.Continuation) async {
@@ -145,7 +147,7 @@ public actor SearchEngine {
                     next += 1
                     inFlight += 1
                     group.addTask {
-                        .file(await Self.scanFile(index: i, path: path, matcher: matcher, regex: regex, root: root,
+                        .file(await Self.scanFile(index: i, path: path, matcher: matcher, regex: regex, root: root, fs: fs,
                                                   overlay: overlays[path], limits: limits, gate: gate, large: large))
                     }
                 }
@@ -207,7 +209,7 @@ public actor SearchEngine {
 
     // MARK: One file
 
-    private static func scanFile(index: Int, path: String, matcher: SearchMatcher, regex: Bool, root: URL,
+    private static func scanFile(index: Int, path: String, matcher: SearchMatcher, regex: Bool, root: URL, fs: any HostFileSystem,
                                  overlay: CodeSnapshot?, limits: SearchLimits,
                                  gate: (@Sendable (String) async -> Void)?, large: AsyncSemaphore) async -> FileOutcome {
         var out = FileOutcome(index: index, path: path)
@@ -219,18 +221,17 @@ public actor SearchEngine {
         if let overlay {
             bytes = overlay.utf8(in: 0..<overlay.utf8Count)
         } else {
-            let url = root.appendingPathComponent(path)
-            guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
-                  let size = (attrs[.size] as? NSNumber)?.intValue else { out.skipped = true; return out }
+            let url = root.appendingHostPath(path)
+            guard let size = await fs.lstamp(url)?.size else { out.skipped = true; return out }
             if size > limits.maxFileBytes { out.skipped = true; return out }
             let isLarge = size > limits.largeFileBytes
             if isLarge { await large.acquire() }
             defer { if isLarge { Task { await large.release() } } }
             if Task.isCancelled { return out }
-            guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { out.skipped = true; return out }
-            if data.count > limits.maxFileBytes { out.skipped = true; return out }
+            // nil: not a regular file (a fifo is never opened for reading), too large, or unreadable.
+            guard let data = try? await fs.readBytes(url, limit: limits.maxFileBytes) else { out.skipped = true; return out }
             if data.prefix(limits.binaryProbe).contains(0) { out.skipped = true; return out }
-            bytes = [UInt8](data)
+            bytes = data
         }
 
         let result = matcher.scan(bytes, regexBudget: regex ? limits.regexBudget : nil, shouldStop: { Task.isCancelled })

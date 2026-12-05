@@ -1,6 +1,6 @@
 import Foundation
 
-public enum NoticeKind: String, Sendable { case compacted, interrupted, exited, error, warning, modelChanged, commandOutput, modeChanged, reset, history }
+public enum NoticeKind: String, Sendable, Codable { case compacted, interrupted, exited, error, warning, modelChanged, commandOutput, modeChanged, reset, history }
 
 public struct ToolBlock: Sendable, Equatable {
     public enum Status: Sendable, Equatable { case running, succeeded, failed, denied, interrupted }
@@ -437,6 +437,26 @@ public struct Transcript: Sendable, Equatable {
         return nil
     }
 
+    /// Marks every pending prompt whose request id is not in `keep` (and that `isKept` does not keep) cancelled (the agent no longer waits on
+    /// it: another Mac answered it). Returns the ids it cancelled.
+    @discardableResult
+    public mutating func cancelPendingPrompts(except keep: Set<String>, isKept: (String) -> Bool = { _ in false }) -> [String] {
+        var cancelled: [String] = []
+        func drops(_ id: String) -> Bool { !keep.contains(id) && !isKept(id) }
+        for i in blocks.indices {
+            switch blocks[i] {
+            case .permission(var p) where p.state == .pending && drops(p.requestID):
+                p.state = .cancelled; blocks[i] = .permission(p); cancelled.append(p.requestID)
+            case .question(var q) where q.state == .pending && drops(q.requestID):
+                q.state = .cancelled; blocks[i] = .question(q); cancelled.append(q.requestID)
+            case .plan(var p) where p.state == .pending && drops(p.requestID):
+                p.state = .cancelled; blocks[i] = .plan(p); cancelled.append(p.requestID)
+            default: break
+            }
+        }
+        return cancelled
+    }
+
     private mutating func cancelPendingPrompts() {
         for i in blocks.indices {
             switch blocks[i] {
@@ -579,6 +599,11 @@ public struct Transcript: Sendable, Equatable {
     private var idIndex: [String: Int] = [:]
 
     private func indexOf(_ id: String) -> Int? { idIndex[id] }
+
+    /// Whether the chat shows the message sent with `uuid` (a user bubble, or a message between sessions).
+    public func contains(id uuid: UUID) -> Bool {
+        idIndex[uuid.uuidString] != nil || idIndex["session-message-\(uuid.uuidString)"] != nil
+    }
 
     private mutating func push(_ block: ChatBlock) {
         idIndex[block.id] = blocks.count

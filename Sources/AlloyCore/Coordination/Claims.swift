@@ -25,7 +25,7 @@ public struct Claim: Codable, Sendable, Equatable, Identifiable {
 }
 
 extension Workspace {
-    var claimsURL: URL { storeDirectory.appendingPathComponent("claims.json") }
+    var claimsURL: URL { storeDirectory.appendingHostPath("claims.json") }
 
     /// Claims that have not expired. Drops the expired ones as a side effect.
     func activeClaims() -> [Claim] {
@@ -98,18 +98,18 @@ extension Workspace {
 
     /// Writes `claims.json` off the main actor, chained and coalesced like `persistNotes`.
     func persistClaims() {
+        guard storeWritable(claimsURL) else { return }
         claimsSnapshot = claims
         guard !claimsWriteQueued else { return }
         claimsWriteQueued = true
-        let url = claimsURL, previous = claimsWrite
+        let url = claimsURL, previous = claimsWrite, host = host, epoch = remoteEpoch
         claimsWrite = Task.detached { [weak self] in
             await previous?.value
             guard let snapshot = await self?.takeClaimsSnapshot() else { return }
             do {
-                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try JSONEncoder().encode(snapshot).write(to: url, options: .atomic)
+                try await Self.writeStoreFile(JSONEncoder().encode(snapshot), to: url, host: host)
             } catch {
-                await self?.report("Could not save claims: \(error.localizedDescription)")
+                await self?.storeWriteFailed(error, epoch: epoch, "Could not save claims: \(error.localizedDescription)")
             }
         }
     }

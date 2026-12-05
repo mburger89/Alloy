@@ -21,6 +21,12 @@ public final class CommandCenter {
     /// File > Save As…'s dialog: the file name to propose and the folder to start in; nil for Cancel or an error. The entry
     /// point sets the system save dialog; tests set a stub.
     public var chooseSaveURL: @MainActor (_ name: String, _ directory: URL) async -> URL? = { _, _ in nil }
+    /// Save As… and the first save of an Untitled tab in a remote window: the server-side picker (`RemoteSavePanelController`),
+    /// never `chooseSaveURL`, whose panel browses this Mac. Nil for Cancel. The entry point sets it; tests set a stub.
+    public var chooseRemoteSaveTarget: @MainActor (RemoteSaveRequest) async -> RemoteSaveTarget? = { _ in nil }
+    /// File > Open… in a remote window: the server-side picker (`RemoteSavePanelController`, open mode), never `chooseFiles`,
+    /// whose panel browses this Mac. The file's path on the server; nil for Cancel. The entry point sets it; tests set a stub.
+    public var chooseRemoteOpenURL: @MainActor (RemoteSaveRequest) async -> URL? = { _ in nil }
     /// Closes the key window as its close button does (File > Close Window). Set by the entry point.
     public var closeKeyWindow: @MainActor () -> Void = {}
     /// Whether the project window is the key window. ⌘W (Close Tab) closes the key window instead of a tab when it is not,
@@ -29,6 +35,10 @@ public final class CommandCenter {
     /// The app's standard menu items and their keys (`App.standardMenuShortcuts()`), set by the entry point; read only
     /// when the Keyboard settings classify a clash.
     public var standardMenuClaims: @MainActor () -> [ClaimedShortcut] = { [] }
+
+    /// The window's remote project (its connection, banner and Stop Server), set by the entry point before the window
+    /// shows the workspace; nil in a local window.
+    public var remote: RemoteWindow?
 
     /// The plugin system (set by the entry point before `bind`). Not observable; nothing in a view body reads it.
     public var plugins: PluginCoordinator? { didSet { plugins?.center = self } }

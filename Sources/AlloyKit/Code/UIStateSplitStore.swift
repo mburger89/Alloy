@@ -25,6 +25,8 @@ extension Workspace {
     /// The "+" button, the title pill and ⌘N: a new session named after the count, selected.
     /// Without a backend (⌘N, the empty-state button) the default agent runs it, else Claude.
     func startNewSession(backend: SessionBackend? = nil) {
+        // A remote project whose host runs no agents has none; its buttons say so.
+        guard !remoteAgentsOff else { return }
         let n = sessions.count + 1
         let backend = backend ?? defaultBackend
         if backend == .claude {
