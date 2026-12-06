@@ -127,6 +127,27 @@ import Testing
         #expect(tools(t).first?.editIDs == [id])
     }
 
+    @Test func absolutePathsOutsideTheProjectShortenToTheLastTwoParts() {
+        var t = Transcript(projectRoot: URL(fileURLWithPath: "/proj"))
+        t.apply(.assistantBlock(messageID: "m", block: .toolUse(id: "a", name: "Read", input: .object(["file_path": .string("/home/me/.config/tool/deep/settings.json")]))))
+        t.apply(.assistantBlock(messageID: "m", block: .toolUse(id: "b", name: "Edit", input: .object(["file_path": .string("/proj/Sources/a.swift")]))))
+        t.apply(.assistantBlock(messageID: "m", block: .toolUse(id: "c", name: "Grep", input: .object(["pattern": .string("x"), "path": .string("/home/me/a/b/c")]))))
+        let summaries = tools(t).map(\.summary)
+        #expect(summaries == ["\u{2026}/deep/settings.json", "Sources/a.swift", "x in \u{2026}/b/c"])
+        #expect(ToolSummary.displayPath("/etc/hosts", root: URL(fileURLWithPath: "/proj")) == "/etc/hosts")
+    }
+
+    @Test func approvalCardKeepsTheFullOutsidePath() {
+        var t = Transcript(projectRoot: URL(fileURLWithPath: "/proj"))
+        t.apply(.controlRequest(ControlRequest(requestID: "r1", kind: .canUseTool(
+            toolName: "Write", input: .object(["file_path": .string("/home/me/.zshrc"), "content": .string("x")]),
+            description: nil, toolUseID: "w1", suggestions: []))))
+        t.apply(.controlRequest(ControlRequest(requestID: "r2", kind: .canUseTool(
+            toolName: "Write", input: .object(["file_path": .string("/etc/app/conf.d/config")]),
+            description: nil, toolUseID: "w2", suggestions: []))))
+        #expect(permissions(t).map(\.summary) == ["/home/me/.zshrc", "/etc/app/conf.d/config"])
+    }
+
     @Test func classifyTable() {
         let table: [(String, ToolKind)] = [
             ("Read", .read), ("NotebookRead", .read), ("Grep", .search), ("Glob", .search), ("LS", .search),
@@ -286,6 +307,53 @@ import Testing
         t.apply(.userEcho(text: "<command-name>/cost</command-name>\n<command-args></command-args>", imageCount: 0, uuid: nil, isReplay: false))
         t.apply(.userEcho(text: "<local-command-stdout></local-command-stdout>", imageCount: 0, uuid: nil, isReplay: false))
         #expect(notices(t, .commandOutput) == ["Compacted", "/cost"])
+    }
+
+    /// The shape the CLI sends: the summary is a full sentence, there is no exit-code tag, a Monitor event has no status.
+    private static func taskNotification(status: String?, summary: String, banner: String = "") -> String {
+        banner + "<task-notification><task-id>b1x</task-id><tool-use-id>toolu_1</tool-use-id>"
+            + "<output-file>/home/me/tasks/b1x.output</output-file>"
+            + (status.map { "<status>\($0)</status>" } ?? "") + "<summary>\(summary)</summary></task-notification>"
+    }
+
+    @Test func taskNotificationBecomesOneMutedLineLiveAndInHistory() {
+        func userLine(_ text: String) -> Data {
+            let obj: [String: Any] = ["type": "user", "message": ["role": "user", "content": text], "session_id": "s",
+                                      "parent_tool_use_id": NSNull(), "uuid": UUID().uuidString, "isReplay": true]
+            return (try? JSONSerialization.data(withJSONObject: obj)) ?? Data()
+        }
+        let done = "Background command &quot;sleep 30; date&quot; completed (exit code 0)"
+        // History: the way a saved transcript loads.
+        var history = Transcript(projectRoot: Self.proj)
+        let file = userLine(Self.taskNotification(status: "completed", summary: done))
+        for m in TranscriptFile.messages(from: file).messages { history.apply(m) }
+        #expect(notices(history, .backgroundTask) == ["Background command \"sleep 30; date\" completed (exit code 0)"])
+        #expect(!history.blocks.contains { if case .user = $0 { true } else { false } }, "\(history.blocks)")
+        // Live stream.
+        var live = Transcript(projectRoot: Self.proj)
+        func echo(_ text: String) { live.apply(.userEcho(text: text, imageCount: 0, uuid: nil, isReplay: false)) }
+        echo(Self.taskNotification(status: "failed", summary: "Background command &quot;make&quot; failed with exit code 2"))
+        echo(Self.taskNotification(status: "stopped", summary: "Background command &quot;tail -f x&quot; ended"))
+        echo(Self.taskNotification(status: "completed", summary: "Agent &quot;review&quot; finished: a &lt; b &amp;&amp; c"))
+        echo(Self.taskNotification(status: nil, summary: "Monitor event: &quot;build&quot; line matched"))
+        echo(Self.taskNotification(status: "completed", summary: "Background command &quot;x&quot; completed (exit code 0)",
+                                   banner: "[SYSTEM NOTIFICATION - NOT USER INPUT]\n"))
+        #expect(notices(live, .backgroundTask) == [
+            "Background command \"make\" failed with exit code 2",
+            "Background command \"tail -f x\" ended (stopped)",
+            "Agent \"review\" finished: a < b && c",
+            "Monitor event: \"build\" line matched",
+            "Background command \"x\" completed (exit code 0)"])
+        #expect(!live.blocks.contains { if case .user = $0 { true } else { false } }, "\(live.blocks)")
+        for text in notices(live, .backgroundTask) { #expect(!text.contains("/home/me")) }
+    }
+
+    @Test func malformedOrUnknownTaskNotificationKeepsTheBubble() {
+        var t = Transcript(projectRoot: Self.proj)
+        t.apply(.userEcho(text: "<task-notification><status>completed</status>", imageCount: 0, uuid: nil, isReplay: false))
+        t.apply(.userEcho(text: "<other-notification><summary>x</summary></other-notification>", imageCount: 0, uuid: nil, isReplay: false))
+        let users = t.blocks.filter { if case .user = $0 { true } else { false } }
+        #expect(users.count == 2)
     }
 
     @Test func emptyToolUseIDsGetUniqueFallbackIDs() {

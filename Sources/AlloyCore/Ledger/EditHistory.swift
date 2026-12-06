@@ -348,6 +348,41 @@ struct EditHistory: Codable, Equatable, Sendable {
     /// The text before live edits: baseline and kept insertions, with live edits' tombstones shown.
     func oldViewFragments() -> [Fragment] { fragments.filter(inOldView) }
 
+    /// Whether the visible text differs from the old view. Allocates no text: an O(fragments) length check settles
+    /// most cases (typing changes the length), and only equal-length views are compared, byte by byte, stopping at
+    /// the first difference.
+    func differsFromOldView() -> Bool {
+        var oldLength = 0, newLength = 0
+        for f in fragments {
+            if inOldView(f) { oldLength += f.length }
+            if isVisible(f) { newLength += f.length }
+        }
+        if oldLength != newLength { return true }
+        let old = fragments.filter(inOldView).map { Array($0.text.utf8) }, new = fragments.filter(isVisible).map { Array($0.text.utf8) }
+        return !Self.sameBytes(old, new)
+    }
+
+    /// Whether two lists of byte chunks hold the same bytes in order, comparing chunk against chunk.
+    private static func sameBytes(_ a: [[UInt8]], _ b: [[UInt8]]) -> Bool {
+        var i = 0, j = 0, ai = 0, bj = 0
+        while i < a.count, j < b.count {
+            let n = min(a[i].count - ai, b[j].count - bj)
+            if n > 0 {
+                let same = a[i].withUnsafeBufferPointer { x in
+                    b[j].withUnsafeBufferPointer { y in
+                        guard let xp = x.baseAddress, let yp = y.baseAddress else { return false }
+                        return memcmp(xp + ai, yp + bj, n) == 0
+                    }
+                }
+                if !same { return false }
+            }
+            ai += n; bj += n
+            if ai == a[i].count { i += 1; ai = 0 }
+            if bj == b[j].count { j += 1; bj = 0 }
+        }
+        return true
+    }
+
     private func inOldView(_ f: Fragment) -> Bool { f.id.edit.map { metas[$0]?.state == .kept } ?? true }
 
     /// Per line of the old view (`old == true`) or the visible text, the index in `fragments` of the

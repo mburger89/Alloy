@@ -209,6 +209,8 @@ struct GroupTabStrip: Component {
                     Button("Split Down") { select(path); workspace.splitFocused(.vertical) }
                     Button("Close Tab") { workspace.requestClose(path, in: pane) }
                 }
+                // Last: it wraps the strip. The bar is `.clear`, so only the "More tabs" menu shows, and MetalUI fades the clipped tabs by alpha into the glass behind.
+                .tabOverflowIndicator(.visible)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("code-group-tabs-\(groupID)")

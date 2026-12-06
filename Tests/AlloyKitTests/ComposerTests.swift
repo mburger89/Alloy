@@ -191,7 +191,8 @@ import Testing
         window.tick()
         try window.chooseMenuItem(accessibilityIdentifier: "effort-choice-high")
         try await pollSent(rig, window) { $0.contains { if case .control(_, .setEffort("high")) = $0 { true } else { false } } }
-        #expect(ComposerView.effortLabel(nil) == "Effort" && ComposerView.effortLabel("xhigh") == "Extra high")
+        #expect(ComposerView.effortLabel(nil) == "Effort" && ComposerView.effortLabel("xhigh") == "Effort: Extra high")
+        #expect(ComposerView.effortLabel("high") == "Effort: High")
         _ = session
     }
 

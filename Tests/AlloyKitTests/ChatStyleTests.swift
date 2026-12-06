@@ -53,6 +53,69 @@ import Testing
         try await window.runUntil { (try? window.element(label: "file body text")) == nil }
     }
 
+    @Test func backgroundShellCardSaysSo() {
+        var tool = ToolBlock(toolUseID: "s", name: "Bash", kind: .shell, summary: "", status: .succeeded,
+                             input: .object(["command": .string("sleep 30; date"), "run_in_background": .bool(true)]),
+                             startedAt: Date(timeIntervalSince1970: 0), endedAt: Date(timeIntervalSince1970: 0.1),
+                             result: .object(["stdout": .string(""), "stderr": .string("")]))
+        #expect(ToolBodies.trailing(for: tool) == "Started in background")
+        tool.input = .object(["command": .string("sleep 30; date")])
+        #expect(ToolBodies.trailing(for: tool) == "0.1 s")
+    }
+
+    @Test func acpRowShortenedPathCarriesTheFullPath() {
+        let tool = ToolBlock(toolUseID: "a", name: "Edit", kind: .edit, summary: "\u{2026}/b/c.txt", status: .succeeded,
+                             input: .object(["acpKind": .string("edit"), "acpSummary": .string("\u{2026}/b/c.txt"), "path": .string("/home/me/a/b/c.txt")]))
+        #expect(ToolBodies.fullPath(tool) == "/home/me/a/b/c.txt")
+    }
+
+    @Test func longNoticesWrapInFullInsteadOfTruncating() async throws {
+        let rig = Rig()
+        let session = await rig.workspace.newSession(name: "A")
+        let long = "Claude exited (status 1): " + String(repeating: "something went wrong here, ", count: 12) + "END"
+        await rig.transports[0].emit(.notice(kind: .exited, text: long))
+        try await settle { session.transcript.blocks.contains { if case .notice = $0 { true } else { false } } }
+        let window = try alloyWindow(rig.workspace)
+        let id = try #require(session.transcript.blocks.compactMap { b -> String? in if case .notice(let i, .exited, _) = b { i.uuidString } else { nil } }.first)
+        try await window.runUntil { (try? window.element(identifier: "block-header-\(id)")) != nil }
+        let header = try window.element(identifier: "block-header-\(id)")
+        #expect(header.frame.size.height > Pixels(40), "a long notice wraps: \(header.frame)")
+    }
+
+    @Test func taskNotificationRowIsOneMutedLineWithoutACommandOutputCard() async throws {
+        let rig = Rig()
+        let session = await rig.workspace.newSession(name: "A")
+        let text = "<task-notification><status>completed</status><summary>Background command &quot;a_b *c*&quot; completed (exit code 0)</summary></task-notification>"
+        await rig.transports[0].emit(.userEcho(text: text, imageCount: 0, uuid: nil, isReplay: false))
+        try await settle { session.transcript.blocks.contains { if case .notice = $0 { true } else { false } } }
+        let window = try alloyWindow(rig.workspace)
+        let id = try #require(session.transcript.blocks.compactMap { b -> String? in if case .notice(let i, .backgroundTask, _) = b { i.uuidString } else { nil } }.first)
+        try await window.runUntil { (try? window.element(identifier: "block-header-\(id)")) != nil }
+        let header = try window.element(identifier: "block-header-\(id)")
+        #expect(header.frame.size.height < Pixels(30), "\(header.frame)")
+        #expect((try? window.element(label: "Command output")) == nil)
+    }
+
+    @Test func longPathOutsideTheProjectStaysOneLineWithTheFullPathInATooltip() async throws {
+        let rig = Rig()
+        let session = await rig.workspace.newSession(name: "A")
+        let path = "/home/me/very/long/directory/chain/that/would/wrap/across/many/lines/in/a/narrow/transcript/settings.json"
+        await rig.transports[0].emit(.assistantBlock(messageID: "m1", block: .toolUse(id: "r1", name: "Read", input: .object(["file_path": .string(path)]))))
+        try await settle { session.transcript.blocks.contains { if case .tool = $0 { true } else { false } } }
+        guard case .tool(let tool) = session.transcript.blocks[0] else { Issue.record("no tool"); return }
+        #expect(tool.summary == "\u{2026}/transcript/settings.json")
+        #expect(ToolBodies.fullPath(tool) == path)
+        let window = try alloyWindow(rig.workspace)
+        try await window.runUntil { (try? window.element(identifier: "block-header-r1")) != nil }
+        let header = try window.element(identifier: "block-header-r1")
+        #expect(header.frame.size.height < Pixels(30), "\(header.frame)")
+        let before = window.allGlyphs.count
+        window.hover(at: Point(x: header.frame.origin.x + 40, y: header.frame.origin.y + header.frame.size.height / 2))
+        window.advance(by: 1.5)
+        window.tick(); await Task.yield()
+        #expect(window.allGlyphs.count >= before + 10, "the full path tooltip is drawn")
+    }
+
     @Test func transcriptFollowsBottom() async throws {
         let rig = Rig()
         let session = await rig.workspace.newSession(name: "A")

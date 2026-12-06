@@ -146,6 +146,9 @@ import Testing
         await pump(window)
         let b = try focusedPane(rig)
         #expect(a != b)
+        // A split hands the keyboard to the new pane. These tests start with it elsewhere (the editor) and `a` as the
+        // layout's focused pane, so they drive the focus changes themselves.
+        try await clickEditor(rig, window)
         store.focusPane(a)
         await pump(window)
         return (rig, window, store, a, b)
@@ -207,16 +210,18 @@ import Testing
     }
 
     @Test func splittingTheFocusedPaneLeavesHasFocusMatchingTheKeyboard() async throws {
-        let (rig, window, store, _, b) = try await splitWindow()
-        try window.click(window.element(identifier: "terminal-pane-\(b.uuidString)"))
+        let (rig, window, store, spawner) = try await shellWindow()
+        let a = try focusedPane(rig)
+        try window.click(window.element(identifier: "terminal-pane-\(a.uuidString)"))
         await pump(window)
         store.splitActive(axis: .vertical)
-        await pump(window, 6)
-        // Whatever holds the keyboard, `hasFocus` agrees: true only while a terminal pane has it.
-        let focusedID = try? window.focusedElement?.identifier
-        let paneIDs = rig.workspace.terminalLayout.active?.tree.paneIDs ?? []
-        let terminalHasKeys = paneIDs.contains { focusedID == "terminal-pane-\($0.uuidString)" }
-        #expect(store.hasFocus == terminalHasKeys, "hasFocus=\(store.hasFocus) focused=\(String(describing: focusedID))")
+        await pump(window, 15)
+        let before = spawner.spawned.reduce(0) { $0 + $1.written.count }
+        window.typeText("k")
+        await pump(window)
+        // Whatever holds the keyboard, `hasFocus` agrees: true only while a terminal pane has it (the key reached a shell).
+        let terminalHasKeys = spawner.spawned.reduce(0) { $0 + $1.written.count } > before
+        #expect(store.hasFocus == terminalHasKeys, "hasFocus=\(store.hasFocus) keyReachedAShell=\(terminalHasKeys)")
         withExtendedLifetime(rig) {}
     }
 
@@ -265,6 +270,75 @@ import Testing
         for _ in 0..<10 { window.tick() }
         #expect(window.frameWork.allSatisfy { $0.elementRequests == 0 }, "\(window.frameWork.map(\.elementRequests))")
         #expect(store.hasFocus)
+        withExtendedLifetime(rig) {}
+    }
+
+    // MARK: UX pass X1 (2026-12-05)
+
+    private func spawnedPtys(_ spawner: ScriptedPtySpawner, _ n: Int, _ window: TestWindow) async -> [ScriptedPty] {
+        for _ in 0..<40 where spawner.spawned.count < n { await pump(window, 1) }
+        return spawner.spawned
+    }
+
+    /// #3: a split gives the new pane the keyboard (hasFocus) and the next keystrokes reach its shell.
+    @Test func splitPaneTakesKeyboardFocusAndReceivesKeys() async throws {
+        let (rig, window, store, spawner) = try await shellWindow()
+        let a = try focusedPane(rig)
+        try window.click(window.element(identifier: "terminal-pane-\(a.uuidString)"))
+        await pump(window)
+        store.splitActive(axis: .horizontal)
+        await pump(window, 15)
+        let b = try focusedPane(rig)
+        #expect(a != b)
+        #expect(store.hasFocus, "the new pane holds the keyboard")
+        let ptys = await spawnedPtys(spawner, 2, window)
+        #expect(ptys.count == 2)
+        window.typeText("q")
+        await pump(window)
+        #expect(ptys.last?.written.contains(UInt8(ascii: "q")) == true, "the new pane's shell got the key")
+        #expect(ptys.first?.written.contains(UInt8(ascii: "q")) != true)
+        withExtendedLifetime(rig) {}
+    }
+
+    /// #1: ⌘W in a split closes only the focused pane; the sibling's shell lives and takes focus.
+    @Test func commandWInASplitClosesOnlyTheFocusedPane() async throws {
+        let (rig, window, store, spawner) = try await shellWindow()
+        let a = try focusedPane(rig)
+        store.splitActive(axis: .horizontal)
+        await pump(window, 15)
+        let ptys = await spawnedPtys(spawner, 2, window)
+        #expect(ptys.count == 2)
+        store.hasFocus = true
+        testCenter(for: rig.workspace).registry.run(id: "tab.close")
+        await pump(window, 15)
+        #expect(rig.workspace.terminalLayout.tabs.count == 1, "the tab stays")
+        #expect(rig.workspace.terminalLayout.active?.tree.paneIDs == [a])
+        #expect(try focusedPane(rig) == a)
+        #expect(!ptys[1].signals.isEmpty || ptys[1].closed, "the closed pane's shell was ended")
+        #expect(ptys[0].signals.isEmpty && !ptys[0].closed, "the sibling shell is alive")
+        #expect(store.hasFocus, "focus moved to the sibling")
+        // The last pane closes the tab.
+        testCenter(for: rig.workspace).registry.run(id: "tab.close")
+        await pump(window, 5)
+        #expect(rig.workspace.terminalLayout.tabs.isEmpty)
+        withExtendedLifetime(rig) {}
+    }
+
+    /// The terminal grid sits inside a small inner padding (6 pt horizontally, 4 pt vertically); the pty size follows it.
+    @Test func terminalHasInnerPadding() async throws {
+        let (rig, window, store, spawner) = try await shellWindow()
+        await pump(window)
+        let pane = try focusedPane(rig)
+        let outer = try window.element(identifier: "terminal-pane-\(pane.uuidString)").frame
+        let title = store.title(of: pane)
+        let candidates = try window.elements { $0.label == title && $0.frame.minY >= outer.minY && $0.frame.maxY <= outer.maxY }
+        let inner = try #require(candidates.max { ($0.frame.maxX - $0.frame.minX) < ($1.frame.maxX - $1.frame.minX) }).frame
+        #expect((inner.minX - outer.minX).value >= 5.5 && (outer.maxX - inner.maxX).value >= 5.5, "horizontal padding")
+        #expect((inner.minY - outer.minY).value >= 3.5 && (outer.maxY - inner.maxY).value >= 3.5, "vertical padding")
+        // Columns and rows come from the padded area: at 13 pt mono a cell is well over 6 pt wide, so the grid is narrower
+        // than the outer width allows by at least the padding.
+        let size = try #require(spawner.spawned[0].resizes.last)
+        #expect(Float(size.cols) * 4 <= (outer.maxX - outer.minX).value - 12, "cols fit the padded width")
         withExtendedLifetime(rig) {}
     }
 }

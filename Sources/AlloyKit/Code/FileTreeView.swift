@@ -12,6 +12,7 @@ let fileTreeNoteText = "Large project: the tree lists only part of the files."
 /// folders the ledger says changed. Return and double-click open a file in the focused group.
 struct FileTreeView: Component {
     let workspace: Workspace
+    @Environment(\.clipboard) var clipboard
 
     private var selection: Binding<String?> {
         let workspace = workspace
@@ -20,22 +21,36 @@ struct FileTreeView: Component {
 
     var content: some ElementGroup {
         let _ = BodyProbe.hit("FileTreeView")
-        let workspace = workspace
+        let workspace = workspace, clipboard = clipboard
         let tree = workspace.fileTree
         let roots = tree.snapshot.children(of: "")
         VStack(alignment: .leading, spacing: 0) {
+            if let prompt = workspace.treePrompt {
+                TreePromptBar(workspace: workspace, prompt: prompt)
+            }
             ScrollViewReader { proxy in
                 ProposalScrollView {
                     List(selection: selection) {
                         ForEach(roots, id: \.path) { FileTreeNodeRow(workspace: workspace, entry: $0) }
                     }
-                    .contextMenu(forSelectionType: String.self, menu: { _ in }, primaryAction: { paths in
+                    // The selected row's fill is the pale selection tint, as on the sessions list: its text keeps 4.5:1
+                    // in every theme, where the full accent fill did not (the default MetalUI fill is the accent).
+                    .tint(.sessionSelection)
+                    .contextMenu(forSelectionType: String.self, menu: { paths in
+                        Self.menu(workspace: workspace, clipboard: clipboard, paths: paths)
+                    }, primaryAction: { paths in
+                        // The user asked for this file: its editor takes the keyboard, as after Quick Open.
                         for path in paths.sorted() where workspace.fileTree.snapshot.contains(path) && !workspace.fileTree.snapshot.isFolder(path) {
-                            workspace.requestOpen(path, in: workspace.defaultPane)
+                            workspace.requestOpen(path, focus: true, in: workspace.defaultPane)
                         }
                     })
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // Below the last row the list has no area of its own: a right-click there offers New File and New Folder at the root.
+                .contextMenu {
+                    Button("New File\u{2026}") { workspace.beginNewFile(near: nil) }
+                    Button("New Folder\u{2026}") { workspace.beginNewFolder(near: nil) }
+                }
                 .onAppear { workspace.fileTreeScroll = { proxy.scrollTo($0) } }
             }
             if tree.snapshot.truncated {
@@ -49,6 +64,79 @@ struct FileTreeView: Component {
         .onDisappear { workspace.fileTreeViewDisappeared() }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("file-tree")
+    }
+
+    /// The right-click menu. A row's menu works on that row; the empty space's offers New File and New Folder at the root.
+    @MainActor @MenuContentBuilder
+    static func menu(workspace: Workspace, clipboard: Clipboard, paths: Set<String>) -> some MenuContent {
+        let target: String? = paths.count == 1 ? paths.first : nil
+        Button("New File\u{2026}") { workspace.beginNewFile(near: target) }
+        Button("New Folder\u{2026}") { workspace.beginNewFolder(near: target) }
+        if let target {
+            Divider()
+            Button("Rename\u{2026}") { workspace.beginRename(target) }
+            Button(workspace.treeUsesTrash ? "Move to Trash" : "Delete\u{2026}") { workspace.beginTrash(target) }
+            Divider()
+            if workspace.treeUsesTrash {
+                Button("Reveal in Finder") { FileTreeHooks.revealInFinder(URL.hostPath(workspace.absolutePath(of: target))) }
+            }
+            Button("Copy Path") { _ = clipboard.write(workspace.absolutePath(of: target)) }
+            Button("Copy Relative Path") { _ = clipboard.write(target) }
+        }
+    }
+}
+
+/// What the tree does with the system, set by `main.swift` so tests never launch Finder.
+@MainActor public enum FileTreeHooks {
+    /// Shows the item in a Finder window, selected.
+    public static var revealInFinder: (URL) -> Void = { _ in }
+}
+
+/// The tree's one prompt, above the list: a name field with its error and Create / Rename, or a question with Delete.
+/// Return submits, Esc cancels, and the field takes the keyboard when it appears.
+struct TreePromptBar: Component {
+    let workspace: Workspace
+    let prompt: TreePrompt
+    @FocusState var focused: Bool
+
+    var content: some ElementGroup {
+        let workspace = workspace, prompt = prompt
+        let submit = { _ = workspace.track { await workspace.submitTreePrompt() } }
+        VStack(alignment: .leading, spacing: Pixels(6)) {
+            if prompt.asksForName {
+                Text(verbatim: prompt.title).font(size: fileTreeFontSize).foregroundColor(.mutedInk)
+                TextField("Name", text: Binding(get: { prompt.name }, set: { prompt.name = $0; prompt.error = nil }),
+                          selectedOffsets: Binding(get: { prompt.selection }, set: { prompt.selection = $0 }))
+                    .onSubmit { submit() }
+                    .focused($focused)
+                    .onAppear { focused = true }
+                    .onKeyPress(.escape) { workspace.cancelTreePrompt(); return .handled }
+                    .accessibilityIdentifier("file-tree-prompt-field")
+                    .frame(maxWidth: .infinity, minHeight: Pixels(24))
+            } else {
+                Text(verbatim: prompt.question).font(size: fileTreeFontSize)
+                    .accessibilityIdentifier("file-tree-prompt-question")
+                    // A question has no text field to take the keys: the bar takes them, so Esc cancels and Return confirms.
+                    .focusable()
+                    .focused($focused)
+                    .onAppear { focused = true }
+                    .onKeyPress(.escape) { workspace.cancelTreePrompt(); return .handled }
+                    .onKeyPress(.return) { submit(); return .handled }
+            }
+            if let error = prompt.error {
+                Text(verbatim: error).font(size: 11).foregroundColor(.diagnosticError)
+                    .accessibilityIdentifier("file-tree-prompt-error")
+            }
+            HStack(spacing: Pixels(6)) {
+                Button(prompt.confirmTitle) { submit() }
+                    .accessibilityIdentifier("file-tree-prompt-confirm")
+                Button("Cancel") { workspace.cancelTreePrompt() }
+                    .accessibilityIdentifier("file-tree-prompt-cancel")
+            }
+        }
+        .padding(inset(12, 8))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("file-tree-prompt")
     }
 }
 

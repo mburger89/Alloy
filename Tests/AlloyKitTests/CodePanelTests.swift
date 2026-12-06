@@ -35,9 +35,9 @@ func emitEdit(_ rig: Rig, old: String, new: String, toolUseID: String) async thr
 
 @MainActor
 @Suite struct CodePanelTests {
-    private func opened(_ rig: Rig, _ path: String = "login.swift") async throws -> TestWindow {
+    private func opened(_ rig: Rig, _ path: String = "login.swift", filePanelWidth: Float? = nil) async throws -> TestWindow {
         rig.workspace.openFilePath = path
-        let window = try alloyWindow(rig.workspace)
+        let window = try alloyWindow(rig.workspace, filePanelWidth: filePanelWidth)
         try await window.runUntil { (try? window.element(identifier: "code-view")) != nil }
         return window
     }
@@ -287,7 +287,7 @@ func emitEdit(_ rig: Rig, old: String, new: String, toolUseID: String) async thr
 
     @Test func headerFindIsAnIconAndModeIsASegmentedPicker() async throws {
         let (rig, _) = try await editedRig()
-        let window = try await opened(rig)
+        let window = try await opened(rig, filePanelWidth: 450)   // a compact header shows one menu
         let find = try window.element(identifier: "find-button")
         #expect(find.label == "Find")
         #expect(find.frame.size.width.value < 40)

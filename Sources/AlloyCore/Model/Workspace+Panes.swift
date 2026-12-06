@@ -58,7 +58,10 @@ extension Workspace {
             guard let g = codeLayout.groups[id] else { return }
             let old = g.activeTab
             g.activeTab = path
-            if old != path { scheduleUIStateWrite() }
+            if old != path {
+                scheduleUIStateWrite()
+                if id == codeLayout.focusedGroupID { followActiveTabInTree() }
+            }
             if let old, old != path, documents[old]?.isDirty == true {
                 track { [weak self] in try? await self?.save(old) }
             }
@@ -84,7 +87,10 @@ extension Workspace {
         case .group(let id):
             guard let g = codeLayout.groups[id], let index = g.tabs.firstIndex(of: path) else { return }
             g.tabs.remove(at: index)
-            if g.activeTab == path { g.activeTab = g.tabs.indices.contains(index) ? g.tabs[index] : g.tabs.last }
+            if g.activeTab == path {
+                g.activeTab = g.tabs.indices.contains(index) ? g.tabs[index] : g.tabs.last
+                if id == codeLayout.focusedGroupID { followActiveTabInTree() }
+            }
             scheduleUIStateWrite()
             if g.tabs.isEmpty { collapseGroupIfEmpty(id) }
         }
@@ -116,16 +122,38 @@ extension Workspace {
     }
 
     /// The pane's view reports whether it is too narrow for two columns. The stored presentation is not touched.
-    public func setPaneNarrow(_ narrow: Bool, pane: PaneID) {
+    /// `owner` is the reporting header instance: the last owner to report a pane holds its flag, and a report from any other
+    /// owner (a rebuilt header's late `onDisappear`) is ignored, so the result does not depend on appear and disappear order.
+    public func setPaneNarrow(_ narrow: Bool, pane: PaneID, owner: PaneFlagOwner? = nil) {
+        guard claim(&narrowOwners, narrow, pane, owner) else { return }
         // A no-op write would still wake every reader of the set (each header).
         guard narrowPanes.contains(pane) != narrow else { return }
         if narrow { narrowPanes.insert(pane) } else { narrowPanes.remove(pane) }
     }
 
+    /// The pane's header reports whether it is too narrow for the notice and the picker's segments (owner as in `setPaneNarrow`).
+    public func setPaneCompact(_ compact: Bool, pane: PaneID, owner: PaneFlagOwner? = nil) {
+        guard claim(&compactOwners, compact, pane, owner) else { return }
+        guard compactPanes.contains(pane) != compact else { return }
+        if compact { compactPanes.insert(pane) } else { compactPanes.remove(pane) }
+    }
+
+    /// Records `owner` as the pane's last reporter when it reports a flag set; false when another owner holds the flag, so
+    /// this report is stale. A clear by the holder releases it.
+    private func claim(_ owners: inout [PaneID: PaneFlagOwner], _ value: Bool, _ pane: PaneID, _ owner: PaneFlagOwner?) -> Bool {
+        guard let owner else { return true }
+        if value { owners[pane] = owner; return true }
+        guard let holder = owners[pane] else { return true }
+        guard holder === owner else { return false }
+        owners[pane] = nil
+        return true
+    }
+
     /// True while a session or the user has live edits in `path`: the file differs from its baseline, so Inline and Side
     /// by side have something to show.
     public func hasChanges(_ path: String) -> Bool {
-        ledger.files[path]?.edits.contains { $0.state == .live } ?? false
+        guard let file = ledger.files[path] else { return false }
+        return file.edits.contains { $0.state == .live } && file.differsFromOldView
     }
 
     public func setPresentation(_ presentation: Presentation, of path: String, in pane: PaneID) {

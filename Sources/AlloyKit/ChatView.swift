@@ -16,8 +16,7 @@ struct ChatView: Component {
                 .equatable()
                 .id(session.id.uuidString)
         } else {
-            Text("Start a session with ⇧⌘N").foregroundColor(.mutedInk)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            EmptyChatHints(workspace: workspace, introID: workspace.introSeed).equatable()
         }
     }
 }
@@ -52,6 +51,11 @@ struct ChatColumn: Component {
             ZStack(alignment: .bottom) {
                 TranscriptView(workspace: workspace, session: session, ui: ui,
                                bottomInset: inset, cornerRadius: style.cornerRadius).equatable()
+                // Until the first message: the intro and the shortcut list, centred above the composer. Not mounted afterwards, so a
+                // streaming reply never touches it. It takes no focus; the composer keeps it.
+                if session.isTranscriptEmpty, !session.hasConversation {
+                    EmptyChatHints(workspace: workspace, introID: session.id, bottomInset: inset).equatable()
+                }
                 VStack(spacing: 0) {
                     VStack(spacing: 0) {
                         ComposerView(workspace: workspace, session: session, model: ui.composer, style: style).equatable()
@@ -193,5 +197,48 @@ struct TranscriptView: Component {
     private static func binding(for id: String, default value: Bool?, overrides: Binding<[String: Bool]>) -> Binding<Bool>? {
         guard let value else { return nil }
         return Binding(get: { overrides.wrappedValue[id] ?? value }, set: { overrides.wrappedValue[id] = $0 })
+    }
+}
+
+/// The empty chat's intro line (a fixed list, picked by the id so it stays put) above a muted shortcut list. Each row runs its
+/// command on a click, through a tap gesture, so no row takes focus from the composer.
+struct EmptyChatHints: Component, Equatable {
+    let workspace: Workspace
+    let introID: UUID
+    /// The room the floating composer takes at the bottom: the list centres in what is left above it.
+    var bottomInset: Double = 0
+
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.workspace === b.workspace && a.introID == b.introID && a.bottomInset == b.bottomInset
+    }
+
+    /// The list's widest extent; a narrower column shrinks it.
+    static let maxWidth: Float = 300
+
+    var content: some ElementGroup {
+        let _ = BodyProbe.hit("EmptyChatHints")
+        let rows = workspace.emptyChatHints?() ?? []
+        VStack(spacing: Pixels(18)) {
+            Text(verbatim: EmptyChatIntro.line(for: introID)).font(size: 20)
+                .multilineTextAlignment(.center)
+                .accessibilityIdentifier("empty-chat-intro")
+            VStack(spacing: Pixels(10)) {
+                ForEach(rows) { row in
+                    HStack(spacing: Pixels(12)) {
+                        Text(verbatim: row.title).font(size: 13).foregroundColor(.mutedInk).lineLimit(1)
+                        Spacer()
+                        if let keys = row.keys { Text(verbatim: keys).font(size: 13).foregroundColor(.mutedInk).lineLimit(1) }
+                    }
+                    .onTapGesture { row.run() }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("hint-\(row.id)")
+                }
+            }
+            .frame(maxWidth: Pixels(Self.maxWidth))
+        }
+        .padding(Edges(top: Pixels(0), right: Pixels(16), bottom: Pixels(Float(bottomInset)), left: Pixels(16)))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("empty-chat-hints")
     }
 }

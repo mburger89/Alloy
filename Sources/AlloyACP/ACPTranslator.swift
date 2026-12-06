@@ -208,7 +208,7 @@ public struct ACPTranslator: Sendable {
         let path = t.locations.first ?? t.diffs.first?.path ?? Self.pathInInput(t.input["rawInput"])
         switch t.kind {
         case "read", "edit", "delete", "move":
-            if let path { return ToolSummary.relativePath(absolute(path), root: projectRoot) }
+            if let path { return ToolSummary.displayPath(absolute(path), root: projectRoot) }
         case "execute":
             if let c = t.input["rawInput"]?["command"]?.stringValue, !c.isEmpty { return String(c.prefix(120)) }
         default: break
@@ -218,7 +218,7 @@ public struct ACPTranslator: Sendable {
 
     private func blockInput(for t: Tool) -> JSONValue {
         var o: [String: JSONValue] = ["acpKind": .string(t.kind), "acpSummary": .string(summary(for: t)), "title": .string(t.title)]
-        if let p = t.locations.first ?? Self.pathInInput(t.input["rawInput"]) { o["path"] = .string(p) }
+        if let p = t.locations.first ?? t.diffs.first?.path ?? Self.pathInInput(t.input["rawInput"]) { o["path"] = .string(p) }
         if let raw = t.input["rawInput"] { o["rawInput"] = raw }
         return .object(o)
     }

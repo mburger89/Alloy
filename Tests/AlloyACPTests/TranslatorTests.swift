@@ -58,6 +58,14 @@ private func translator(_ disk: Disk = Disk()) -> ACPTranslator {
         #expect(ToolKind(acpKind: "nonsense") == nil)
     }
 
+    @Test func outsidePathRowKeepsTheFullPathInItsInputForTheTooltip() {
+        var t = translator()
+        let out = t.translate(update(#"{"sessionUpdate":"tool_call","toolCallId":"d1","title":"Edit","kind":"edit","status":"in_progress","content":[{"type":"diff","path":"/home/me/a/b/c.txt","oldText":"x","newText":"y"}]}"#))
+        guard case .assistantBlock(_, .toolUse(_, _, let input, _)) = out.first else { Issue.record("no tool block"); return }
+        #expect(input["acpSummary"]?.stringValue == "\u{2026}/b/c.txt")
+        #expect(input["path"]?.stringValue == "/home/me/a/b/c.txt")
+    }
+
     @Test func toolCallStatusesMapToResults() {
         var t = translator()
         _ = t.translate(update(#"{"sessionUpdate":"tool_call","toolCallId":"a","title":"Run","kind":"execute","status":"pending","rawInput":{"command":"ls"}}"#))

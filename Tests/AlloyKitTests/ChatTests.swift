@@ -86,7 +86,9 @@ import Testing
     @Test func noSessionShowsHint() async throws {
         let rig = Rig()
         let window = try alloyWindow(rig.workspace)
-        #expect((try? window.element(label: "Start a session with ⇧⌘N")) != nil)
+        // The old one-line hint became the intro and shortcut list; New Session (⇧⌘N) is its first row.
+        #expect((try? window.element(identifier: "empty-chat-hints")) != nil)
+        #expect((try? window.element(identifier: "hint-session.new")) != nil)
     }
 
     @Test func toolBlockShowsKindAndSummary() async throws {

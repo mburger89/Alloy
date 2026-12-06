@@ -212,6 +212,8 @@ struct FileTabStrip: Component {
                 .selectedTabFill(.color(Color.glassRim))
                 .onCloseTab { path in workspace.requestClose(path) }
                 .onMoveTab { from, to in workspace.moveTab(from: from, to: to) }
+                // Last: it wraps the strip. The bar is `.clear`, so only the "More tabs" menu shows, and MetalUI fades the clipped tabs by alpha into the glass behind.
+                .tabOverflowIndicator(.visible)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("file-tabs")
@@ -274,6 +276,8 @@ struct FilePanelHeader: Component {
     let view: OpenDocumentView?
     var pane: PaneID = .chat
     var ids: HeaderIDs = .chat
+    /// Owns this header's width reports: a rebuilt header's late `onDisappear` must not clear its replacement's flags.
+    @State var flagOwner = PaneFlagOwner()
 
     var content: some ElementGroup {
         let _ = BodyProbe.hit("FilePanelHeader")
@@ -295,7 +299,8 @@ struct FilePanelHeader: Component {
                     .help(reason)
                     .accessibilityIdentifier(ids.readOnly)
             }
-            ServerStatusLabel(workspace: workspace, path: path).equatable()
+            // The status is dropped first in a narrow pane: the file name keeps the room.
+            ServerStatusLabel(workspace: workspace, path: path, pane: pane).equatable()
             DiagnosticCountsBadge(workspace: workspace, path: path).equatable()
             if document != nil, let view {
                 Button { view.showFind() } label: {
@@ -312,13 +317,22 @@ struct FilePanelHeader: Component {
         .padding(inset(12, 8))
         // Reports whether the pane can hold two readable columns; the workspace shows Side by side as Inline when not.
         .onGeometryChange(for: Bool.self, of: { Double($0.size.width.value) < Self.sideBySideMinimumWidth }) { new in
-            workspace.setPaneNarrow(new, pane: pane)
+            workspace.setPaneNarrow(new, pane: pane, owner: flagOwner)
         }
-        .onDisappear { workspace.setPaneNarrow(false, pane: pane) }
+        .onGeometryChange(for: Bool.self, of: { Double($0.size.width.value) < Self.compactMaximumWidth }) { new in
+            workspace.setPaneCompact(new, pane: pane, owner: flagOwner)
+        }
+        .onDisappear {
+            workspace.setPaneNarrow(false, pane: pane, owner: flagOwner)
+            workspace.setPaneCompact(false, pane: pane, owner: flagOwner)
+        }
     }
 
     /// The narrowest pane that shows two readable columns (about 30 characters each, with the gutters).
     static let sideBySideMinimumWidth = 480.0
+
+    /// Below this the header drops the language-server notice and collapses the picker to a menu (Chat's right pane).
+    static let compactMaximumWidth = 420.0
 }
 
 /// The presentation picker. A component of its own, so the changes of the file and the width of the pane re-run only
@@ -335,6 +349,8 @@ struct PresentationPicker: Component {
         let workspace = workspace, path = path, pane = pane, ids = ids
         let changed = workspace.hasChanges(path)
         let narrow = workspace.narrowPanes.contains(pane)
+        // A compact header collapses the segments into one menu button.
+        let compact = workspace.compactPanes.contains(pane)
         // Inline and Side by side show the file against its baseline: an unchanged file offers neither. Chat's picker is
         // only those two (so it is hidden); a group's also has Plain, and Table for a CSV.
         // A git compare is also shown with the picker (a group's), so Plain stays reachable from it.
@@ -346,18 +362,21 @@ struct PresentationPicker: Component {
                 if ids.offersPlain, Presentation.offersTable(language: language) { Text("Table").tag(Presentation.table) }
                 if changed {
                     Text("Inline").tag(Presentation.inline)
-                    // Disabled with help while narrow. MetalUI's `Picker` has no per-segment disabled state or help
-                    // yet (reported as a gap), so these take effect once it does; the fallback to Inline does not wait.
+                    // A narrow segmented pane says why the segment does nothing (MetalUI's per-segment `.help`, SE-C). The
+                    // refusal itself is the workspace's fallback to Inline: a per-option `.disabled` is ignored, as in
+                    // SwiftUI. In a collapsed menu the same `.help` becomes the entry's tooltip (MetalUI #491), the title
+                    // staying "Side by side".
                     if narrow {
-                        Text("Side by side").help("Widen the pane to compare side by side").disabled(true).tag(Presentation.sideBySide)
+                        Text("Side by side").help("Widen the pane to compare side by side").tag(Presentation.sideBySide)
                     } else {
                         Text("Side by side").tag(Presentation.sideBySide)
                     }
                 }
             }
-            .pickerStyle(.segmented)
+            .pickerStyle(compact ? .menu : .segmented)
             .labelsHidden()
-            .layoutPriority(1)
+            // The menu gives way before the path (0); the segments keep theirs.
+            .layoutPriority(compact ? -1 : 1)
             .accessibilityIdentifier(ids.presentation)
         }
     }
@@ -397,9 +416,12 @@ struct DiagnosticCountsBadge: Component {
 struct ServerStatusLabel: Component {
     let workspace: Workspace
     let path: String
+    var pane: PaneID = .chat
 
     var content: some ElementGroup {
         let _ = BodyProbe.hit("ServerStatusLabel")
+        // A compact header shows no status (only the remote project's reason, which truncates before the path).
+        let compact = workspace.compactPanes.contains(pane)
         let lsp = workspace.languageServices as? LSPCoordinator
         let main = lsp?.status.byPath[path]
         let linters = lsp?.status.linters[path] ?? []
@@ -407,15 +429,15 @@ struct ServerStatusLabel: Component {
         if lsp == nil, workspace.remoteToolsOff {
             // A remote project has no language servers yet (`LSPCoordinator.installLive` refuses it).
             Text(verbatim: "Language servers: \(RemoteGating.laterUpdate)").font(size: 11).foregroundColor(.mutedInk)
-                .lineLimit(1).layoutPriority(1)
+                .lineLimit(1).layoutPriority(-1)   // below the path at every width
                 .accessibilityIdentifier("file-panel-lsp-remote-off")
-        } else if let text = Self.text(main: main, linters: linters) {
+        } else if !compact, let text = Self.text(main: main, linters: linters) {
             Text(verbatim: text).font(size: 11).foregroundColor(isProblem ? .warningInk : .mutedInk)
                 // Below the path (0): the file name outlives the status.
                 .lineLimit(1).layoutPriority(-1)
                 .accessibilityIdentifier("file-panel-lsp-status")
         }
-        ForEach(Self.failedLinterEntries(linters), id: \.id) { entry in
+        ForEach(compact ? [] : Self.failedLinterEntries(linters), id: \.id) { entry in
             Text(verbatim: entry.text).font(size: 11).foregroundColor(.errorInk).lineLimit(1).layoutPriority(1)
                 .accessibilityIdentifier("file-panel-linter-failed")
         }

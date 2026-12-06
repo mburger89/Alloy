@@ -114,6 +114,27 @@ final class OpenDocumentView {
     var findQuery = ""
     var findCount = 0
     var findTruncated = false
+    /// The query is not a valid regular expression (regex option on).
+    var findInvalid = false
+    /// Whether the find bar shows its replace row, and what the row's field holds.
+    var replaceVisible = false
+    var replaceText = ""
+    /// The bar was opened for replacing: the replace field takes the focus, not the find field.
+    var focusReplace = false
+    /// After a Replace, the search that follows selects the next match (and marks it current).
+    @ObservationIgnored private var selectNextAfterSearch = false
+    /// The options the matches on show were searched under; a window-wide change made from another pane's bar differs.
+    @ObservationIgnored private var searchedOptions: EditorFindOptions?
+    /// The find options: the window's (kept for the session), or this view's own while it has no workspace.
+    @ObservationIgnored private var ownFindOptions = EditorFindOptions()
+    var findOptions: EditorFindOptions {
+        get { workspace?.editorFindOptions ?? ownFindOptions }
+        set {
+            guard newValue != findOptions else { return }
+            if let workspace { workspace.editorFindOptions = newValue } else { ownFindOptions = newValue }
+            search()
+        }
+    }
     /// Test hook: runs inside a decoration build before it reads the ledger.
     @ObservationIgnored var buildGate: (@Sendable () async -> Void)?
     /// Test hook: runs inside the search before it reads.
@@ -833,18 +854,27 @@ final class OpenDocumentView {
     /// The most matches kept; a query with more shows "10,000+".
     nonisolated static let findLimit = 10_000
 
-    func showFind() {
+    func showFind(replace: Bool = false) {
         findVisible = true
+        // Replace needs an editable file; Find alone collapses the replace row.
+        let replace = replace && document.state == .editable
+        replaceVisible = replace
+        focusReplace = replace
         search()
     }
 
     func closeFind() {
         findVisible = false
+        replaceVisible = false
+        focusReplace = false
+        selectNextAfterSearch = false
         searchGeneration += 1
         decorations.findMatches = []
         decorations.currentMatch = nil
         findCount = 0
         findTruncated = false
+        findInvalid = false
+        syncFindTheme()
     }
 
     func setQuery(_ query: String) {
@@ -853,35 +883,106 @@ final class OpenDocumentView {
         search()
     }
 
+    /// While a match is current its fill must show, but the match is also the selection, and a view that is not the focused
+    /// element (the find field has the keys) draws its selection opaque over the find fills: the unfocused selection then
+    /// takes the current-match fill, so the current match stays the strongest box on screen.
+    private func syncFindTheme() {
+        var theme = CodeTheme.alloy
+        if findVisible, decorations.currentMatch != nil { theme.inactiveSelection = theme.currentFindMatch }
+        if decorations.theme != theme { decorations.theme = theme }
+    }
+
     /// Finds the query off the main actor; the matches are used only if the buffer is still at the searched version.
     func search() {
         searchGeneration += 1
         let generation = searchGeneration
         let query = findQuery
+        let options = findOptions
+        searchedOptions = options
         guard !query.isEmpty else {
             decorations.findMatches = []
             decorations.currentMatch = nil
-            findCount = 0; findTruncated = false
+            findCount = 0; findTruncated = false; findInvalid = false
+            syncFindTheme()
             return
         }
         let snapshot = document.buffer.snapshot()
         let gate = searchGate
         Task { [weak self] in
-            let found = await Task.detached { () -> [Range<Int>] in
+            let outcome = await Task.detached { () -> EditorFind.Outcome in
                 await gate?()
-                return snapshot.ranges(of: query, limit: Self.findLimit + 1)
+                return EditorFind.search(snapshot, query: query, options: options, limit: Self.findLimit)
             }.value
             guard let self, !closed, generation == searchGeneration else { return }
             if snapshot.version == document.buffer.version {
-                findTruncated = found.count > Self.findLimit
-                let ranges = findTruncated ? Array(found.prefix(Self.findLimit)) : found
-                decorations.findMatches = ranges
-                decorations.currentMatch = nil
-                findCount = ranges.count
+                switch outcome {
+                case .invalid:
+                    decorations.findMatches = []
+                    findTruncated = false; findInvalid = true
+                    findCount = 0
+                case .matches(let ranges, let truncated):
+                    decorations.findMatches = ranges
+                    findTruncated = truncated; findInvalid = false
+                    findCount = ranges.count
+                }
+                // A selection that is still exactly a match keeps that match current, so its fill and the counter survive a re-search.
+                let selected = selection().primarySelection.range
+                decorations.currentMatch = decorations.findMatches.firstIndex(of: selected)
+                syncFindTheme()
                 appliedSearchVersions.append(snapshot.version)
+                if selectNextAfterSearch { selectNextAfterSearch = false; step(1) }
             } else {
                 search()
             }
+        }
+    }
+
+    /// Replaces the current match (the selected one, else the next at or after the caret, wrapping) with `template`, as one
+    /// undo step; the caret ends after the replacement, so the next call takes the next match.
+    func replaceCurrent(with template: String) {
+        guard let target = replaceTarget(template: template, all: false).first else { return }
+        apply([target])
+        // The edit re-searches; that search then selects the next match, so the user sees what the next Replace changes.
+        selectNextAfterSearch = true
+    }
+
+    /// The selection moved: a current match the selection no longer is stops being current (and stops tinting the selection).
+    func selectionMoved() {
+        guard let current = decorations.currentMatch else { return }
+        let matches = decorations.findMatches
+        if current < matches.count, matches[current] == selection().primarySelection.range { return }
+        decorations.currentMatch = nil
+        syncFindTheme()
+    }
+
+    /// The window's find options changed (maybe from another pane's bar): search again if these matches are of other options.
+    func optionsMoved() {
+        guard findVisible, searchedOptions != findOptions else { return }
+        search()
+    }
+
+    /// Replaces every match with `template` as one undo step.
+    func replaceAll(with template: String) {
+        apply(replaceTarget(template: template, all: true))
+    }
+
+    private func replaceTarget(template: String, all: Bool) -> [(range: Range<Int>, text: String)] {
+        guard document.state == .editable, !findQuery.isEmpty else { return [] }
+        return EditorFind.replacements(document.buffer.snapshot(), query: findQuery, options: findOptions, template: template,
+                                       selected: all ? nil : selection().primarySelection.range)
+    }
+
+    private func apply(_ edits: [(range: Range<Int>, text: String)]) {
+        guard !edits.isEmpty, !document.buffer.isReadOnly else { return }
+        let buffer = document.buffer
+        buffer.breakUndoCoalescing()
+        buffer.transaction { buffer in
+            // Last to first, so each range is still in the coordinates of the text it was found in.
+            for edit in edits.reversed() { buffer.replace(edit.range, with: edit.text, origin: .programmatic) }
+        }
+        if let last = edits.last, edits.count == 1 {
+            let caret = last.range.lowerBound + last.text.utf8.count
+            selection().select(caret..<caret, reveal: true)
         }
     }
 
@@ -900,6 +1001,7 @@ final class OpenDocumentView {
             next = matches.lastIndex { $0.lowerBound < caret.range.lowerBound } ?? matches.count - 1
         }
         decorations.currentMatch = next
+        syncFindTheme()
         selection.select(matches[next], reveal: true)
     }
 }
@@ -1065,6 +1167,12 @@ final class CodePanelStore {
             if workspace.presentation(of: path, in: view.pane) == .table { workspace.setPresentation(.plain, of: path, in: view.pane) }
             view.showFind()
         }
+        workspace.intelHooks.run[.findReplace] = { [weak self, weak workspace] in
+            guard let self, let workspace, let view = self.focusedView(workspace: workspace) else { return }
+            let path = view.document.path
+            if workspace.presentation(of: path, in: view.pane) == .table { workspace.setPresentation(.plain, of: path, in: view.pane) }
+            view.showFind(replace: true)
+        }
         workspace.intelHooks.run[.findNext] = { [weak self, weak workspace] in
             guard let self, let workspace else { return }
             self.focusedView(workspace: workspace)?.step(1)
@@ -1077,6 +1185,9 @@ final class CodePanelStore {
             guard let self, let workspace, let view = self.focusedView(workspace: workspace) else { return false }
             let editable = view.document.state == .editable
             switch command {
+            case .findReplace:
+                return editable && (workspace.focusedCodePane == view.pane || view.findVisible
+                    || workspace.presentation(of: view.document.path, in: view.pane) == .table)
             case .find, .findNext, .findPrevious:
                 // The code view has focus, or its find bar is up (the field has the keys then), or a table shows (it is
                 // switched to Text first). Never from the composer or another text field with the bar closed.
@@ -1509,30 +1620,80 @@ struct FindBar: Component {
     /// Called after Esc closed the bar, to put focus back in the code view.
     let onClose: () -> Void
     @FocusState var fieldFocused: Bool
+    @FocusState var replaceFocused: Bool
+    /// The bar is narrow: it tightens its spacing and padding so the labels and the query field fit.
+    @State var narrow = false
+    /// Below this width the bar tightens its spacing and padding.
+    static let narrowMaximumWidth = 380.0
 
     var content: some ElementGroup {
         let view = view
-        HStack(spacing: Pixels(8)) {
-            TextField("Find", text: Binding(get: { view.findQuery }, set: { view.setQuery($0) }))
-                .onSubmit { view.step(1) }
-                .focused($fieldFocused)
-                .onAppear { fieldFocused = true }
-                .onKeyPress(.escape) { view.closeFind(); onClose(); return .handled }
-                .accessibilityIdentifier("find-field")
-            Text(verbatim: Self.countText(count: view.findCount, index: view.decorations.currentMatch, truncated: view.findTruncated, query: view.findQuery))
-                .font(size: 11).foregroundColor(.mutedInk)
-                .accessibilityIdentifier("find-count")
-            Button("\u{2191}") { view.step(-1) }.accessibilityIdentifier("find-prev")
-            Button("\u{2193}") { view.step(1) }.accessibilityIdentifier("find-next")
+        let narrow = narrow
+        let options = Binding(get: { view.findOptions }, set: { view.findOptions = $0 })
+        VStack(spacing: Pixels(6)) {
+            HStack(spacing: Pixels(narrow ? 4 : 8)) {
+                TextField("Find", text: Binding(get: { view.findQuery }, set: { view.setQuery($0) }))
+                    .onSubmit { view.step(1) }
+                    .focused($fieldFocused)
+                    .onAppear { fieldFocused = !view.focusReplace }
+                    .onKeyPress(.escape) { view.closeFind(); onClose(); return .handled }
+                    .help(Self.optionsHelp(view.findOptions))
+                    .frame(minWidth: Pixels(56))   // the field gives up width first, then the count truncates; never below this
+                    .layoutPriority(-1)
+                    .accessibilityIdentifier("find-field")
+                Toggle(isOn: Binding(get: { options.wrappedValue.caseSensitive }, set: { options.wrappedValue.caseSensitive = $0 })) { Text("Aa").font(size: 11).lineLimit(1).fixedSize() }
+                    .toggleStyle(.button).help("Match Case")
+                    .accessibilityLabel("Match Case").accessibilityIdentifier("find-opt-case")
+                Toggle(isOn: Binding(get: { options.wrappedValue.wholeWord }, set: { options.wrappedValue.wholeWord = $0 })) { Text("ab").font(size: 11).lineLimit(1).fixedSize() }
+                    .toggleStyle(.button).help("Whole Word")
+                    .accessibilityLabel("Whole Word").accessibilityIdentifier("find-opt-word")
+                Toggle(isOn: Binding(get: { options.wrappedValue.regex }, set: { options.wrappedValue.regex = $0 })) { Text(".*").font(size: 11).lineLimit(1).fixedSize() }
+                    .toggleStyle(.button).help("Regular Expression")
+                    .accessibilityLabel("Regular Expression").accessibilityIdentifier("find-opt-regex")
+                Text(verbatim: Self.countText(count: view.findCount, index: view.decorations.currentMatch, truncated: view.findTruncated,
+                                              query: view.findQuery, invalid: view.findInvalid))
+                    .font(size: 11).foregroundColor(view.findInvalid ? .errorInk : .mutedInk)
+                    .lineLimit(1).truncationMode(.tail)
+                    .accessibilityIdentifier("find-count")
+                Button("\u{2191}") { view.step(-1) }.accessibilityIdentifier("find-prev")
+                Button("\u{2193}") { view.step(1) }.accessibilityIdentifier("find-next")
+            }
+            if view.replaceVisible {
+                HStack(spacing: Pixels(8)) {
+                    TextField("Replace", text: Binding(get: { view.replaceText }, set: { view.replaceText = $0 }))
+                        .onSubmit { view.replaceCurrent(with: view.replaceText) }
+                        .focused($replaceFocused)
+                        .onAppear { if view.focusReplace { replaceFocused = true } }
+                        .onKeyPress(.escape) { view.closeFind(); onClose(); return .handled }
+                        .frame(minWidth: Pixels(56))
+                        .layoutPriority(-1)
+                        .accessibilityIdentifier("replace-field")
+                    Button("Replace") { view.replaceCurrent(with: view.replaceText) }.lineLimit(1).fixedSize().accessibilityIdentifier("replace-one")
+                    Button("Replace All") { view.replaceAll(with: view.replaceText) }.lineLimit(1).fixedSize().accessibilityIdentifier("replace-all")
+                }
+            }
         }
-        .padding(inset(12, 6))
+        .padding(inset(narrow ? 4 : 12, 6))
         .background(.panelFill)
+        .onGeometryChange(for: Bool.self, of: { Double($0.size.width.value) < Self.narrowMaximumWidth }) { self.narrow = $0 }
+        // Here, not in the panel: the panel's body must not depend on the selection or the options.
+        .onChange(of: view.selection().primarySelection.range) { view.selectionMoved() }
+        .onChange(of: view.findOptions) { view.optionsMoved() }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("find-bar")
     }
 
-    static func countText(count: Int, index: Int?, truncated: Bool, query: String) -> String {
+    /// The field's tooltip: what the options make it match.
+    static func optionsHelp(_ options: EditorFindOptions) -> String {
+        var parts = [options.caseSensitive ? "match case" : "ignore case"]
+        if options.wholeWord { parts.append("whole word") }
+        if options.regex { parts.append("regular expression") }
+        return "Find: " + parts.joined(separator: ", ")
+    }
+
+    static func countText(count: Int, index: Int?, truncated: Bool, query: String, invalid: Bool = false) -> String {
         if query.isEmpty { return "" }
+        if invalid { return "Invalid pattern" }
         if count == 0 { return "No matches" }
         let total = truncated ? "10,000+" : String(count)
         if let index { return "\(index + 1) of \(total)" }

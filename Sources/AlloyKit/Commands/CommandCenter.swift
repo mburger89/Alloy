@@ -18,6 +18,19 @@ public final class CommandCenter {
     /// Opens a file outside the project the way `alloy <file>` does (a new Alloy on the file's own project). Set by the
     /// entry point.
     public var openOutsideProject: @MainActor (URL) -> Void = { _ in }
+    /// Switches this window to the project that contains `url`, in place (set by the entry point). File > Open… calls it in a scratch
+    /// window that has had no prompt yet; with a conversation the project opens in a new window instead (`openOutsideProject`).
+    public var openInThisWindow: @MainActor (URL) -> Void = { _ in }
+    /// Starts another Alloy process with `argument`, as `alloy <argument>` would (set by the entry point; tests record it).
+    public var startNewInstance: @MainActor (String) -> Void = { _ in }
+    /// Where New Window's scratch folders go (`<data dir>/Alloy/Scratch`), and whether one is on disk already; set by the entry
+    /// point, which owns this Mac's disk. A name is only chosen here: the folder is made at the window's first prompt.
+    /// Nil until the entry point sets it: New Window is unavailable without a data folder to name scratch folders in.
+    public var scratchDirectory: URL?
+    public var scratchExists: (URL) -> Bool = { _ in false }
+    public var scratchDate: () -> Date = Date.init
+    /// Scratch names this process handed out (and its own window's), so two New Windows in a row never share a name.
+    public var reservedScratchNames: Set<String> = []
     /// File > Save As…'s dialog: the file name to propose and the folder to start in; nil for Cancel or an error. The entry
     /// point sets the system save dialog; tests set a stub.
     public var chooseSaveURL: @MainActor (_ name: String, _ directory: URL) async -> URL? = { _, _ in nil }
@@ -76,7 +89,19 @@ public final class CommandCenter {
             guard let self, let workspace else { return false }
             return await saveUntitledTab(key, in: workspace)
         }
+        workspace.emptyChatHints = { [weak self, weak workspace] in
+            guard let self, let workspace else { return [] }
+            return emptyChatHints(for: workspace)
+        }
         plugins?.bind(workspace)
+    }
+
+    /// File > New Window: a new Alloy process that opens a chat-ready "Untitled" window with a scratch folder of its own. Never
+    /// the last project.
+    public func newWindow() {
+        guard let scratchDirectory else { return }
+        let name = ScratchFolder.next(in: scratchDirectory, date: scratchDate(), reserved: &reservedScratchNames, exists: scratchExists)
+        startNewInstance(ScratchFolder.argument(name: name))
     }
 
     /// The quick-open model's identity, for tests.

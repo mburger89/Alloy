@@ -1,6 +1,6 @@
 import Foundation
 
-public enum NoticeKind: String, Sendable, Codable { case compacted, interrupted, exited, error, warning, modelChanged, commandOutput, modeChanged, reset, history }
+public enum NoticeKind: String, Sendable, Codable { case compacted, interrupted, exited, error, warning, modelChanged, commandOutput, backgroundTask, modeChanged, reset, history }
 
 public struct ToolBlock: Sendable, Equatable {
     public enum Status: Sendable, Equatable { case running, succeeded, failed, denied, interrupted }
@@ -287,7 +287,10 @@ public struct Transcript: Sendable, Equatable {
             }
         case .userEcho(let text, let imageCount, let uuid, let isReplay):
             let echoID = uuid.flatMap { UUID(uuidString: $0) }
-            if let shown = Self.commandEcho(text) {
+            if let shown = Self.taskNotificationLine(text) {
+                // Claude Code's background-task notice is a system event, never a user bubble.
+                push(.notice(id: UUID(), kind: .backgroundTask, text: shown))
+            } else if let shown = Self.commandEcho(text) {
                 // Slash-command output (/compact, /cost) is the CLI talking, never a user bubble.
                 if !shown.isEmpty { push(.notice(id: UUID(), kind: .commandOutput, text: shown)) }
             } else if let i = pendingEchoes.firstIndex(where: { $0.id == echoID }) ?? pendingEchoes.firstIndex(where: { $0.text == text }) {
@@ -338,7 +341,7 @@ public struct Transcript: Sendable, Equatable {
                         plan: input["plan"]?.stringValue ?? "", planFilePath: input["planFilePath"]?.stringValue)))
                     return
                 }
-                let summary = ToolSummary.line(toolName: name, input: input, projectRoot: projectRoot)
+                let summary = ToolSummary.line(toolName: name, input: input, projectRoot: projectRoot, shortenPaths: false)
                 let card = ChatBlock.permission(PermissionBlock(requestID: req.requestID, toolName: name,
                     summary: summary.isEmpty ? (desc ?? name) : summary, input: input, toolUseID: tid))
                 if let tid {
@@ -461,6 +464,37 @@ public struct Transcript: Sendable, Equatable {
         case "error_max_turns": "Reached the turn limit"
         default: "Claude reported an error (\(subtype))"
         }
+    }
+
+    /// The one muted line for a `<task-notification>`: the CLI's own summary sentence ("Background command "x"
+    /// completed (exit code 0)"), entities unescaped, plus the status when the sentence does not already say it.
+    /// The text may start with a "[SYSTEM NOTIFICATION - NOT USER INPUT]" banner. Nil when the text is not a
+    /// well-formed notification with a summary (a Monitor event has no status), so it stays an ordinary bubble.
+    static func taskNotificationLine(_ text: String) -> String? {
+        var body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let open = body.range(of: "<task-notification>"), body.hasSuffix("</task-notification>") else { return nil }
+        let banner = body[..<open.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard banner.isEmpty || banner.hasPrefix("[SYSTEM NOTIFICATION") else { return nil }
+        body = String(body[open.lowerBound...])
+        func field(_ tag: String) -> String? {
+            guard let open = body.range(of: "<\(tag)>"), let close = body.range(of: "</\(tag)>", range: open.upperBound..<body.endIndex)
+            else { return nil }
+            return unescapeXML(body[open.upperBound..<close.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        guard let summary = field("summary"), !summary.isEmpty else { return nil }
+        if let status = field("status"), ["failed", "killed", "stopped"].contains(status), !summary.lowercased().contains(status) {
+            return "\(summary) (\(status))"
+        }
+        return summary
+    }
+
+    private static func unescapeXML(_ s: String) -> String {
+        guard s.contains("&") else { return s }
+        var out = s
+        for (entity, char) in [("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&apos;", "'"), ("&#39;", "'"), ("&amp;", "&")] {
+            out = out.replacingOccurrences(of: entity, with: char)
+        }
+        return out
     }
 
     /// The inner text of a `<local-command-stdout>` or `<command-name>` echo; nil when `text` is neither.

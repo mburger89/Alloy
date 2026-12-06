@@ -93,6 +93,12 @@ public struct FileLedger: Codable, Sendable, Equatable {
     /// The visible text as one string, without the line split `text` does.
     var currentText: String { history.visibleText }
 
+    /// Whether the visible text differs from the text before the live edits. Live edits that cancel out (typed, then
+    /// undone) leave records but no difference.
+    public var differsFromOldView: Bool {
+        history.differsFromOldView()
+    }
+
     var fragmentCount: Int { history.fragments.count }
 
     // MARK: Recording edits

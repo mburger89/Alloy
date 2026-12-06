@@ -5,6 +5,9 @@ public enum ProjectChoice: Equatable, Sendable {
     case open(root: URL, file: String?)
     /// `alloy-remote://<alias><path>`: a folder on a server. Opened by the remote window, not resolved on this Mac.
     case openRemote(RemoteTarget)
+    /// `--scratch=<name>` (New Window): a chat-ready window with no project. `root` is the scratch folder, which does not exist
+    /// until the first prompt.
+    case scratch(root: URL)
     case askUser
 
     /// Resolves symlinks of an absolute path (the real file system's by default).
@@ -14,9 +17,11 @@ public enum ProjectChoice: Equatable, Sendable {
                                home: String, cwd: String = FileManager.default.currentDirectoryPath,
                                resolveSymlinks: (String) -> String = systemResolver,
                                fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) },
-                               gitEntryExists: ((String) -> Bool)? = nil) -> ProjectChoice {
+                               gitEntryExists: ((String) -> Bool)? = nil,
+                               scratchDirectory: URL? = nil) -> ProjectChoice {
         resolveDetailed(arguments: arguments, settings: settings, isDirectory: isDirectory, home: home, cwd: cwd,
-                        resolveSymlinks: resolveSymlinks, fileExists: fileExists, gitEntryExists: gitEntryExists).choice
+                        resolveSymlinks: resolveSymlinks, fileExists: fileExists, gitEntryExists: gitEntryExists,
+                        scratchDirectory: scratchDirectory).choice
     }
 
     /// `arguments` excludes the program name: `[<project-dir> [<file>]]` or a single `<file>`. A lone argument that
@@ -29,7 +34,8 @@ public enum ProjectChoice: Equatable, Sendable {
                                        home: String, cwd: String,
                                        resolveSymlinks: (String) -> String,
                                        fileExists: (String) -> Bool,
-                                       gitEntryExists: ((String) -> Bool)? = nil) -> (choice: ProjectChoice, reason: String?) {
+                                       gitEntryExists: ((String) -> Bool)? = nil,
+                                       scratchDirectory: URL? = nil) -> (choice: ProjectChoice, reason: String?) {
         func absolute(_ path: String, base: String) -> String {
             let full = path.hasPrefix("/") ? path : base + "/" + path
             return URL(fileURLWithPath: full).standardizedFileURL.path
@@ -43,6 +49,11 @@ public enum ProjectChoice: Equatable, Sendable {
         }
         func ask(_ reason: String?) -> (ProjectChoice, String?) { (.askUser, reason) }
 
+        // New Window's argument: never the last project, and never a path the caller could steer outside the scratch folder.
+        if let first = arguments.first, first.hasPrefix(ScratchFolder.argumentPrefix) {
+            guard let name = ScratchFolder.name(fromArgument: first), let scratchDirectory else { return ask(nil) }
+            return (.scratch(root: scratchDirectory.appendingPathComponent(name, isDirectory: true)), nil)
+        }
         // A remote argument is parsed before anything touches this Mac's disk.
         if let first = arguments.first, first.hasPrefix(RemoteTarget.scheme) {
             if let target = RemoteTarget(argument: first) { return (.openRemote(target), nil) }

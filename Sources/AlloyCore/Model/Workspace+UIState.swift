@@ -194,7 +194,7 @@ extension Workspace {
     /// Writes the state 0.5 s after the last call.
     func scheduleUIStateWrite() {
         // Before the restore the state is still defaults; writing it would replace the saved file.
-        guard uiStateWritable, uiStateRestored else { return }
+        guard uiStateWritable, uiStateRestored, !scratchPending else { return }
         uiStateTimer?.cancel()
         let clock = autosaveClock
         let deadline = clock.now + Self.uiStateDelay
@@ -213,7 +213,7 @@ extension Workspace {
 
     private func writeUIState() {
         uiStateTimer = nil
-        guard uiStateWritable else { return }
+        guard uiStateWritable, !scratchPending else { return }
         do {
             try UIStateFile.save(currentUIState(), to: uiStateURL)
             uiStateWriteCount += 1

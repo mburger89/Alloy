@@ -36,8 +36,10 @@ public enum ToolKind: String, Sendable, CaseIterable {
 
 public enum ToolSummary {
     /// One-line description of a tool call. Paths inside `projectRoot` are made relative; others stay absolute.
+    /// `shortenPaths: false` keeps an outside path whole (an approval card must show the real target).
     /// `result` is the CLI's `tool_use_result`; when given, Read, Grep and Glob add their line, match and file counts.
-    public static func line(toolName: String, input: JSONValue, projectRoot: URL, result: JSONValue? = nil) -> String {
+    public static func line(toolName: String, input: JSONValue, projectRoot: URL, result: JSONValue? = nil, shortenPaths: Bool = true) -> String {
+        let shown: (String, URL) -> String = shortenPaths ? { displayPath($0, root: $1) } : { relativePath($0, root: $1) }
         func str(_ key: String) -> String? {
             guard let s = input[key]?.stringValue, !s.isEmpty else { return nil }
             return s
@@ -49,11 +51,11 @@ public enum ToolSummary {
         }
         switch toolName {
         case "Read":
-            guard let path = str("file_path").map({ relativePath($0, root: projectRoot) }) else { return toolName }
+            guard let path = str("file_path").map({ shown($0, projectRoot) }) else { return toolName }
             if let n = result?["file"]?["numLines"]?.intValue { return "\(path) \u{00B7} \(count(n, "line"))" }
             return path
         case "Edit", "Write":
-            return str("file_path").map { relativePath($0, root: projectRoot) } ?? toolName
+            return str("file_path").map { shown($0, projectRoot) } ?? toolName
         case "Bash":
             return str("command").map { String($0.prefix(120)) } ?? toolName
         case "Grep":
@@ -65,7 +67,7 @@ public enum ToolSummary {
                 }
                 if let n = result["numFiles"]?.intValue { return "\"\(pattern)\" \u{00B7} \(count(n, "file"))" }
             }
-            if let path = str("path") { return "\(pattern) in \(relativePath(path, root: projectRoot))" }
+            if let path = str("path") { return "\(pattern) in \(shown(path, projectRoot))" }
             return pattern
         case "Glob":
             guard let pattern = str("pattern") else { return toolName }
@@ -80,6 +82,16 @@ public enum ToolSummary {
 
     private static func count(_ n: Int, _ noun: String, plural: String? = nil) -> String {
         "\(n) \(n == 1 ? noun : (plural ?? noun + "s"))"
+    }
+
+    /// `relativePath`, and for an absolute path outside the project only its last two parts ("\u{2026}/dir/file"); the
+    /// full path belongs in a tooltip. Paths of two parts or fewer stay as they are.
+    public static func displayPath(_ path: String, root: URL) -> String {
+        let rel = relativePath(path, root: root)
+        guard rel.hasPrefix("/") else { return rel }
+        let parts = rel.split(separator: "/", omittingEmptySubsequences: true)
+        guard parts.count > 2 else { return rel }
+        return "\u{2026}/" + parts.suffix(2).joined(separator: "/")
     }
 
     public static func relativePath(_ path: String, root: URL) -> String {

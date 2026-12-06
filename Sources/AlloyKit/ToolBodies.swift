@@ -15,12 +15,19 @@ enum ToolBodies {
     /// The header chip: a shell block shows its duration (and "interrupted"); every other block, and a shell
     /// block with no timing, shows its status word.
     static func trailing(for tool: ToolBlock) -> String {
+        // A command started in the background returns at once: say so rather than showing a 0.1 s duration.
+        if tool.kind == .shell, startedInBackground(tool), tool.status == .succeeded, !tool.awaitingApproval { return "Started in background" }
         guard tool.kind == .shell, let start = tool.startedAt, let end = tool.endedAt,
               tool.status == .succeeded || ((tool.status == .failed || tool.status == .interrupted) && hasShellResult(tool))
         else { return toolStatusWord(tool) }
         var chip = duration(end.timeIntervalSince(start))
         if tool.result?["interrupted"]?.boolValue == true { chip += " \u{00B7} interrupted" }
         return chip
+    }
+
+    /// Whether the call asked for `run_in_background`.
+    static func startedInBackground(_ tool: ToolBlock) -> Bool {
+        tool.input["run_in_background"]?.boolValue == true
     }
 
     /// Whether the CLI sent a real Bash result object (as opposed to a plain error string).
@@ -46,6 +53,14 @@ enum ToolBodies {
             return "Stopped before it ran"
         }
         return tool.resultText
+    }
+
+    /// The full path a read, edit or write row names, for its tooltip when the title shows only a shortened one.
+    static func fullPath(_ tool: ToolBlock) -> String? {
+        guard tool.kind == .read || tool.kind == .edit || tool.kind == .write || tool.kind == .search,
+              let p = tool.input["file_path"]?.stringValue ?? tool.input["path"]?.stringValue, p.hasPrefix("/"),
+              tool.summary.contains("\u{2026}/") else { return nil }
+        return p
     }
 
     /// The header title: the kind's label and the call's summary (shell and todo blocks carry no summary).

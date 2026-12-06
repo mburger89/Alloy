@@ -459,7 +459,7 @@ struct ToolBlockView: Component, @MainActor Equatable {
                     collapsed: collapsed, id: tool.toolUseID,
                     openPath: Self.openablePath(tool, root: workspace.projectRoot, host: workspace.host).map { path in
                         { workspace.requestOpen(path, edit: tool.editIDs.first, line: Self.firstLine(tool)) }
-                    }) {
+                    }, titleHelp: ToolBodies.fullPath(tool), oneLine: true) {
             if tool.status != .failed && (tool.kind == .edit || tool.kind == .write) {
                 DiffSection(workspace: workspace, tool: tool, codeState: codeState, openFile: openFile)
             } else {

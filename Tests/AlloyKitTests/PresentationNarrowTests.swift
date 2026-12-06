@@ -9,9 +9,10 @@ import Testing
 /// The diff presentation picker: narrow panes fall back to Inline, unchanged files offer no diff presentations.
 @MainActor
 @Suite struct PresentationNarrowTests {
-    private func opened(_ rig: Rig, _ path: String = "login.swift", height: Double = 800) async throws -> TestWindow {
+    private func opened(_ rig: Rig, _ path: String = "login.swift", height: Double = 800,
+                        filePanelWidth: Float? = nil) async throws -> TestWindow {
         rig.workspace.openFilePath = path
-        let window = try alloyWindow(rig.workspace, height: height)
+        let window = try alloyWindow(rig.workspace, height: height, filePanelWidth: filePanelWidth)
         try await window.runUntil { (try? window.element(identifier: "code-view")) != nil }
         return window
     }
@@ -32,7 +33,7 @@ import Testing
 
     @Test func changedFileKeepsThePickerInChat() async throws {
         let (rig, _) = try await editedRig()
-        let window = try await opened(rig)
+        let window = try await opened(rig, filePanelWidth: 450)   // not compact (a compact header shows one menu)
         let labels = try labels(window)
         #expect(labels.contains("Inline") && labels.contains("Side by side"))
     }
@@ -53,7 +54,7 @@ import Testing
     /// A pane too narrow for two columns shows Side by side as Inline; widening it brings the user's choice back.
     @Test func narrowPaneShowsInlineAndRemembersSideBySide() async throws {
         let (rig, _) = try await editedRig()
-        let window = try await panelWindow(rig, width: 300)
+        let window = try await panelWindow(rig, width: 450)
         rig.workspace.setPresentation(.sideBySide, of: "login.swift", in: .chat)
         for _ in 0..<4 { window.tick(); await Task.yield() }
         #expect(rig.workspace.narrowPanes.contains(.chat))
@@ -67,6 +68,46 @@ import Testing
         window.resize(to: Size(width: Pixels(700), height: Pixels(600)))
         for _ in 0..<6 { window.tick(); await Task.yield() }
         #expect(!rig.workspace.narrowPanes.contains(.chat))
+        #expect(rig.workspace.presentation(of: "login.swift", in: .chat) == .sideBySide)
+    }
+
+    private static let wideHelp = "Widen the pane to compare side by side"
+
+    /// A pane narrow for two columns but not compact (450 pt): the Side by side segment carries the tooltip.
+    @Test func narrowSideBySideSegmentCarriesTheWidenHelp() async throws {
+        let (rig, _) = try await editedRig()
+        let window = try await panelWindow(rig, width: 450)
+        #expect(rig.workspace.narrowPanes.contains(.chat) && !rig.workspace.compactPanes.contains(.chat))
+        #expect(try segment("Side by side", in: window).hint == Self.wideHelp)
+        #expect(try segment("Inline", in: window).hint == nil)
+        window.resize(to: Size(width: Pixels(700), height: Pixels(600)))
+        for _ in 0..<6 { window.tick(); await Task.yield() }
+        #expect(try segment("Side by side", in: window).hint == nil, "help kept in a wide pane")
+    }
+
+    /// Collapsed to a menu (360 pt), the Side by side entry carries the same text.
+    @Test func compactMenuEntryCarriesTheWidenHelp() async throws {
+        let (rig, _) = try await editedRig()
+        let window = try await panelWindow(rig, width: 360)
+        #expect(rig.workspace.compactPanes.contains(.chat))
+        try window.click(window.element(identifier: "diff-mode-toggle"))
+        let menu = try #require(window.presentedMenu)
+        #expect(menu.items.map(\.title) == ["Inline", "Side by side"], "entries: \(menu.items.map(\.title))")
+        let entry = try #require(menu.items.first { $0.title == "Side by side" })
+        #expect(entry.help == Self.wideHelp)
+        #expect(menu.items.first { $0.title == "Inline" }?.help == nil)
+    }
+
+    /// Chat's 360 pt pane is compact (a menu picker) and narrow: Side by side, chosen there, shows Inline until widened.
+    @Test func compactNarrowPaneChoosingSideBySideShowsInline() async throws {
+        let (rig, _) = try await editedRig()
+        let window = try await panelWindow(rig, width: 360)
+        #expect(rig.workspace.compactPanes.contains(.chat) && rig.workspace.narrowPanes.contains(.chat))
+        rig.workspace.setPresentation(.sideBySide, of: "login.swift", in: .chat)
+        for _ in 0..<4 { window.tick(); await Task.yield() }
+        #expect(rig.workspace.presentation(of: "login.swift", in: .chat) == .inline)
+        window.resize(to: Size(width: Pixels(700), height: Pixels(600)))
+        for _ in 0..<6 { window.tick(); await Task.yield() }
         #expect(rig.workspace.presentation(of: "login.swift", in: .chat) == .sideBySide)
     }
 

@@ -120,6 +120,13 @@ public final class Workspace {
     @ObservationIgnored public var fileTreeActive = false { didSet { if fileTreeActive, !oldValue { updateFileTreeMarks() } } }
     /// The tree's selected row (a repo-relative path).
     public var fileTreeSelection: String?
+    /// The tree's open prompt (New File…, New Folder…, Rename…, a delete to confirm); the tree view shows it.
+    public internal(set) var treePrompt: TreePrompt?
+    /// Moves an item of this Mac's disk to the Trash. Tests replace it, so no test touches the real Trash.
+    @ObservationIgnored public var trashLocalItem: @Sendable (URL) async throws -> Void = { url in
+        // host-local: only a project on this Mac moves to the Trash (a remote host deletes after a question)
+        try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+    }
     /// The project search's model. Nothing but the Search tab observes it.
     @ObservationIgnored public let search = SearchModel()
     /// A file event that changes the file list arrived while no tree view listens (or the index was never scanned):
@@ -127,6 +134,8 @@ public final class Workspace {
     @ObservationIgnored var fileIndexStale = true
     /// The last project search that ran; saved in `ui-state.json`.
     @ObservationIgnored public var lastSearch: SearchQuery?
+    /// The editor find bar's option toggles, kept for this window's session (never saved).
+    public var editorFindOptions = EditorFindOptions()
     /// Whether the Search tab shows its replace row (Replace in Files reveals it).
     public var searchReplaceRevealed = false
     /// Set by the tree view while one is shown: scrolls the tree to a row. Reveal calls it in the same transaction as
@@ -153,6 +162,20 @@ public final class Workspace {
     /// Set to a session the user just started (+, ⌘N, the menu): its composer takes the keyboard focus when it shows,
     /// then clears this.
     public var composerFocusRequest: Session.ID?
+    /// A New Window: chat ready with no project folder yet. Set once, right after the workspace is made (``enterScratchMode()``).
+    public internal(set) var isScratch = false
+    /// True once the first prompt made the scratch folder; a scratch window that has not is unused and has written nothing.
+    public internal(set) var scratchFolderCreated = false
+    /// Runs once, on the main actor, when the first prompt has made the scratch folder: the entry point records it in Recents and
+    /// starts what a project needs (file watching, git, language servers).
+    @ObservationIgnored public var onScratchFolderCreated: (@MainActor (URL) -> Void)?
+    /// Picks the empty chat's intro line while no session is selected, once per window.
+    public let introSeed = UUID()
+    /// The one folder creation every concurrent first launch of a scratch window waits on.
+    @ObservationIgnored var scratchCreation: Task<String?, Never>?
+    /// The shortcut hints an empty chat shows, in order: titles and the keys the registry has for them now, with their commands.
+    /// Set by the command center the workspace is bound to; nil when none is.
+    @ObservationIgnored public var emptyChatHints: (@MainActor () -> [EmptyChatHint])?
     public var selectedSessionID: Session.ID? {
         didSet {
             guard let id = selectedSessionID, id != oldValue, historyPending.contains(id) else { return }
@@ -183,6 +206,12 @@ public final class Workspace {
     /// Panes too narrow for two readable columns (their view reports it). A narrow pane shows Side by side as Inline;
     /// the stored choice is kept and returns once the pane is wide enough.
     public internal(set) var narrowPanes: Set<PaneID> = []
+    /// Panes whose header is too narrow for the language-server notice and the three-way picker (their header reports
+    /// it). Only the notice and the picker read this, so a change re-runs those and not the header.
+    public internal(set) var compactPanes: Set<PaneID> = []
+    /// The header instance that last reported each pane's flag (see `setPaneNarrow`).
+    var narrowOwners: [PaneID: PaneFlagOwner] = [:]
+    var compactOwners: [PaneID: PaneFlagOwner] = [:]
     /// Each pane's selection state per held path (see Workspace+Selection.swift).
     /// Rises when a pane's selection state is dropped (and so may be replaced); the panels read it so they rebuild their code view.
     public internal(set) var selectionRevision = 0
@@ -753,7 +782,7 @@ public final class Workspace {
         codeLayout.onChatCollapsedChange = { [weak self] in self?.scheduleUIStateWrite() }
         codeLayout.onSidebarTabChange = { [weak self] in self?.scheduleUIStateWrite() }
         search.attach(self)
-        codeLayout.onFocus = { [weak self] id in self?.noteFocus(.group(id)) }
+        codeLayout.onFocus = { [weak self] id in self?.noteFocus(.group(id)); self?.followActiveTabInTree() }
         fileTree.snapshotDidChange = { [weak self] in
             guard let self, let path = fileTreeSelection, !fileTree.snapshot.contains(path) else { return }
             fileTreeSelection = nil
@@ -909,6 +938,9 @@ public final class Workspace {
         sessions.append(s)
         if select || selectedSessionID == nil { selectedSessionID = s.id }
         persistSessions()
+        // A scratch window's agent starts at the first prompt, when its folder exists: until then the session is dormant, as a
+        // restored one is, and the first send wakes it.
+        if scratchPending { s.status = .dormant; return s }
         await launch(s, resume: false)
         return s
     }
@@ -1212,6 +1244,7 @@ public final class Workspace {
                 for w in waiters { w.resume() }
             }
         }
+        if scratchPending, !(await createScratchFolder(for: s)) { return }
         if case .acp(let agentID) = s.backend {
             await launchACP(s, agentID: agentID)
             return
@@ -2190,7 +2223,11 @@ public final class Workspace {
         }
         guard tabs(in: pane).contains(path) else { return }
         removeTab(path, from: pane)
-        // The document, its watch and its sync generation go only with the last holder.
+        releaseDocumentIfUnheld(path)
+    }
+
+    /// The document, its watch and its sync generation go only with the last holder.
+    func releaseDocumentIfUnheld(_ path: String) {
         guard !holds(path) else { return }
         documents.removeValue(forKey: path)
         latestFold.removeValue(forKey: path)
@@ -3013,6 +3050,8 @@ public final class Workspace {
     /// (the write would hold a partial copy), nor over a file that could not be read, nor while its host cannot be used
     /// (offline or taken over); the persist is kept for later.
     func storeWritable(_ url: URL) -> Bool {
+        // An unused scratch window leaves nothing behind, not even a store folder.
+        if scratchPending { return false }
         guard host.id != .local else { return true }
         guard loaded, !remoteState.suspended, !blockedStoreFiles.contains(url) else { storePersistDeferred = true; return false }
         return true
@@ -3574,4 +3613,10 @@ public struct TableReveal: Equatable, Sendable {
     /// A data column to land on; nil resolves the column from `offset`.
     public var column: Int?
     public init(pane: PaneID, offset: Int, column: Int? = nil) { self.pane = pane; self.offset = offset; self.column = column }
+}
+
+/// Identifies one file-panel header instance among the ones that report a pane's width flags; a header keeps its owner for
+/// its whole life.
+public final class PaneFlagOwner {
+    public init() {}
 }

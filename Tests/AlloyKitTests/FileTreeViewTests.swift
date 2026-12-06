@@ -78,6 +78,150 @@ import Testing
         #expect(rig.workspace.codeLayout.focusedGroup.tabs == ["a.swift", "b.swift"], "the first tab stays")
     }
 
+    // MARK: - opening from the tree moves the keyboard to the editor (#6)
+
+    @Test func returnFromTheTreeFocusesTheOpenedEditor() async throws {
+        let (rig, window) = try await treeWindow(["a.swift", "b.swift"])
+        window.click(at: try center(window, "b.swift")); await settle(window)
+        window.typeKey(.return)
+        try await window.runUntil { rig.workspace.focusedCodePane == rig.workspace.defaultPane }
+        #expect(rig.workspace.codeLayout.focusedGroup.activeTab == "b.swift")
+        window.typeText("zz")
+        await settle(window)
+        let text = try #require(rig.workspace.document("b.swift")).buffer.snapshot().text
+        #expect(text.hasPrefix("zz"), "the keys went to the editor: \(text)")
+    }
+
+    @Test func doubleClickFromTheTreeFocusesTheOpenedEditor() async throws {
+        let (rig, window) = try await treeWindow(["a.swift", "b.swift"])
+        window.doubleClick(at: try center(window, "a.swift"))
+        try await window.runUntil { rig.workspace.focusedCodePane == rig.workspace.defaultPane }
+        window.typeText("q")
+        await settle(window)
+        #expect(try #require(rig.workspace.document("a.swift")).buffer.snapshot().text.hasPrefix("q"))
+    }
+
+    // MARK: - a click on a folder toggles it (#9)
+
+    /// MetalUI GAP: a content `List` selects on a row click and toggles only from the chevron cell; it writes the selection
+    /// only when it changes (so a second click on a selected folder reaches no Alloy code), and a gesture on the row's label
+    /// takes the click away from the selection. Alloy has no hook to toggle on a row click. When MetalUI gains one this
+    /// test starts passing, `withKnownIssue` fails, and the gap is closed.
+    @Test func aSingleClickOnAFolderTogglesIt() async throws {
+        let (rig, window) = try await treeWindow(["src/a.swift", "z.txt"])
+        window.click(at: try center(window, "src")); await settle(window)
+        #expect(rig.workspace.fileTreeSelection == "src", "the click selects the folder")
+        withKnownIssue("MetalUI: no per-row click hook; only the chevron toggles") {
+            #expect(rowPaths(window) == ["src", "src/a.swift", "z.txt"], "the click opened it")
+        }
+        #expect(rig.workspace.codeLayout.focusedGroup.tabs.isEmpty, "a folder opens nothing")
+    }
+
+    @Test func aClickOnAFileDoesNotToggleAnything() async throws {
+        let (rig, window) = try await treeWindow(["src/a.swift", "z.txt"], expanded: ["src"])
+        window.click(at: try center(window, "z.txt")); await settle(window)
+        #expect(rowPaths(window) == ["src", "src/a.swift", "z.txt"])
+        #expect(rig.workspace.fileTreeSelection == "z.txt")
+    }
+
+    @Test func arrowKeysOntoAFolderDoNotToggleIt() async throws {
+        let (_, window) = try await treeWindow(["src/a.swift", "z.txt", "a.txt"])
+        window.click(at: try center(window, "a.txt")); await settle(window)
+        window.typeKey(.upArrow); await settle(window)
+        #expect(rowPaths(window) == ["src", "a.txt", "z.txt"], "moving onto a folder by key leaves it closed")
+    }
+
+    // MARK: - the selection follows the active tab
+
+    @Test func theSelectionFollowsTheActiveTabWithoutStealingFocus() async throws {
+        let paths = (0..<20).map { "d\($0 < 10 ? "0" : "")\($0)/f.txt" } + ["zdeep/er/target.swift", "top.txt"]
+        let (rig, window) = try await treeWindow(paths)
+        window.click(at: try center(window, "top.txt")); await settle(window)
+        #expect(rig.workspace.focusedCodePane == nil)
+        await rig.workspace.open("zdeep/er/target.swift", in: rig.workspace.defaultPane)
+        await settle(window)
+        #expect(rig.workspace.fileTreeSelection == "zdeep/er/target.swift", "selected, with no Reveal command")
+        #expect(rig.workspace.expandedFolders == ["zdeep", "zdeep/er"], "its parents opened")
+        let row = try window.element(identifier: "file-tree-row-zdeep/er/target.swift").frame
+        let tree = try window.element(identifier: "file-tree").frame
+        #expect(row.minY.value >= tree.minY.value - 0.5 && row.maxY.value <= tree.maxY.value + 0.5, "scrolled into view")
+        #expect(rig.workspace.focusedCodePane == nil && rig.workspace.pendingEditorFocus == nil, "focus stayed where it was")
+        // Back to the first file: the selection follows again.
+        await rig.workspace.open("top.txt", in: rig.workspace.defaultPane)
+        await settle(window)
+        #expect(rig.workspace.fileTreeSelection == "top.txt")
+    }
+
+    @Test func theSelectionFollowsAClosedTabsNeighbour() async throws {
+        let (rig, window) = try await treeWindow(["a.swift", "b.swift"])
+        await rig.workspace.open("a.swift", in: rig.workspace.defaultPane)
+        await rig.workspace.open("b.swift", in: rig.workspace.defaultPane)
+        await settle(window)
+        #expect(rig.workspace.fileTreeSelection == "b.swift")
+        await rig.workspace.close("b.swift", in: rig.workspace.defaultPane)
+        await settle(window)
+        #expect(rig.workspace.fileTreeSelection == "a.swift")
+    }
+
+    @Test func theSelectionCatchesUpWhenTheTreeReturnsAfterSearch() async throws {
+        let (rig, window) = try await treeWindow(["a.swift", "b.swift"])
+        await rig.workspace.open("a.swift", in: rig.workspace.defaultPane)
+        await settle(window)
+        #expect(rig.workspace.fileTreeSelection == "a.swift")
+        rig.workspace.codeLayout.sidebarTab = .search
+        await settle(window)
+        await rig.workspace.open("b.swift", in: rig.workspace.defaultPane)   // as from a search result
+        await settle(window)
+        rig.workspace.codeLayout.sidebarTab = .files
+        try await window.runUntil { rig.workspace.fileTreeSelection == "b.swift" }
+        #expect(rig.workspace.fileTreeSelection == "b.swift", "the tree shows the file that is open")
+    }
+
+    @Test func aTabRestoredAtLaunchIsSelectedOnceTheTreeAppears() async throws {
+        let rig = Rig()
+        try write(rig, ["a.swift", "src/b.swift"])
+        await rig.workspace.restoreUIState()
+        rig.workspace.setMode(.code)
+        await rig.workspace.open("src/b.swift", in: rig.workspace.defaultPane)   // open before any tree exists
+        #expect(rig.workspace.fileTreeSelection == nil)
+        let window = try alloyWindow(rig.workspace)
+        try await window.runUntil { rig.workspace.fileTreeSelection == "src/b.swift" }
+        #expect(rig.workspace.fileTreeSelection == "src/b.swift")
+    }
+
+    @Test func aFileOutsideTheTreeLeavesTheSelectionAlone() async throws {
+        let (rig, window) = try await treeWindow(["a.swift"])
+        try write(rig, ["node_modules/x.js"])
+        window.click(at: try center(window, "a.swift")); await settle(window)
+        await rig.workspace.open("node_modules/x.js", in: rig.workspace.defaultPane)
+        await settle(window)
+        #expect(rig.workspace.codeLayout.focusedGroup.activeTab == "node_modules/x.js")
+        #expect(rig.workspace.fileTreeSelection == "a.swift")
+    }
+
+    // MARK: - the selected row is readable (#8)
+
+    /// The selected row is filled with the pale selection tint (the sessions list's fill), never the full accent, so the
+    /// row's text keeps its contrast (`ContrastAuditTests.treeSelectionIsReadableInEveryBuiltInTheme` holds the ratio).
+    @Test func theSelectedRowIsFilledWithTheSelectionTintNotTheAccent() async throws {
+        let (_, window) = try await treeWindow(["a.swift", "b.swift"])
+        window.click(at: try center(window, "b.swift")); await settle(window)
+        let resolved = try resolvedInWindow([.sessionSelection, Color(ColorToken.accent)], dark: false)
+        let frame = try window.element(identifier: "file-tree-row-b.swift").frame
+        let fills: [(Float, Float, Float)] = window.allRects.compactMap { r in
+            let b = r.bounds
+            guard b.origin.x < frame.maxX.value, b.origin.x + b.size.width > frame.minX.value,
+                  b.origin.y < frame.maxY.value, b.origin.y + b.size.height > frame.minY.value, r.background.a > 0.99 else { return nil }
+            let c = Hsla(h: r.background.h, s: r.background.s, l: r.background.l, a: r.background.a).toRgba()
+            return (c.r, c.g, c.b)
+        }
+        func near(_ f: (Float, Float, Float), _ c: Color.Resolved) -> Bool {
+            abs(f.0 - c.red) < 0.01 && abs(f.1 - c.green) < 0.01 && abs(f.2 - c.blue) < 0.01
+        }
+        #expect(fills.contains { near($0, resolved[0]) }, "the selection tint fills the selected row")
+        #expect(!fills.contains { near($0, resolved[1]) }, "the full accent does not")
+    }
+
     @Test func marksShowForChangedFilesAndFolders() async throws {
         let (rig, window) = try await treeWindow(["src/a.swift", "src/b.swift", "z.txt"], expanded: ["src"])
         #expect(!exists(window, "file-tree-mark-src") && !exists(window, "file-tree-mark-z.txt"))

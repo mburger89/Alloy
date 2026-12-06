@@ -34,7 +34,7 @@ struct TitleIsland: Component, Equatable {
                 .accessibilityIdentifier("title-host")
                 Spacer().frame(width: Pixels(8))
             }
-            Text(workspace.projectRoot.lastPathComponent).font(size: 13)
+            Text(workspace.displayName).font(size: 13)
                 .accessibilityIdentifier("title-project")
             if let branch = workspace.branchName, let coordinator = workspace.gitServices as? GitCoordinator {
                 Spacer().frame(width: Pixels(10))

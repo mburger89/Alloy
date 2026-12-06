@@ -52,7 +52,8 @@ private struct StatusRig {
 
     func openWindow() async throws -> TestWindow {
         rig.workspace.openFilePath = "main.rs"
-        let window = try alloyWindow(rig.workspace)
+        // Wide enough that the header keeps the status (a compact one drops it).
+        let window = try alloyWindow(rig.workspace, filePanelWidth: 600)
         try await window.runUntil { (try? window.element(identifier: "code-view")) != nil }
         return window
     }

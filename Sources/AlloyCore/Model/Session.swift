@@ -34,7 +34,15 @@ public final class Session: Identifiable {
         slowStartNoticeID = nil
         transcript.removeNotice(id: id)
     }
-    public internal(set) var transcript: Transcript
+    public internal(set) var transcript: Transcript {
+        didSet {
+            // Written only when it changes, so a view that reads it is told once, not on every block of a streaming reply.
+            let empty = transcript.blocks.isEmpty
+            if empty != isTranscriptEmpty { isTranscriptEmpty = empty }
+        }
+    }
+    /// Whether the transcript has no block yet. Observed on its own, so the empty chat's hints cost nothing once a message exists.
+    public private(set) var isTranscriptEmpty = true
     /// Cost across all of this session's processes. `total_cost_usd` is the running total of the current
     /// process (the compact fixture rises from 0.0015 to 0.0025 on a zero-usage turn), so this is the total of
     /// the earlier processes plus the latest result's. The live smoke run will confirm it.

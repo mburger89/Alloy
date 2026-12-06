@@ -100,6 +100,9 @@ public enum BuiltinCommands {
         // A remote project's agents run in its server's daemon: disabled there while the daemon runs none (`remoteAgentsOff`).
         add("session.new", "New Session", .session, chord([.cmd, .shift], ch("n")), .menu, menu: .file, recents: true,
             menuID: "file-new-session", enabled: { current().map { !$0.remoteAgentsOff } ?? false }) { current()?.startNewSession() }
+        // ⌥⌘N (⌘N is New File, ⇧⌘N New Session). Each window is its own process, so this starts another Alloy on a scratch folder.
+        add("window.new", "New Window", .file, chord([.alt, .cmd], ch("n")), .menu, menu: .file,
+            menuID: "file-new-window", enabled: { [weak center] in hasWorkspace() && center?.scratchDirectory != nil }) { [weak center] in center?.newWindow() }
         // Close and delete act on the selected session; the sidebar's row menu runs the same workspace calls.
         let selectedSession: @MainActor () -> Session.ID? = { current()?.selectedSessionID }
         add("session.close", "Close Session", .session, nil, .none, enabled: { selectedSession() != nil }) {
@@ -130,9 +133,22 @@ public enum BuiltinCommands {
                 guard let workspace = center.workspace else { return }
                 // A project on another host compares lexically: this Mac's links say nothing about the host's paths.
                 let remote = workspace.host.id != .local
+                // The one item picked (a folder, or a file whose own project opens) in a scratch window that holds no conversation:
+                // the window becomes that project, in place.
+                if workspace.isScratch, !workspace.hasScratchConversation, urls.count == 1, let only = urls.first {
+                    center.openInThisWindow(only)
+                    return
+                }
                 // host-local: link resolution on this Mac's disk, for a local project only.
                 let root = remote ? workspace.projectRoot.standardized.path : workspace.projectRoot.resolvingSymlinksInPath().standardizedFileURL.path
                 for url in urls {
+                    // A folder is a project: a new window opens it (the window's own folder is already open).
+                    if url.hasDirectoryPath {
+                        // host-local: as above, the picked folder's links resolve on this Mac only for a local project.
+                        if !remote, url.resolvingSymlinksInPath().standardizedFileURL.path == root { continue }
+                        if remote { workspace.reportRemoteOpenOutsideProject(url) } else { center.openOutsideProject(url) }
+                        continue
+                    }
                     // host-local: as above, the picked file's links resolve on this Mac only for a local project.
                     let path = remote ? url.standardized.path : url.resolvingSymlinksInPath().standardizedFileURL.path
                     if path.hasPrefix(root + "/") { await workspace.open(String(path.dropFirst(root.count + 1))) }
@@ -270,6 +286,8 @@ public enum BuiltinCommands {
             if let t = current()?.terminalFocusActions, t.isFocused() { t.openFind(); return }
             current()?.intelHooks.run[.find]?()
         }
+        addIntel("editor.findReplace", "Find and Replace\u{2026}", .edit, chord([.alt, .cmd], ch("f")), menu: .find,
+                 menuID: "edit-find-replace", .findReplace)
         add("editor.findNext", "Find Next", .edit, chord(.primary, ch("g")), .menu, menu: .find, menuID: "edit-find-next",
             enabled: { !(current()?.terminalHasFocus ?? false) && (current()?.intelHooks.isEnabled(.findNext) ?? false) }) {
             current()?.intelHooks.run[.findNext]?()

@@ -32,12 +32,16 @@ func isDirectory(_ path: String) -> Bool {
     return FileManager.default.fileExists(atPath: path, isDirectory: &isDir) && isDir.boolValue
 }
 
+/// New Window's scratch folders: `<data dir>/Alloy/Scratch`. Only named here; a window makes its folder at its first prompt.
+let scratchDirectory = ScratchFolder.directory(appSupport: appSupport)
+
 @MainActor
 func choose(_ arguments: [String]) -> (choice: ProjectChoice, reason: String?) {
     ProjectChoice.resolveDetailed(arguments: arguments, settings: settings, isDirectory: isDirectory, home: home,
                                   cwd: FileManager.default.currentDirectoryPath,
                                   resolveSymlinks: ProjectChoice.systemResolver,
-                                  fileExists: { FileManager.default.fileExists(atPath: $0) })
+                                  fileExists: { FileManager.default.fileExists(atPath: $0) },
+                                  scratchDirectory: scratchDirectory)
 }
 
 /// Opens `root` as the project. The choice was already checked; the resolved root is checked once more.
@@ -75,6 +79,35 @@ func makeWorkspace(root: URL) -> Workspace? {
     return workspace
 }
 
+/// The workspace of a New Window: chat ready, no folder on disk. It records nothing (no last project, no Recents entry) and starts no
+/// watcher, git or language server until its first prompt makes the folder; then the folder is listed in Recents and the project
+/// services start as for any project.
+@MainActor
+func makeScratchWorkspace(root: URL) -> Workspace {
+    let workspace = Workspace(projectRoot: root, appSupport: appSupport, settings: themeController.currentSettings,
+                              host: LocalHost(),
+                              makeACPTransport: { ACPTransport(configuration: $0) },
+                              loginPATH: { ClaudeLocator.loginShell().path })
+    workspace.enterScratchMode()
+    // Which agents are installed, for the New Session menu: one login-shell lookup, off the main actor.
+    Task { await workspace.detectAgents() }
+    if let notice = startupNotice { workspace.reportStartupProblem(notice); startupNotice = nil }
+    themeController.bind(workspace)
+    workspace.onScratchFolderCreated = { [weak workspace] root in
+        guard let workspace else { return }
+        try? themeController.recordRecent(RecentProject(local: root.path))
+        model.recents = themeController.currentSettings.recentProjects
+        do {
+            try LSPCoordinator.installLive(on: workspace, loginPATH: { ClaudeLocator.loginShell().path })
+        } catch {
+            AlloyLog.logger(.lsp).error("language servers refused for a local project: \(error.localizedDescription, privacy: .public)")
+        }
+        GitCoordinator.installLive(on: workspace)
+        workspace.startWatching()
+    }
+    return workspace
+}
+
 // AppKit and Metal, text through CoreText. Closing the window quits.
 let app = try App()
 StartupTrace.mark("app-created")
@@ -90,6 +123,7 @@ themeController.skillInstallers = Dictionary(uniqueKeysWithValues: ThemeSkillTar
 })
 themeController.folderOpener = { NSWorkspace.shared.open($0) }
 TerminalLinkHooks.openURL = { NSWorkspace.shared.open($0) }
+FileTreeHooks.revealInFinder = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
 // The system's own appearance (the windows' scheme follows the forced one, so it can't answer this).
 themeController.systemScheme = { NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .dark : .light }
 StartupTrace.mark("theme-controller-ready")
@@ -97,8 +131,21 @@ let arguments = Array(CommandLine.arguments.dropFirst())
 let initial = choose(arguments)
 StartupTrace.mark("project-chosen")
 let model: LauncherModel
+/// The scratch name this process holds (nil unless it is a New Window).
+var scratchClaim: ScratchFolder.Claim?
 if case .open(let root, _) = initial.choice, let workspace = makeWorkspace(root: root) {
     model = LauncherModel(workspace: workspace)
+} else if case .scratch(let asked) = initial.choice {
+    // The name is claimed before anything is built, and held for the life of the process: no other window can have it, so the folder
+    // made at the first prompt is this window's alone. A taken name (folder, stored sessions, or another process's claim) moves on.
+    if let claim = ScratchFolder.claim(startingAt: asked.lastPathComponent, directory: scratchDirectory, appSupport: appSupport,
+                                       exists: { FileManager.default.fileExists(atPath: $0.path) }) {
+        scratchClaim = claim
+        // host-local: a folder under Alloy's own data on this Mac
+        model = LauncherModel(workspace: makeScratchWorkspace(root: scratchDirectory.appendingPathComponent(claim.name, isDirectory: true)))
+    } else {
+        model = LauncherModel()
+    }
 } else {
     model = LauncherModel()
 }
@@ -106,6 +153,14 @@ model.recents = settings.recentProjects
 StartupTrace.mark("workspace-created")
 // The registry and quick open, shared by the window and the menu bar. Created before the window.
 let center = CommandCenter(launcher: model)
+// File > New Window starts another Alloy on a scratch folder; this window's own name (if it is one) is taken.
+center.scratchDirectory = scratchDirectory
+// A name is taken by its folder, and by a project store that still holds sessions.
+// Another process's claim counts too (only a hint: the new window's own claim is the real check).
+center.scratchExists = {
+    ScratchFolder.isTaken($0, appSupport: appSupport, exists: { FileManager.default.fileExists(atPath: $0.path) }) || ScratchFolder.isLocked($0)
+}
+if let claim = scratchClaim { center.reservedScratchNames.insert(claim.name) }
 
 /// This Mac's name (System Settings > Sharing), as another Mac's "This project is open on <name>" shows it. Read from the
 /// dynamic store, which answers at once (`Host.current()` can block on name resolution); the host name only if it has none.
@@ -148,6 +203,8 @@ func startNewAlloy(argument: String) {
     if bundle.pathExtension == "app" {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.arguments = [argument]
+        // LaunchServices gives the new process the system's environment, not this one's: pass the data folder override on.
+        configuration.environment = NewInstanceEnvironment.forwarded()
         configuration.createsNewApplicationInstance = true
         NSWorkspace.shared.openApplication(at: bundle, configuration: configuration)
     } else if let executable = Bundle.main.executableURL {
@@ -209,11 +266,13 @@ let updatesEnabled = updateController.start(bundleURL: Bundle.main.bundleURL,
 StartupTrace.mark("updater-started")
 model.onShutdownComplete = {
     appLog.notice("Alloy shutdown complete; quitting")
+    // An unused scratch window leaves no lock file behind; a used one keeps it (the lock itself goes with the process).
+    scratchClaim?.finish(folderCreated: model.workspace?.scratchFolderCreated ?? false)
     updateController.applicationWillQuit()
 }
 settingsWindow.updates = updatesEnabled ? updateModel : nil
 StartupTrace.mark("before-openWindow")
-let window = try app.openWindow(title: "Alloy", size: alloyWindowSize, minSize: Size(width: Pixels(900), height: Pixels(500)),
+let window = try app.openWindow(title: model.workspace?.isScratch == true ? "Untitled" : "Alloy", size: alloyWindowSize, minSize: Size(width: Pixels(900), height: Pixels(500)),
                            windowStyle: .hiddenTitleBar) {
     launcherRoot(model: model, themes: themeController, updates: updatesEnabled ? updateModel : nil, center: center)
 }
@@ -245,7 +304,7 @@ StartupTrace.mark("builtin-commands-registered")
 // started with the file as its argument, which is what `alloy <file>` does (the file's own repository becomes the project).
 center.chooseFiles = { directory in
     do {
-        return try await window.fileDialogs.openFiles(allowedContentTypes: [], allowsMultipleSelection: true, directory: directory)
+        return try await window.fileDialogs.openFiles(allowedContentTypes: [.item, .folder], allowsMultipleSelection: true, directory: directory)
     } catch { return [] }
 }
 center.chooseSaveURL = { name, directory in
@@ -271,6 +330,9 @@ model.chooseCopiesFolder = {
 center.isProjectWindowKey = { window.controlActiveState == .key }
 center.closeKeyWindow = { NSApp.keyWindow?.performClose(nil) }
 center.openOutsideProject = { url in startNewAlloy(argument: url.path) }
+center.startNewInstance = { startNewAlloy(argument: $0) }
+// File > Open… in a scratch window with no prompt yet: the window becomes the project that holds the picked file.
+center.openInThisWindow = { url in Task { @MainActor in await openPicked(url.path) } }
 Task { await center.plugins?.activate() }
 app.commands {
     alloyCommands(center: center, updates: updatesEnabled ? updateModel : nil, checkForUpdates: { updateController.checkForUpdates() },
@@ -309,18 +371,36 @@ model.chooseFolder = {
     }
 }
 
-/// Opens the folder at `path` in this window as the project, or says why it can't.
+/// Opens the folder at `path` as the project: in this window when that throws nothing away (the chooser, or a scratch window with no
+/// message), else in a new Alloy. The scratch window is checked again right before the swap, on the main actor, so a prompt sent while
+/// the project was being made is kept and the pick opens in a new window instead.
 @MainActor
 func openPicked(_ path: String) async {
     let picked = choose([path])
-    if case .open(let root, _) = picked.choice, let workspace = makeWorkspace(root: root) {
-        center.bind(workspace)
-        model.adopt(workspace)
-        await workspace.restore()
-        center.plugins?.noteStartupComplete()
-    } else {
+    guard case .open(let root, let file) = picked.choice else {
         model.message = picked.reason ?? "That folder can't be used as a project."
+        return
     }
+    if let current = model.workspace, !current.isScratch || current.hasScratchConversation {
+        startNewAlloy(argument: path)
+        return
+    }
+    guard let workspace = makeWorkspace(root: root) else {
+        model.message = "That folder can't be used as a project."
+        return
+    }
+    let wasScratch = model.workspace?.isScratch == true
+    guard model.replaceScratch(with: workspace) else {
+        // A prompt landed meanwhile: keep the scratch window as it is and give the project its own.
+        await workspace.stopAll()
+        if let kept = model.workspace { themeController.bind(kept) }
+        startNewAlloy(argument: path)
+        return
+    }
+    center.bind(workspace)
+    if wasScratch { window.title = "Alloy" }
+    await workspace.restore(opening: file)
+    center.plugins?.noteStartupComplete()
 }
 
 /// Connects the remote window, then opens its project here: the workspace over the connection's host, attached (taken over
@@ -375,6 +455,8 @@ if let workspace = model.workspace {
     let startupFile: String? = if case .open(_, let file) = initial.choice { file } else { nil }
     Task {
         await workspace.restore(opening: startupFile)
+        // New Window: a Claude session ready to type into, its folder still to come.
+        if workspace.isScratch { await workspace.openScratchSession() }
         StartupTrace.mark("restore-finished")
         center.plugins?.noteStartupComplete()
     }

@@ -5,6 +5,8 @@ public enum IntelCommand: String, Sendable {
     case showHover, goToSymbol, findReferences, formatDocument, formatSelection, triggerCompletion, triggerSignature, quickFix, rename
     /// The focused editor's find bar: open it, and step to the next or previous match.
     case find, findNext, findPrevious
+    /// Find with the replace row shown.
+    case findReplace
 }
 
 /// What the UI layer lets the app run for each ``IntelCommand``: a closure per command and whether it can run now.

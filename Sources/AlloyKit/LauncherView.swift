@@ -35,6 +35,19 @@ public final class LauncherModel {
 
     public func adopt(_ workspace: Workspace) { self.workspace = workspace }
 
+    /// Gives this window `new` as its project when that throws nothing away: the chooser has no workspace to lose, and a scratch
+    /// window with no message is stopped (nothing of it was made). A scratch window that holds a conversation, a prompt whose folder
+    /// could not be made included, or a project window is left as it is and this returns false, so the caller opens a new window.
+    /// Decided here, on the main actor, right before the swap, so a prompt sent while the project was being made is not lost.
+    @discardableResult
+    public func replaceScratch(with new: Workspace) -> Bool {
+        let old = workspace
+        if let old, !old.isScratch || old.hasScratchConversation { return false }
+        adopt(new)
+        if let old { Task { await old.stopAll() } }
+        return true
+    }
+
     /// Whether a shutdown (window close or quit) is already running.
     private var shuttingDown = false
     /// Every close or quit reply waiting on the running shutdown; all are called when it finishes.
@@ -263,7 +276,9 @@ public func launcherRoot(model: LauncherModel, themes: ThemeController? = nil, u
                          center: CommandCenter) -> some Element {
     VStack(spacing: 0) {
         if let workspace = model.workspace {
+            // One screen per workspace: its terminal and split stores are State, which a swapped workspace must not inherit.
             AlloyScreen(workspace: workspace, themes: themes, updates: updates, center: center)
+                .id("screen-\(ObjectIdentifier(workspace).hashValue)")
         } else {
             ChooseProjectView(model: model, updates: updates)
         }
@@ -338,6 +353,8 @@ struct ChooseProjectView: Component {
     static func title(of recent: RecentProject) -> String {
         let path = recent.remote?.path ?? recent.local ?? ""
         let name = (path as NSString).lastPathComponent
+        // A scratch folder that was used: "Untitled (<date>)", so its conversation can be found again.
+        if recent.remote == nil, let scratch = ScratchFolder.displayTitle(forFolderName: name) { return scratch }
         return name.isEmpty ? path : name
     }
 

@@ -290,6 +290,12 @@ public struct LocalFileSystem: HostFileSystem {
     public func createDirectoryBlocking(_ url: URL) throws {
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     }
+    public func createDirectoryExclusively(_ url: URL) async throws -> Bool {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if Darwin.mkdir(url.path, 0o755) == 0 { return true }
+        if errno == EEXIST { return false }
+        throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+    }
     public func realpath(_ url: URL) async -> URL { realpathBlocking(url) }
     public func realpathBlocking(_ url: URL) -> URL { URL(fileURLWithPath: FSEventsSource.realPath(url)) }
 

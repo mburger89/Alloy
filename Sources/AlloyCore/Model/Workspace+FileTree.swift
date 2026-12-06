@@ -11,7 +11,12 @@ extension Workspace {
         fileTreeViewCount += 1
         guard !fileTreeActive else { return }
         fileTreeActive = true
-        track { [weak self] in await self?.refreshFileTreeNow() }
+        // Once the first snapshot is built the tree selects the file that is open now: it may have changed while the tree
+        // was away (a Search result) or been open before the tree ever showed (a tab restored at launch).
+        track { [weak self] in
+            await self?.refreshFileTreeNow()
+            self?.followActiveTabInTree()
+        }
     }
 
     /// The tree view calls this when it goes away: events stop scheduling scans.
@@ -27,11 +32,14 @@ extension Workspace {
     public func revealInTree() {
         guard mode == .code, let path = codeLayout.focusedGroup.activeTab,
               untitledNumbers[path] == nil else { return }
-        let before = fileTree.expandedPaths
-        guard fileTree.reveal(path) != nil else { return }
-        fileTreeSelection = path
-        fileTreeScroll?(path)
-        if fileTree.expandedPaths != before { noteExpandedFoldersChanged() }
+        selectInTree(path)
+    }
+
+    /// The focused group's active tab changed: the tree selects its file, opening the folders above it and scrolling to
+    /// it. Never moves keyboard focus, and does nothing for a file the tree lacks.
+    func followActiveTabInTree() {
+        guard mode == .code, fileTreeActive else { return }
+        revealInTree()
     }
 
     /// False for events the tree never lists (under `.git` or a directory FileIndex skips) and for events on a file the
@@ -76,6 +84,10 @@ extension Workspace {
             return
         }
         let paths = await fileIndex.paths(), truncated = await fileIndex.isTruncated
+        // A made-empty folder stays listed only while the host still has it.
+        for folder in fileTree.extraFolders.sorted() where await host.fs.kind(projectRoot.appendingHostPath(folder).standardized(for: host)) != .directory {
+            fileTree.extraFolders.remove(folder)
+        }
         await fileTree.update(paths: paths, truncated: truncated)
     }
 }

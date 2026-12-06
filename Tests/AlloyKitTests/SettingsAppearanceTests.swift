@@ -47,6 +47,19 @@ import Testing
         for _ in 0..<times { try t.settings.performAccessibilityAction(.increment, on: t.settings.element(identifier: id)) }
     }
 
+    /// The slider tracks start and end at the same x whatever their value label says ("6" against "100%").
+    @Test func sliderTracksShareTheirEdges() async throws {
+        let t = try await setup()
+        defer { t.controller.stop() }
+        let ids = ["settings-appearance-gutter", "settings-appearance-corners", "settings-appearance-control-opacity",
+                   "settings-appearance-see-through"]
+        let frames = try ids.map { try t.settings.element(identifier: $0).frame }
+        for (id, frame) in zip(ids, frames) {
+            #expect(frame.minX.value == frames[0].minX.value, "\(id) starts at \(frame.minX.value)")
+            #expect(frame.maxX.value == frames[0].maxX.value, "\(id) ends at \(frame.maxX.value) not \(frames[0].maxX.value)")
+        }
+    }
+
     @Test func slidersWriteOverrides() async throws {
         let t = try await setup()
         defer { t.controller.stop() }

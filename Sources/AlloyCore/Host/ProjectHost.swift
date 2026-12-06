@@ -96,6 +96,9 @@ public protocol HostFileSystem: Sendable {
     func remove(_ url: URL) async throws
     func move(_ from: URL, to: URL) async throws
     func createDirectory(_ url: URL) async throws                    // intermediate dirs, no error if exists
+    /// Creates the last folder of `url` (and any parents) and says whether it made it: false when it already existed. A local
+    /// host does it in one step, so two processes racing for a name cannot both win; another host checks, then creates.
+    func createDirectoryExclusively(_ url: URL) async throws -> Bool
     func realpath(_ url: URL) async -> URL                           // FSEventsSource.realPath semantics
 }
 
@@ -126,4 +129,12 @@ public protocol HostProcesses: Sendable {
              terminateAfter: Double, killAfter: Double) async -> HostRun
     func git(_ args: [String], in root: URL, stdin: Data?, readOnly: Bool,
              terminateAfter: Double, killAfter: Double) async -> HostRun   // LocalProcesses: GitProcess.run
+}
+
+extension HostFileSystem {
+    public func createDirectoryExclusively(_ url: URL) async throws -> Bool {
+        guard await kind(url) == .missing else { return false }
+        try await createDirectory(url)
+        return true
+    }
 }

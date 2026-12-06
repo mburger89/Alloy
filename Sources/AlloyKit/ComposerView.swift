@@ -234,14 +234,14 @@ struct ComposerView: Component {
     }
 
     /// "640×480 · 1.2 MB".
-    /// The effort menu's title: the current level, or "Effort" for the CLI default.
+    /// The effort menu's title: "Effort: High" for the current level, or "Effort" for the CLI default.
     static func effortLabel(_ level: String?) -> String {
         switch level {
-        case "low": "Low"
-        case "medium": "Medium"
-        case "high": "High"
-        case "xhigh": "Extra high"
-        case "max": "Max"
+        case "low": "Effort: Low"
+        case "medium": "Effort: Medium"
+        case "high": "Effort: High"
+        case "xhigh": "Effort: Extra high"
+        case "max": "Effort: Max"
         default: "Effort"
         }
     }

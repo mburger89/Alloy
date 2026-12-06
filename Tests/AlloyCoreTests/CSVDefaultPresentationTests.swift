@@ -79,6 +79,27 @@ import Testing
         let e = Env(); defer { e.cleanup() }
         #expect(!e.ws.hasChanges("a.swift"))
     }
+
+    /// Typing and then undoing leaves live edit records but no net change against the baseline: no diff picker.
+    @Test func editUndoneBackToTheBaselineHasNoChanges() {
+        let e = Env(); defer { e.cleanup() }
+        e.ws.ledger.files["a.swift"] = FileLedger(path: "a.swift", baseline: "let a = 1\n")
+        e.ws.ledger.files["a.swift"]?.applyFullText(author: .user, newText: "let a = 2\n", toolUseID: nil, date: Date())
+        #expect(e.ws.hasChanges("a.swift"))
+        e.ws.ledger.files["a.swift"]?.applyFullText(author: .user, newText: "let a = 1\n", toolUseID: nil, date: Date())
+        #expect(!e.ws.hasChanges("a.swift"))
+    }
+
+    /// An edit that keeps the length (a replaced character) is a net change; one undone to the baseline is not.
+    @Test func sameLengthEditCountsAsAChange() {
+        var ledger = FileLedger(path: "a.swift", baseline: "let a = 1\n")
+        ledger.applyFullText(author: .user, newText: "let a = 2\n", toolUseID: nil, date: Date())
+        #expect(ledger.differsFromOldView)
+        ledger.applyFullText(author: .user, newText: "let a = 1\n", toolUseID: nil, date: Date())
+        #expect(!ledger.differsFromOldView)
+        ledger.applyFullText(author: .user, newText: "let a = 11\n", toolUseID: nil, date: Date())
+        #expect(ledger.differsFromOldView)
+    }
 }
 
 /// A quick-open focus request that no view took does not linger to steal the keyboard from a later open.

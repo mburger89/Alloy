@@ -34,6 +34,8 @@ import Testing
         }
         window.installAlloyMenu(rig.workspace)
         try await window.runUntil { (try? window.element(identifier: "code-view")) != nil }
+        // Wide enough that the header keeps the segmented layout picker (a compact header shows one menu).
+        try window.widenFilePanel(to: 450)
         for _ in 0..<6 { window.tick(); await Task.yield() }
         return Setup(rig: rig, window: window, controller: controller)
     }

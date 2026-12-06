@@ -28,9 +28,12 @@ struct TerminalFindBar: Component, Equatable {
                     }
                 }
                 .accessibilityIdentifier("terminal-find-field")
-            Text(verbatim: store.findStatus == .notFound ? "No matches" : "")
-                .font(size: 11).foregroundColor(.mutedInk)
-                .accessibilityIdentifier("terminal-find-status")
+            // Only while there is something to say: an empty label is an element request on every key frame.
+            if store.findStatus == .notFound {
+                Text(verbatim: "No matches")
+                    .font(size: 11).foregroundColor(.mutedInk)
+                    .accessibilityIdentifier("terminal-find-status")
+            }
             Button("\u{2191}") { store.find(next: false) }.accessibilityIdentifier("terminal-find-prev")
             Button("\u{2193}") { store.find(next: true) }.accessibilityIdentifier("terminal-find-next")
             Button("\u{2715}") { store.closeFind() }.accessibilityIdentifier("terminal-find-close")

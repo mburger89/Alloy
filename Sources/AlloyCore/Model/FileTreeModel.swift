@@ -48,9 +48,18 @@ public struct FileTreeSnapshot: Sendable, Equatable {
 
     /// Folders come from the file paths only, so there are no empty folders. Per folder: folders first, then files,
     /// each by `name.lowercased()` then `name`.
-    public static func build(paths: [String], truncated: Bool) -> FileTreeSnapshot {
+    /// `extraFolders` are folders the tree lists although no listed file lives in them (an empty folder just made).
+    public static func build(paths: [String], truncated: Bool, extraFolders: Set<String> = []) -> FileTreeSnapshot {
         var children: [String: [FileTreeEntry]] = [:]
         var folders: Set<String> = [""]
+        for extra in extraFolders.sorted() where !extra.isEmpty {
+            var folder = extra
+            while folders.insert(folder).inserted {
+                let up = Self.parentPath(folder)
+                children[up, default: []].append(FileTreeEntry(path: folder, name: Self.lastName(folder), isFolder: true))
+                folder = up
+            }
+        }
         for path in paths where !path.isEmpty {
             let parent = Self.parentPath(path)
             // Register the chain of folders above the file once; a known folder ends the climb.
@@ -119,6 +128,10 @@ public final class FileTreeModel {
     @ObservationIgnored private var expansions: [String: FolderExpansion] = [:]
     @ObservationIgnored private var lastPaths: [String] = []
     @ObservationIgnored private var lastTruncated = false
+    @ObservationIgnored private var lastExtraFolders: Set<String> = []
+    /// Empty folders made from the tree this session: the file scan lists files only, so a folder with none would vanish.
+    /// A scan drops one the host no longer has.
+    @ObservationIgnored public var extraFolders: Set<String> = []
     @ObservationIgnored private var lastChanges: [ChangedFile] = []
     @ObservationIgnored private var generation = 0
     /// Counters tests read: tree builds that ran, and mark computations.
@@ -184,15 +197,16 @@ public final class FileTreeModel {
     func update(paths: [String], truncated: Bool) async {
         generation += 1
         let mine = generation
-        let old = lastPaths, oldTruncated = lastTruncated
+        let old = lastPaths, oldTruncated = lastTruncated, oldExtra = lastExtraFolders, extra = extraFolders
         let built = await Task.detached(priority: .userInitiated) { () -> FileTreeSnapshot? in
-            if paths == old, truncated == oldTruncated { return nil }
-            return FileTreeSnapshot.build(paths: paths, truncated: truncated)
+            if paths == old, truncated == oldTruncated, extra == oldExtra { return nil }
+            return FileTreeSnapshot.build(paths: paths, truncated: truncated, extraFolders: extra)
         }.value
         guard mine == generation, let built else { return }
         buildCount += 1
         lastPaths = paths
         lastTruncated = truncated
+        lastExtraFolders = extra
         snapshot = built
         snapshotDidChange?()
     }

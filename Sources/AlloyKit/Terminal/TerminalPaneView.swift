@@ -17,6 +17,8 @@ struct TerminalPaneView: Component, Equatable {
     var store: TerminalPanelStore?
     /// True while any focusable descendant (the `TerminalView`) holds focus (MetalUI focus-within on a plain container).
     @FocusState private var paneFocused: Bool
+    static let padX = Pixels(6)
+    static let padY = Pixels(4)
     /// Tells this mount of the pane from the next one (a split remounts it).
     @State private var viewID = UUID()
     @Environment(\.clipboard) private var clipboard
@@ -81,17 +83,25 @@ struct TerminalPaneView: Component, Equatable {
                 TerminalPasteConfirm(paneID: paneID, store: store)
             }
             if let source {
+                // Ghostty-like inner padding; the grid (and so the pty's cols and rows) is measured inside it.
                 terminal(source)
             } else {
                 overlay()
             }
         }
+        // Ghostty-like inner padding; the grid (and so the pty's cols and rows) is measured inside it. The pane is filled
+        // with the terminal background so the padding reads as part of the terminal.
+        .padding(.horizontal, source == nil ? 0 : Self.padX).padding(.vertical, source == nil ? 0 : Self.padY)
+        .background(source == nil ? Color.clear : appearance.palette.background)
         .focused($paneFocused)
         .onAppear {
             store?.clipboard = clipboard
             if store?.takeFocusOnAppear(paneID) == true { paneFocused = true }
         }
-        .onChange(of: store?.terminalFocusToken ?? 0) { _, _ in paneFocused = true }
+        .onChange(of: store?.terminalFocusToken ?? 0) { _, _ in
+            // Only the layout's focused pane takes a focus request (with a split, every mounted pane sees the token).
+            if store?.isFocusedPane(paneID) ?? true { paneFocused = true }
+        }
         .onChange(of: paneFocused) { _, now in store?.paneDidChangeFocus(paneID, focused: now, view: viewID) }
         // A remount (a split) drops the focus without a blur report.
         .onDisappear { store?.paneViewDisappeared(paneID, view: viewID) }

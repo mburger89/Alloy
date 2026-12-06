@@ -145,6 +145,8 @@ extension TestWindow {
 @MainActor
 private func makeTestCenter(launcher: LauncherModel) -> CommandCenter {
     let center = CommandCenter(launcher: launcher)
+    // New Window needs a data folder to name scratch folders in; tests never start a process (`startNewInstance` stays a no-op).
+    center.scratchDirectory = URL(fileURLWithPath: "/home/me/data/Alloy/Scratch", isDirectory: true)
     let id = ObjectIdentifier(center)
     BuiltinCommands.register(into: center, launcher: launcher, settings: { testSettingsControllers[id] },
                              themes: { testThemeControllers[id] }, connect: { testConnectControllers[id] })

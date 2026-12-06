@@ -124,6 +124,9 @@ private func ratio(_ a: RGB, _ b: RGB) -> Double {
             add("chat.\(kind).link", .linkInk, [s.tint], 4.5)
         }
         add("chat.empty", secondary, [.chatFill], 4.5)
+        // The empty chat's shortcut hints (muted) and the intro line above them (normal ink), on the chat fill.
+        add("chat.hints.row", secondary, [.chatFill], 4.5)
+        add("chat.hints.intro", text, [.chatFill], 4.5)
         add("chat.user.text", text, [.sidebarFill], 4.5)
         add("chat.user.caption", secondary, [.sidebarFill], 4.5)
         add("chat.sessionMessage.text", text, [.sidebarFill], 4.5)
@@ -328,6 +331,23 @@ private func ratio(_ a: RGB, _ b: RGB) -> Double {
             if value < minimum { failures.append("\(pair.id) \(String(format: "%.2f", value)) < \(minimum)") }
         }
         #expect(failures.isEmpty, "\(themeID): \(failures.joined(separator: "; "))")
+    }
+
+    /// The file tree's selected row, in every built-in theme: its name (the primary text colour) and its icon (the muted ink)
+    /// on the selection tint over the sidebar, each at 4.5:1 with no relaxed tier. The tree fills the row with
+    /// `sessionSelection` (the theme's own slot), not the accent, so no on-accent ink is needed.
+    @Test(arguments: ["dracula", "alloy-dark", "alloy-light", "solarized-dark", "solarized-light", "one-dark"])
+    func treeSelectionIsReadableInEveryBuiltInTheme(themeID: String) throws {
+        let library = ThemeLibrary(builtIns: BuiltInThemes.all)
+        let resolved = try #require(library.resolve(themeID))
+        let dark = resolved.appearance == .dark
+        let layers: [Color] = [.sidebarFill, .sessionSelection]
+        let pairs = [Pair(id: "tree.selected.name", foreground: .textPrimary, layers: layers, minimum: 4.5),
+                     Pair(id: "tree.selected.icon", foreground: .mutedInk, layers: layers, minimum: 4.5)]
+        let results = try Self.resolve(pairs, dark: dark, theme: ThemeApplier.theme(for: resolved))
+        for (pair, value) in results { #expect(value >= pair.minimum, "\(themeID) \(pair.id) \(String(format: "%.2f", value)) < 4.5") }
+        // The default theme too (no applied theme).
+        for (pair, value) in try Self.resolve(pairs, dark: dark) { #expect(value >= pair.minimum, "default \(pair.id) \(String(format: "%.2f", value))") }
     }
 
     /// The built-in themes' tiered rule. Comments, and text or syntax drawn on a highlight fill (selection, find matches, diff

@@ -49,7 +49,7 @@ extension DiagnosticCountsBadge: Equatable {
 }
 
 extension ServerStatusLabel: Equatable {
-    nonisolated static func == (a: Self, b: Self) -> Bool { a.workspace === b.workspace && a.path == b.path }
+    nonisolated static func == (a: Self, b: Self) -> Bool { a.workspace === b.workspace && a.path == b.path && a.pane == b.pane }
 }
 
 extension DefinitionMessage: Equatable {

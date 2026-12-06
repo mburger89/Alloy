@@ -804,7 +804,9 @@ struct AppearanceSection: Component {
                 .disabled(disabled)
                 .accessibilityLabel(title)
                 .accessibilityIdentifier(id)
+            // A fixed column, so every track ends at the same x whatever the label says ("6" or "100%").
             Text(verbatim: "\(Int(value.rounded()))\(unit)").font(size: 11).foregroundColor(.mutedInk)
+                .frame(width: Pixels(40), alignment: .trailing)
         }
     }
 

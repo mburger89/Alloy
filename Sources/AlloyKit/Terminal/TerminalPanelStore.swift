@@ -132,7 +132,7 @@ final class TerminalPanelStore {
             workspace.onTerminalFocusRequested = { [weak self] in self?.requestTerminalFocus() }
             workspace.terminalFocusActions = TerminalFocusActions(
                 isFocused: { [weak self] in self.map { $0.workspace.mode == .code && $0.hasFocus } ?? false },
-                closeTab: { [weak self] in self?.closeActiveTab() },
+                closeTab: { [weak self] in self?.closeFocusedPane() },
                 cycleTab: { [weak self] step in self?.cycleTab(step) },
                 newTab: { [weak self] in self?.newTab() },
                 copy: { [weak self] in self?.copySelection() },
@@ -439,6 +439,8 @@ final class TerminalPanelStore {
         terminalFocusToken &+= 1
     }
 
+    func isFocusedPane(_ pane: UUID) -> Bool { workspace.terminalLayout.active?.focusedPane == pane }
+
     /// True once, for the pane `requestTerminalFocus` named, when its view appears.
     func takeFocusOnAppear(_ pane: UUID) -> Bool {
         guard focusOnAppearPane == pane else { return false }
@@ -569,6 +571,15 @@ final class TerminalPanelStore {
         if let id = workspace.terminalLayout.activeTab { closeTab(id) }
     }
 
+    /// ⌘W in the terminal: closes only the focused pane and hands the keyboard to its sibling. The last pane of a tab
+    /// closes the tab (the last tab hides the panel).
+    func closeFocusedPane() {
+        guard let pane = workspace.terminalLayout.active?.focusedPane else { return }
+        let hadFocus = hasFocus
+        closePane(pane)
+        if hadFocus, visible { requestTerminalFocus() }
+    }
+
     /// Selects the neighbouring terminal tab, wrapping.
     func cycleTab(_ step: Int) {
         let layout = workspace.terminalLayout
@@ -609,7 +620,11 @@ final class TerminalPanelStore {
     }
     func closeTab(_ id: UUID) { mutate { $0.closeTab(id) }; prune(); if !visible { hide() } }
     func closePane(_ id: UUID) { mutate { $0.closePane(id) }; prune(); if !visible { hide() } }
-    func splitActive(axis: SplitAxis) { mutate { $0.split(axis: axis) } }
+    /// Splits the focused pane; the new pane takes keyboard focus (it mounts after the request, so it focuses on appearing).
+    func splitActive(axis: SplitAxis) {
+        mutate { $0.split(axis: axis) }
+        requestTerminalFocus()
+    }
 
     private func mutate(_ body: (inout TerminalLayout) -> Void) {
         var layout = workspace.terminalLayout
