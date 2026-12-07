@@ -61,6 +61,7 @@ extension BuiltInThemes {
     "codeInactiveSelectionFill": "#0F3840",
     "findMatchFill": "#213C2C",
     "currentFindMatchFill": "#364726",
+    "currentFindMatchBorder": "#B58900",
     "snippetPlaceholderFill": "#00252E",
     "diagnosticError": "#E77472",
     "diagnosticWarning": "#BF9100",

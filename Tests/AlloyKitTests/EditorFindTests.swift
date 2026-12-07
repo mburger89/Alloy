@@ -48,6 +48,7 @@ import Testing
             await search(view, "ab")
             #expect(view.decorations.theme.inactiveSelection == CodeTheme.alloy.inactiveSelection)
             view.step(1)
+            #expect(view.decorations.theme.currentFindMatchBorder != nil)
             // The match is the selection, and the selection of an unfocused view is opaque grey that would cover the
             // current-match fill: while a match is current the unfocused selection draws as the current-match fill.
             #expect(view.decorations.currentMatch == 0)

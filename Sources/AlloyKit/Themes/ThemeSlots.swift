@@ -84,6 +84,7 @@ public enum ThemeSlots {
         key("codeInactiveSelectionFill", CodeInactiveSelectionFill.self, "Selection fill in code views that are not the focused view of the key window."),
         key("findMatchFill", FindMatchFill.self, "Highlight of find matches in code views."),
         key("currentFindMatchFill", CurrentFindMatchFill.self, "Highlight of the current find match."),
+        key("currentFindMatchBorder", CurrentFindMatchBorder.self, "Outline of the current find match."),
         key("snippetPlaceholderFill", SnippetPlaceholderFill.self, "Tint of the placeholders of a running snippet other than the current one."),
         key("diagnosticError", DiagnosticErrorKey.self, "Errors from language servers: gutter bar, text tint and message row."),
         key("diagnosticWarning", DiagnosticWarningKey.self, "Warnings from language servers: gutter bar, text tint and message row."),

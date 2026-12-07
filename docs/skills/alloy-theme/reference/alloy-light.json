@@ -9,6 +9,7 @@
     "commandTint" : "#E9ECEF",
     "controlBorder" : "#8A8F99",
     "controlFill" : "#E0E3EA",
+    "currentFindMatchBorder" : "#9A6700",
     "currentFindMatchFill" : "#FFDD9E",
     "diagnosticError" : "#B81D28",
     "diagnosticInfo" : "#0757B8",

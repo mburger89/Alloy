@@ -183,6 +183,10 @@ struct FindMatchFill: ThemeColorKey {
 struct CurrentFindMatchFill: ThemeColorKey {
     static let defaultValue = Color(light: Color(hex: 0xFFDD9E), dark: Color(hex: 0x4D3E12))
 }
+/// The outline of the current find match: the fills alone are too close in a dark theme, so the code view strokes it at 3:1 on both find fills.
+struct CurrentFindMatchBorder: ThemeColorKey {
+    static let defaultValue = Color(light: Color(hex: 0x9A6700), dark: Color(hex: 0xE3B341))
+}
 /// The placeholders of a running snippet other than the current one: opaque so syntax colours keep 4.5:1 on it.
 struct SnippetPlaceholderFill: ThemeColorKey {
     static let defaultValue = Color(light: Color(hex: 0xE6E9F0), dark: Color(hex: 0x2B303C))
@@ -300,6 +304,7 @@ extension Color {
     static let codeInactiveSelectionFill = Color(CodeInactiveSelectionFill.self)
     static let findMatchFill = Color(FindMatchFill.self)
     static let currentFindMatchFill = Color(CurrentFindMatchFill.self)
+    static let currentFindMatchBorder = Color(CurrentFindMatchBorder.self)
     static let snippetPlaceholderFill = Color(SnippetPlaceholderFill.self)
     static let diagnosticError = Color(DiagnosticErrorKey.self)
     static let diagnosticWarning = Color(DiagnosticWarningKey.self)
@@ -322,5 +327,5 @@ extension CodeTheme {
     /// MetalUI's default code theme with a clear background, so the code sits on the file island's own surface (the default
     /// `surface` painted opaque white on a light island), and the colours that fail 4.5:1 replaced: selection, line numbers
     /// the find highlights and the snippet placeholders.
-    static let alloy = CodeTheme(background: .clear, selection: .codeSelectionFill, gutterForeground: .mutedInk, findMatch: .findMatchFill, currentFindMatch: .currentFindMatchFill, inactiveSelection: .codeInactiveSelectionFill, snippetPlaceholder: .snippetPlaceholderFill)
+    static let alloy = CodeTheme(background: .clear, selection: .codeSelectionFill, gutterForeground: .mutedInk, findMatch: .findMatchFill, currentFindMatch: .currentFindMatchFill, inactiveSelection: .codeInactiveSelectionFill, snippetPlaceholder: .snippetPlaceholderFill, currentFindMatchBorder: .currentFindMatchBorder)
 }

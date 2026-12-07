@@ -166,4 +166,28 @@ import Testing
         let value = (max(a, b) + 0.05) / (min(a, b) + 0.05)
         #expect(value >= 1.6, "\(themeID) track vs surface \(String(format: "%.2f", value)) < 1.6")
     }
+
+    /// WCAG 1.4.11: the outline of the current find match reads at 3:1 on both find fills and on the panel behind them.
+    @Test func currentFindMatchBorderHasThreeToOneOnTheFindFillsAndThePanel() throws {
+        for entry in BuiltInThemes.all {
+            let theme = try resolve(entry.id)
+            let border = try #require(theme.colors["currentFindMatchBorder"], "\(entry.id) lacks currentFindMatchBorder")
+            for fill in ["currentFindMatchFill", "findMatchFill", "panelFill"] {
+                let ratio = ThemeContrast.ratio(border, try #require(theme.colors[fill]))
+                #expect(ratio >= 3, "\(entry.id) border on \(fill) \(String(format: "%.2f", ratio)) < 3")
+            }
+        }
+    }
+
+    @Test func aUserThemeWithoutTheBorderKeyGetsItsBaseThemesBorder() throws {
+        let json = ##"{"name":"t","appearance":"dark","base":"dracula","colors":{"accent":"#112233"}}"##
+        let file = try ThemeFile.parse(Data(json.utf8))
+        #expect(file.colors["currentFindMatchBorder"] == nil)
+        var library = ThemeLibrary(builtIns: BuiltInThemes.all)
+        library.user = [ThemeEntry(id: "user/t", file: file, isBuiltIn: false, url: nil)]
+        let resolved = try #require(library.resolve("user/t"))
+        #expect(resolved.colors["accent"]?.hex.uppercased() == "#112233")
+        #expect(resolved.colors["currentFindMatchBorder"] == (try resolve("dracula")).colors["currentFindMatchBorder"])
+        #expect(resolved.colors["currentFindMatchBorder"] != nil)
+    }
 }

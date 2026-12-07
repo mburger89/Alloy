@@ -212,6 +212,7 @@ Every slot name a theme file can set, with its purpose. MetalUI tokens come firs
 | `codeInactiveSelectionFill` | Selection fill in code views that are not the focused view of the key window. |
 | `findMatchFill` | Highlight of find matches in code views. |
 | `currentFindMatchFill` | Highlight of the current find match. |
+| `currentFindMatchBorder` | Outline of the current find match. |
 | `snippetPlaceholderFill` | Tint of the placeholders of a running snippet other than the current one. |
 | `diagnosticError` | Errors from language servers: gutter bar, text tint and message row. |
 | `diagnosticWarning` | Warnings from language servers: gutter bar, text tint and message row. |
