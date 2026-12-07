@@ -544,6 +544,8 @@ private final class HeldLaunch: DetachingTransport, @unchecked Sendable {
         rig.fakeClaude(traces.claudeEnv)
         try await rig.open()
         let first = try #require(rig.workspace)
+        // The window's own first session (made at open, dormant) is not part of this story.
+        await first.closeSession(try #require(first.sessions.first).id)
         let ada = await first.newSession(name: "Ada")
         await rig.until("Ada's first turn") { ada.status == .idle && texts(ada) == ["alpha"] }
         await first.settle()
@@ -1549,6 +1551,8 @@ private final class HeldLaunch: DetachingTransport, @unchecked Sendable {
         rig.fakeClaude(traces.claudeEnv)
         try await rig.open()
         let ws = try #require(rig.workspace)
+        // The window's own first session (made at open, dormant) is not part of this story.
+        await ws.closeSession(try #require(ws.sessions.first).id)
         let s = await ws.newSession(name: "Ada")
         await rig.until("first turn") { s.status == .idle && texts(s) == ["alpha"] }
         await ws.settle()

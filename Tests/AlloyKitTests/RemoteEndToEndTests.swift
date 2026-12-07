@@ -247,7 +247,12 @@ import Testing
         rig.tick(5)
         try await Task.sleep(for: .milliseconds(300))
         // Sessions are made and started: their agent (the fake claude) is a child of the daemon.
-        await rig.until("sessions started") { !ws.sessions.isEmpty && ws.sessions.allSatisfy { $0.status == .idle } }
+        // The window's own first session (made at open) stays dormant until a prompt; the ones asked for here are started.
+        let first = try #require(ws.sessions.first)
+        #expect(first.status == .dormant)
+        await rig.until("sessions started") {
+            ws.sessions.count > 1 && ws.sessions.filter { $0.id != first.id }.allSatisfy { $0.status == .idle }
+        }
         watch.sample("new session")
 
         // Search and git: both run on the server.

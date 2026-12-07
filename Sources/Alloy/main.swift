@@ -455,8 +455,7 @@ if let workspace = model.workspace {
     let startupFile: String? = if case .open(_, let file) = initial.choice { file } else { nil }
     Task {
         await workspace.restore(opening: startupFile)
-        // New Window: a Claude session ready to type into, its folder still to come.
-        if workspace.isScratch { await workspace.openScratchSession() }
+        // `restore` opens the first session (a New Window's too, its folder still to come).
         StartupTrace.mark("restore-finished")
         center.plugins?.noteStartupComplete()
     }

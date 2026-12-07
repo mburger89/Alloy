@@ -97,7 +97,7 @@ import Testing
         for session in [a, b, c, d] {
             let item = try #require(menu.item(accessibilityIdentifier: "code-session-\(session.id.uuidString)"))
             #expect(item.title == session.name)
-            #expect(item.accessibilityLabel == "\(session.name), \(statusWord(session.status))", "screen readers hear the status")
+            #expect(item.accessibilityLabel == "\(session.name), \(statusWord(session))", "screen readers hear the status")
             let image = try #require(item.image)
             #expect(image.symbol == "circle.fill")
             let expected = MenuEvaluation { Button("x", systemImage: "circle.fill") {}.tint(statusDotColor(session)) }.items.first?.image?.tint
@@ -196,7 +196,7 @@ import Testing
         window.tick(); window.tick()
         func label() -> String? { (try? window.element(identifier: "code-chat-expand"))?.label }
         #expect(exists(window, "code-chat-expand") && !exists(window, "code-chat-strip-status"))
-        try await window.runUntil { label() == "Expand chat, \(statusWord(a.status))" }
+        try await window.runUntil { label() == "Expand chat, \(statusWord(a))" }
         await rig.transports[0].emit(.assistantBlock(messageID: "m1", block: .text("busy")))
         try await settled { a.status == .working }
         try await window.runUntil { label() == "Expand chat, Working" }

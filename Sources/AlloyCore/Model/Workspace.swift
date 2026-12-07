@@ -925,7 +925,7 @@ public final class Workspace {
 
     @discardableResult
     func newSession(name: String, purpose: SessionPurpose, select: Bool = false,
-                    backend: SessionBackend = .claude) async -> Session {
+                    backend: SessionBackend = .claude, dormant: Bool = false) async -> Session {
         if host.id == .local { ensureLoaded() } else { await prepareStore() }
         let s = Session(id: UUID(), name: allowedName(name, for: nil), colorIndex: records.count % 12, projectRoot: projectRoot,
                         purpose: purpose, backend: backend, agentName: agentDisplayName(for: backend))
@@ -940,7 +940,8 @@ public final class Workspace {
         persistSessions()
         // A scratch window's agent starts at the first prompt, when its folder exists: until then the session is dormant, as a
         // restored one is, and the first send wakes it.
-        if scratchPending { s.status = .dormant; return s }
+        // `dormant` asks for the same (the auto-created first session of an opened project).
+        if scratchPending || dormant { s.status = .dormant; return s }
         await launch(s, resume: false)
         return s
     }
@@ -3491,8 +3492,29 @@ public final class Workspace {
         // A project on another host: what agents wrote while away is imported and the running sessions attached, before
         // anything that resumes the watches or re-syncs runs.
         if let hook = remoteAfterRestore { await hook() }
+        // Every open path (launch, Open Folder, Recents, a remote project, a New Window) ends here.
+        if await openFirstSessionIfNone() == nil { focusComposerIfSelectedIsBlank() }
         // Commits made while Alloy was closed: files the ledger still shows as changed may now equal HEAD.
         track { [weak self] in await self?.checkGitBaselines() }
+    }
+
+    /// A window that opened with no open session gets one, ready to type into: "Session 1", selected, composer focus requested and
+    /// dormant, so nothing is spawned until the first prompt wakes it. Closed sessions do not count. Only `restore()` calls it, so
+    /// closing the last session later leaves the empty state. A project on another host whose daemon runs no agents gets none: such a
+    /// session could not start, and the sidebar already says why.
+    @discardableResult
+    func openFirstSessionIfNone() async -> Session? {
+        guard sessions.isEmpty, !isShuttingDown, host.id == .local || remoteAgentsAvailable else { return nil }
+        let s = await newSession(name: "Session 1", purpose: .coding, select: true, dormant: true)
+        composerFocusRequest = s.id
+        return s
+    }
+
+    /// A window that opens on a restored session nobody has prompted yet (an empty chat with the shortcut hints) puts the cursor in
+    /// its composer, as the auto-created one does. A session with a conversation does not take focus. Open time only.
+    private func focusComposerIfSelectedIsBlank() {
+        guard let s = selectedSessionID.flatMap({ session($0) }), s.isTranscriptEmpty, !s.hasConversation, !s.hasTurn else { return }
+        composerFocusRequest = s.id
     }
 
     /// Rebuilds the sessions the store records that this window does not show yet, dormant.

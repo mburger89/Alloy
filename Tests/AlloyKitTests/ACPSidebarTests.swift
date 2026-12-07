@@ -27,6 +27,10 @@ import Testing
         let rig = Rig(agents: [uiFake])
         let claude = await rig.workspace.newSession(name: "C")
         #expect(!claude.backend.isACP)
+        // Usage arrives (a fresh row shows no figures).
+        await rig.transports[0].emit(.result(TurnResult(subtype: "success", isError: false, costUSD: 0.30, inputTokens: 1_000,
+                                                        outputTokens: 100, sessionID: "s", terminalReason: nil)))
+        try await acpUntil { claude.totalTokens > 0 }
         let window = try alloyWindow(rig.workspace)
         for _ in 0..<3 { window.tick(); await Task.yield() }
         // The Claude row keeps its cost and token texts.

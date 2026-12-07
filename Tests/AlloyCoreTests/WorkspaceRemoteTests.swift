@@ -165,6 +165,9 @@ import Testing
         defer { rig.cleanUp() }
         try rig.write("a.swift", "let a = 1\n")
         await rig.ws.restore()
+        // Opening saved the auto-created first session's record; only writes after that count against the pause.
+        await rig.ws.settle()
+        let writesAfterOpen = rig.script.writes
         await rig.ws.open("a.swift")
         let doc = try #require(rig.ws.document("a.swift"))
         _ = doc.buffer.replace(0..<0, with: "// typed\n")
@@ -174,7 +177,7 @@ import Testing
         #expect(rig.ws.autosave.paused)
         await rig.runAutosave(after: 5)
         #expect(rig.clock.pendingSleepers == 0)        // no timer fires while paused
-        #expect(rig.script.writes.isEmpty)
+        #expect(rig.script.writes == writesAfterOpen)
         #expect(doc.isDirty)
 
         await rig.goOnline()

@@ -57,7 +57,7 @@ struct SessionMenuHeader: Component, Equatable {
         HStack(spacing: codeSessionHeaderSpacing) {
             if let current {
                 Circle().fill(statusDotColor(current)).frame(width: codeStatusDotSize, height: codeStatusDotSize)
-                    .accessibilityLabel(statusWord(current.status))
+                    .accessibilityLabel(statusWord(current))
                     .accessibilityIdentifier("code-session-status")
             }
             // Each item's tinted dot is its status (`.tint`: a foreground style has no effect in a menu). The title is the name; the
@@ -66,7 +66,7 @@ struct SessionMenuHeader: Component, Equatable {
                 for session in workspace.sessions {
                     Button { workspace.selectedSessionID = session.id } label: { Label(session.name, systemImage: "circle.fill") }
                         .tint(statusDotColor(session))
-                        .accessibilityLabel("\(session.name), \(statusWord(session.status))")
+                        .accessibilityLabel("\(session.name), \(statusWord(session))")
                         .accessibilityIdentifier("code-session-\(session.id.uuidString)")
                 }
                 Divider()
@@ -130,7 +130,7 @@ struct CollapsedChatStrip: Component, Equatable {
         }
         .buttonStyle(.plain)
         .help("Expand chat")
-        .accessibilityLabel(current.map { "Expand chat, \(statusWord($0.status))" } ?? "Expand chat")
+        .accessibilityLabel(current.map { "Expand chat, \(statusWord($0))" } ?? "Expand chat")
         .accessibilityIdentifier("code-chat-expand")
         .island(style: style, identifier: "island-code-chat-strip")
         .frame(width: Pixels(Float(codeChatStripWidth(style))))

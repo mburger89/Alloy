@@ -81,7 +81,14 @@ struct SectionHeader: Component {
     }
 }
 
-/// The word shown for a session's status.
+/// The word shown for a session: its status's, except that a dormant one that never had a turn (and is no fork) is "Ready" to
+/// type into, not "Paused".
+@MainActor func statusWord(_ session: Session) -> String {
+    if session.status == .dormant, !session.hasTurn, session.forkSource == nil { return "Ready" }
+    return statusWord(session.status)
+}
+
+/// The word shown for a status.
 func statusWord(_ status: SessionStatus) -> String {
     switch status {
     case .dormant: "Paused"
@@ -143,15 +150,20 @@ struct SessionRow: Component {
                 }
                 HStack(spacing: Pixels(6)) {
                     // The status word keeps its room (layout priority): the usage figures give way, not "Needs appr...".
-                    Text(statusWord(session.status)).font(size: 11).foregroundColor(.mutedInk).lineLimit(1).layoutPriority(2)
+                    Text(statusWord(session)).font(size: 11).foregroundColor(.mutedInk).lineLimit(1).layoutPriority(2)
                     if session.backend.isACP {
                         ForEach(Array(Self.usageParts(session).enumerated()), id: \.offset) { _, part in
                             Text(part).font(size: 11).foregroundColor(.mutedInk).lineLimit(1)
                         }
                     } else {
-                        Text(String(format: "$%.2f", session.costUSD)).font(size: 11).foregroundColor(.mutedInk).lineLimit(1).layoutPriority(1)
-                        Text(tokenText(session.totalTokens)).font(size: 11).foregroundColor(.mutedInk).lineLimit(1)
-                            .accessibilityIdentifier("session-tokens-\(id.uuidString)")
+                        // Nothing used yet shows no figure (a new session reads "Ready", not "Ready $0.00 0 tok").
+                        if session.costUSD > 0 {
+                            Text(String(format: "$%.2f", session.costUSD)).font(size: 11).foregroundColor(.mutedInk).lineLimit(1).layoutPriority(1)
+                        }
+                        if session.totalTokens > 0 {
+                            Text(tokenText(session.totalTokens)).font(size: 11).foregroundColor(.mutedInk).lineLimit(1)
+                                .accessibilityIdentifier("session-tokens-\(id.uuidString)")
+                        }
                     }
                 }
                 HStack(spacing: Pixels(6)) {
@@ -218,7 +230,7 @@ struct SessionRow: Component {
     static func usageParts(_ session: Session) -> [String] {
         var parts: [String] = []
         if let u = session.usage {
-            if let cost = u.cost { parts.append((u.currency ?? "USD") == "USD" ? String(format: "$%.2f", cost) : String(format: "%.2f %@", cost, u.currency ?? "")) }
+            if let cost = u.cost, cost > 0 { parts.append((u.currency ?? "USD") == "USD" ? String(format: "$%.2f", cost) : String(format: "%.2f %@", cost, u.currency ?? "")) }
             if let used = u.used, let size = u.size, size > 0 { parts.append("\(shortCount(used))/\(shortCount(size))") }
         }
         if session.totalTokens > 0 { parts.append(tokenText(session.totalTokens)) }
