@@ -48,8 +48,9 @@ import Testing
 
     @Test func expandAndCollapseByKeyboard() async throws {
         let (_, window) = try await treeWindow(["src/a.swift", "src/lib/b.swift", "z.txt"])
-        window.click(at: try center(window, "src"))
+        window.click(at: try center(window, "src"))   // selects the folder and opens it
         await settle(window)
+        window.typeKey(.leftArrow); await settle(window)
         #expect(rowPaths(window) == ["src", "z.txt"])
         window.typeKey(.rightArrow); await settle(window)
         #expect(rowPaths(window) == ["src", "src/lib", "src/a.swift", "z.txt"])
@@ -103,18 +104,47 @@ import Testing
 
     // MARK: - a click on a folder toggles it (#9)
 
-    /// MetalUI GAP: a content `List` selects on a row click and toggles only from the chevron cell; it writes the selection
-    /// only when it changes (so a second click on a selected folder reaches no Alloy code), and a gesture on the row's label
-    /// takes the click away from the selection. Alloy has no hook to toggle on a row click. When MetalUI gains one this
-    /// test starts passing, `withKnownIssue` fails, and the gap is closed.
+    /// The folder's label carries a simultaneous tap that toggles the same expansion state as the chevron.
     @Test func aSingleClickOnAFolderTogglesIt() async throws {
         let (rig, window) = try await treeWindow(["src/a.swift", "z.txt"])
         window.click(at: try center(window, "src")); await settle(window)
         #expect(rig.workspace.fileTreeSelection == "src", "the click selects the folder")
-        withKnownIssue("MetalUI: no per-row click hook; only the chevron toggles") {
-            #expect(rowPaths(window) == ["src", "src/a.swift", "z.txt"], "the click opened it")
-        }
+        #expect(rowPaths(window) == ["src", "src/a.swift", "z.txt"], "the click opened it")
         #expect(rig.workspace.codeLayout.focusedGroup.tabs.isEmpty, "a folder opens nothing")
+    }
+
+    @Test func aSecondClickOnTheSelectedFolderCollapsesIt() async throws {
+        let (rig, window) = try await treeWindow(["src/a.swift", "z.txt"])
+        window.click(at: try center(window, "src")); await settle(window)
+        #expect(rowPaths(window) == ["src", "src/a.swift", "z.txt"])
+        window.click(at: try center(window, "src")); await settle(window)
+        #expect(rowPaths(window) == ["src", "z.txt"], "the second click closed it")
+        #expect(rig.workspace.fileTreeSelection == "src")
+    }
+
+    @Test func aCommandClickOnAFolderKeepsItSelectedAndOpensNothing() async throws {
+        let (rig, window) = try await treeWindow(["src/a.swift", "z.txt"])
+        window.click(at: try center(window, "z.txt")); await settle(window)
+        window.click(at: try center(window, "src"), modifierFlags: .command); await settle(window)
+        #expect(rig.workspace.fileTreeSelection == "src", "the extended selection ends on the clicked folder")
+        #expect(rig.workspace.codeLayout.focusedGroup.tabs.isEmpty, "a modifier click opens nothing")
+    }
+
+    @Test func aDoubleClickOnAFileOpensItOnce() async throws {
+        let (rig, window) = try await treeWindow(["src/a.swift", "z.txt"], expanded: ["src"])
+        window.doubleClick(at: try center(window, "z.txt"))
+        try await window.runUntil { rig.workspace.codeLayout.focusedGroup.activeTab == "z.txt" }
+        await settle(window)
+        #expect(rig.workspace.codeLayout.focusedGroup.tabs == ["z.txt"])
+        #expect(rowPaths(window) == ["src", "src/a.swift", "z.txt"], "no folder toggled")
+    }
+
+    @Test func aRightClickOnAFolderStillOpensTheRowMenu() async throws {
+        let (rig, window) = try await treeWindow(["src/a.swift", "z.txt"])
+        window.rightClick(at: try center(window, "src")); await settle(window)
+        _ = try #require(window.presentedMenu, "the folder row's context menu opened")
+        #expect(rowPaths(window) == ["src", "z.txt"], "a right-click does not toggle the folder")
+        #expect(rig.workspace.codeLayout.focusedGroup.tabs.isEmpty)
     }
 
     @Test func aClickOnAFileDoesNotToggleAnything() async throws {

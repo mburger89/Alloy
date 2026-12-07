@@ -159,7 +159,10 @@ struct FileTreeNodeRow: Component {
                     FileTreeNodeRow(workspace: workspace, entry: $0)
                 }
             } label: {
+                // A click on a folder's name toggles it as the chevron does. The tap runs beside the List's own row
+                // click, so the row still selects and takes ⌘/⇧ extension; files get no tap.
                 FileTreeLabel(workspace: workspace, entry: entry).equatable()
+                    .simultaneousGesture(TapGesture().onEnded { expanded.wrappedValue.toggle() })
             }
         } else {
             FileTreeLabel(workspace: workspace, entry: entry).equatable()
