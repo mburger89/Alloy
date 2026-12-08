@@ -284,16 +284,26 @@ import Testing
         rig.workspace.redundantReads = 5
         try await window.runUntil {
             ((try? window.element(identifier: "knowledge-stats"))?.value ?? (try? window.element(identifier: "knowledge-stats"))?.label)
-                == "Notes answered 3\u{00D7} \u{00B7} 5 repeat reads"
+                == "Saved 3 file reads \u{00B7} 5 repeated reads"
         }
         // Either count alone is enough to show it.
         rig.workspace.notesServed = 0
         try await window.runUntil {
             ((try? window.element(identifier: "knowledge-stats"))?.value ?? (try? window.element(identifier: "knowledge-stats"))?.label)
-                == "Notes answered 0\u{00D7} \u{00B7} 5 repeat reads"
+                == "5 repeated reads"
         }
         rig.workspace.redundantReads = 0
         try await window.runUntil { (try? window.element(identifier: "knowledge-stats")) == nil }
+    }
+
+    @Test func knowledgeStatsTextWording() {
+        #expect(KnowledgeStats.knowledgeStatsText(served: 5, redundant: 3) == "Saved 5 file reads \u{00B7} 3 repeated reads")
+        #expect(KnowledgeStats.knowledgeStatsText(served: 1, redundant: 1) == "Saved 1 file read \u{00B7} 1 repeated read")
+        #expect(KnowledgeStats.knowledgeStatsText(served: 5, redundant: 0) == "Saved 5 file reads")
+        #expect(KnowledgeStats.knowledgeStatsText(served: 1, redundant: 0) == "Saved 1 file read")
+        #expect(KnowledgeStats.knowledgeStatsText(served: 0, redundant: 3) == "3 repeated reads")
+        #expect(KnowledgeStats.knowledgeStatsText(served: 0, redundant: 1) == "1 repeated read")
+        #expect(KnowledgeStats.knowledgeStatsText(served: 0, redundant: 0) == nil)
     }
 
     @Test func knowledgeStatsAndRereadCountsHideWhileSharingIsOff() async throws {

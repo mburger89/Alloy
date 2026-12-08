@@ -259,10 +259,18 @@ struct SessionRow: Component {
 struct KnowledgeStats: Component {
     let workspace: Workspace
 
+    /// "Saved 5 file reads · 3 repeated reads"; a zero count drops its part, both zero gives nil (hidden).
+    static func knowledgeStatsText(served: Int, redundant: Int) -> String? {
+        var parts: [String] = []
+        if served > 0 { parts.append("Saved \(served) file read\(served == 1 ? "" : "s")") }
+        if redundant > 0 { parts.append("\(redundant) repeated read\(redundant == 1 ? "" : "s")") }
+        return parts.isEmpty ? nil : parts.joined(separator: " \u{00B7} ")
+    }
+
     var content: some ElementGroup {
         // Hidden while both counts are zero, as a new session shows no "$0.00 0 tok".
         if workspace.settings.shareKnowledge, workspace.notesServed > 0 || workspace.redundantReads > 0 {
-            Text("Notes answered \(workspace.notesServed)\u{00D7} \u{00B7} \(workspace.redundantReads) repeat reads")
+            Text(Self.knowledgeStatsText(served: workspace.notesServed, redundant: workspace.redundantReads) ?? "")
                 .font(size: 11).foregroundColor(.mutedInk)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(inset(10, 2))
