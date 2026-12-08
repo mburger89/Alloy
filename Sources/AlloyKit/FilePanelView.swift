@@ -435,6 +435,8 @@ struct ServerStatusLabel: Component {
             Text(verbatim: text).font(size: 11).foregroundColor(isProblem ? .warningInk : .mutedInk)
                 // Below the path (0): the file name outlives the status.
                 .lineLimit(1).layoutPriority(-1)
+                .help(Self.fullText(main: main, linters: linters) ?? text)
+                .accessibilityLabel(Self.fullText(main: main, linters: linters) ?? text)
                 .accessibilityIdentifier("file-panel-lsp-status")
         }
         ForEach(compact ? [] : Self.failedLinterEntries(linters), id: \.id) { entry in
@@ -465,10 +467,27 @@ struct ServerStatusLabel: Component {
         switch state {
         case .starting: "\(name) starting\u{2026}"
         case .ready: name
-        case .notInstalled: "\(name) not installed"
+        case .notInstalled: "\(name) missing"   // short, so it fits beside the path; `fullText` has the sentence
         case .failed: "\(name) failed"
         case .stopped: nil
         }
+    }
+
+    /// The whole sentence behind a short label, for the tooltip and the accessibility label.
+    static func fullText(_ name: String, _ state: ServerState) -> String? {
+        switch state {
+        case .notInstalled(let command): "\(name) is not installed: Alloy looked for \u{201C}\(command)\u{201D} on your PATH. Install it and reopen the file."
+        case .failed(let reason): reason.isEmpty ? "\(name) failed" : "\(name) failed: \(reason)"
+        default: text(name, state)
+        }
+    }
+
+    /// `fullText` for the main server, then the ready linters, as `text(main:linters:)` joins them.
+    static func fullText(main: (name: String, state: ServerState)?, linters: [(id: String, name: String, state: ServerState)]) -> String? {
+        var parts: [String] = []
+        if let main, let text = fullText(main.name, main.state) { parts.append(text) }
+        parts += linters.filter { $0.state == .ready }.map(\.name)
+        return parts.isEmpty ? nil : parts.joined(separator: " \u{00B7} ")
     }
 
     static func isProblem(_ state: ServerState) -> Bool {

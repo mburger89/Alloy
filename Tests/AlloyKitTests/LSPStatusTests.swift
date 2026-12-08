@@ -86,7 +86,9 @@ struct LSPStatusTests {
         }
         // The text of the transient and problem states.
         #expect(ServerStatusLabel.text("Fake", .starting) == "Fake starting\u{2026}")
-        #expect(ServerStatusLabel.text("Fake", .notInstalled(command: "x")) == "Fake not installed")
+        #expect(ServerStatusLabel.text("Fake", .notInstalled(command: "x")) == "Fake missing")
+        #expect(ServerStatusLabel.fullText("Fake", .notInstalled(command: "x"))?.hasPrefix("Fake is not installed") == true)
+        #expect(ServerStatusLabel.text("Pyright", .notInstalled(command: "pyright")) == "Pyright missing")
         #expect(ServerStatusLabel.text("Fake", .failed(reason: "boom")) == "Fake failed")
         #expect(ServerStatusLabel.text("Fake", .stopped) == nil)
     }
@@ -104,7 +106,7 @@ struct LSPStatusTests {
     @Test func missingCommandShowsNotInstalled() async throws {
         try await StatusRig.run(command: "alloy-no-such-server-xyz") { r in
             let window = try await r.openWindow()
-            try await r.wait(window, "not installed") { statusText(window) == "Fake not installed" }
+            try await r.wait(window, "not installed") { statusText(window)?.hasPrefix("Fake is not installed") == true }
         }
     }
 

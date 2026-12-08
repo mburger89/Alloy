@@ -278,14 +278,22 @@ import Testing
     @Test func knowledgeStatsCount() async throws {
         let rig = Rig()
         let window = try alloyWindow(rig.workspace)
-        let stats = try window.element(identifier: "knowledge-stats")
-        #expect((stats.value ?? stats.label) == "Notes answered 0\u{00D7} \u{00B7} 0 repeat reads")
+        // Nothing counted yet shows no line (as a new session shows no "$0.00 0 tok").
+        #expect((try? window.element(identifier: "knowledge-stats")) == nil)
         rig.workspace.notesServed = 3
         rig.workspace.redundantReads = 5
         try await window.runUntil {
             ((try? window.element(identifier: "knowledge-stats"))?.value ?? (try? window.element(identifier: "knowledge-stats"))?.label)
                 == "Notes answered 3\u{00D7} \u{00B7} 5 repeat reads"
         }
+        // Either count alone is enough to show it.
+        rig.workspace.notesServed = 0
+        try await window.runUntil {
+            ((try? window.element(identifier: "knowledge-stats"))?.value ?? (try? window.element(identifier: "knowledge-stats"))?.label)
+                == "Notes answered 0\u{00D7} \u{00B7} 5 repeat reads"
+        }
+        rig.workspace.redundantReads = 0
+        try await window.runUntil { (try? window.element(identifier: "knowledge-stats")) == nil }
     }
 
     @Test func knowledgeStatsAndRereadCountsHideWhileSharingIsOff() async throws {

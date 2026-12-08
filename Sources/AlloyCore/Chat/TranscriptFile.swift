@@ -3,6 +3,15 @@ import Foundation
 /// The CLI's own transcript of a conversation, `~/.claude/projects/<slug>/<session id>.jsonl`, read (never written)
 /// to show earlier history when a restored session is opened.
 public enum TranscriptFile {
+    /// The settings files the CLI resolves its default model and permission mode from, lowest priority first: the user's, the
+    /// project's, the project's local one. Read only (here with the other reads of the CLI's folders, which the guard in
+    /// `ThemeSkillGuardTests` allows; nothing may write them).
+    static func settingsFiles(home: URL, projectRoot: URL) -> [URL] {
+        [home.appendingHostPath(".claude", isDirectory: true).appendingHostPath("settings.json"),
+         projectRoot.appendingHostPath(".claude", isDirectory: true).appendingHostPath("settings.json"),
+         projectRoot.appendingHostPath(".claude", isDirectory: true).appendingHostPath("settings.local.json")]
+    }
+
     /// `<home>/.claude/projects/<slug>/<cliSessionID>.jsonl`. The slug is the real path of the project with every
     /// character outside `[A-Za-z0-9]` replaced by `-`, per UTF-16 unit like the CLI. Symlinks resolve first
     /// (the CLI uses the real path, so `/tmp` is `/private/tmp`).

@@ -45,8 +45,15 @@ struct TerminalPaneView: Component, Equatable {
             onLink: { query in store?.linkQuery(paneID, query) },
             onPaste: { text, modes in store?.pasteFromClipboard(paneID, text, modes: modes) ?? false })
             .font(appearance.font)
-            // A restart builds a new session with a new source: a new identity, so the view is rebuilt, never rebound.
-            .id(ObjectIdentifier(source).hashValue.description)
+            .id(Self.viewIdentity(source: source, palette: appearance.palette))
+    }
+
+    /// A restart builds a new session with a new source: a new identity, so the view is rebuilt, never rebound. The palette is part
+    /// of it too: MetalUI's terminal view repaints its rows on a palette change but clears the surface only for a new target, so the
+    /// strip right of the last column (and below the last row) kept the old theme's background (a dark strip after Dracula to Alloy
+    /// Light). A new view starts on a freshly cleared target. Only a theme change pays for it.
+    static func viewIdentity(source: TerminalSnapshotSource, palette: MetalUITerminalUI.TerminalPalette) -> String {
+        "\(ObjectIdentifier(source).hashValue)-\(palette.background.hashValue)"
     }
 
     private func overlay() -> some ElementGroup {

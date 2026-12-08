@@ -436,7 +436,10 @@ private let hookBody = """
             let daemonPS = try psOutput(["-ww", "-E", "-o", "command=", "-p", "\(rig.daemon.pid)"])
             #expect(!daemonPS.isEmpty && !daemonPS.contains(token))
             // The agent (the fake claude) too: argv and environment, as `ps` shows them and as it dumped them.
-            let dump = (try? String(contentsOf: rig.scratch.file("dump"), encoding: .utf8)) ?? ""
+            // The fake agent writes its dump as it starts, which can land after the bridge's first answer on a busy Mac: wait for it.
+            let dumpText = { (try? String(contentsOf: rig.scratch.file("dump"), encoding: .utf8)) ?? "" }
+            #expect(await eventually(15) { dumpText().hasPrefix("pid=") })
+            let dump = dumpText()
             let agentPID = try #require(dump.split(separator: "\n").first.flatMap { Int32($0.dropFirst("pid=".count)) })
             let agentPS = try psOutput(["-ww", "-E", "-o", "command=", "-p", "\(agentPID)"])
             #expect(!agentPS.isEmpty && !agentPS.contains(token) && !dump.contains(token))

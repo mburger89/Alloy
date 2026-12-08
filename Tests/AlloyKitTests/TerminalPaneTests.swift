@@ -5,6 +5,7 @@ import AlloyTestSupport
 import Foundation
 import MetalUI
 import MetalUITerminal
+import MetalUITerminalUI
 import MetalUITesting
 import Testing
 
@@ -340,5 +341,61 @@ import Testing
         let size = try #require(spawner.spawned[0].resizes.last)
         #expect(Float(size.cols) * 4 <= (outer.maxX - outer.minX).value - 12, "cols fit the padded width")
         withExtendedLifetime(rig) {}
+    }
+
+    /// Dracula to Alloy Light left a dark strip right of the grid: MetalUI repaints rows on a palette change but clears the surface
+    /// only for a new target. A theme change must therefore rebuild the terminal view; the same theme must not.
+    @Test func terminalViewIsRebuiltWhenTheThemeChanges() async throws {
+        let (rig, _, store, spawner) = try await shellWindow()
+        _ = rig
+        let pane = try #require(rig.workspace.terminalLayout.active?.focusedPane)
+        let source = try #require(store.snapshotSource(of: pane))
+        _ = spawner
+        let library = ThemeLibrary(builtIns: BuiltInThemes.all)
+        func palette(_ id: String) throws -> MetalUITerminalUI.TerminalPalette {
+            let theme = try #require(library.resolve(id))
+            return TerminalAppearance.make(colors: theme.colors, appearance: theme.appearance, settings: TerminalSettings()).palette
+        }
+        let dark = TerminalPaneView.viewIdentity(source: source, palette: try palette("dracula"))
+        let light = TerminalPaneView.viewIdentity(source: source, palette: try palette("alloy-light"))
+        #expect(dark != light)
+        #expect(light == TerminalPaneView.viewIdentity(source: source, palette: try palette("alloy-light")))
+    }
+
+    /// Hiding the terminal pane and showing it again remounts the view over the same source. The earlier view had already
+    /// consumed the emulator's dirty rows, so without MetalUI's `bind()` asking for a full frame (MetalUI #506) the new
+    /// view's first draw had empty damagedRows and painted nothing until the shell printed again.
+    @Test func aRemountedTerminalStillShowsItsOutputWithNoNewBytes() async throws {
+        let (rig, window, store, spawner) = try await shellWindow()
+        let pty = try #require(await spawnedPtys(spawner, 1, window).first)
+        let pane = try focusedPane(rig)
+        let id = "terminal-pane-\(pane.uuidString)"
+        /// What the mounted view has drawn: its accessibility text area, re-read after each frame.
+        func drawnText() -> String {
+            window.window.setNeedsRedraw()
+            window.tick(); window.advance(by: 0.05)
+            return ((try? window.elements(role: .textArea)) ?? []).compactMap(\.value).joined(separator: "\n")
+        }
+        func toggleAndWait(mounted: Bool) async {
+            rig.workspace.toggleTerminal()
+            for _ in 0..<200 where exists(window, id) != mounted { await pump(window, 1) }
+        }
+        // Surface draws run only from here, so the view that draws first is the one mounted after this toggle.
+        window.runsSurfaceDraws = true
+        await toggleAndWait(mounted: false)
+        await toggleAndWait(mounted: true)
+        #expect(exists(window, id))
+
+        pty.feed(Array("hello-alloy\r\n".utf8))
+        for _ in 0..<200 where !drawnText().contains("hello-alloy") { await pump(window, 1) }
+        #expect(drawnText().contains("hello-alloy"), "the first view draws the output: \(drawnText().debugDescription)")
+
+        await toggleAndWait(mounted: false)
+        #expect(!exists(window, id), "hiding unmounts the view")
+        await toggleAndWait(mounted: true)
+        #expect(exists(window, id), "showing mounts a new view over the same source")
+        for _ in 0..<200 where !drawnText().contains("hello-alloy") { await pump(window, 1) }
+        #expect(drawnText().contains("hello-alloy"), "the remounted view paints the old output with no new bytes: \(drawnText().debugDescription)")
+        withExtendedLifetime((rig, store)) {}
     }
 }

@@ -239,3 +239,29 @@ import Testing
         _ = try window.element(identifier: "send")
     }
 }
+
+@MainActor
+@Suite struct ComposerSettingsDefaultsTests {
+    private let defaults = ClaudeSettingsDefaults(model: "claude-opus-4-1", permissionMode: "auto")
+
+    @Test func pickersShowSettingsDefaultsBeforeTheFirstTurn() async {
+        let s = await Rig().workspace.newSession(name: "A")
+        #expect(ComposerModel.modelLabel(of: s, defaults: defaults) == "Opus")
+        #expect(ComposerModel.mode(of: s, defaults: defaults).displayName == "Auto")
+    }
+
+    @Test func noSettingsKeepsTheNeutralLabels() async {
+        let s = await Rig().workspace.newSession(name: "A")
+        #expect(ComposerModel.modelLabel(of: s, defaults: .none) == "Model")
+        #expect(ComposerModel.mode(of: s, defaults: .none).displayName == "Default")
+    }
+
+    @Test func theSessionsOwnValueWins() async {
+        let rig = Rig()
+        let s = await rig.workspace.newSession(name: "A")
+        await rig.transports[0].emit(.systemInit(SystemInit(model: "sonnet", permissionMode: "plan", sessionID: "s", tools: [], slashCommands: [])))
+        for _ in 0..<20_000 where s.model == nil { await Task.yield() }
+        #expect(ComposerModel.modelLabel(of: s, defaults: defaults) == "Sonnet")
+        #expect(ComposerModel.mode(of: s, defaults: defaults).displayName == "Plan")
+    }
+}

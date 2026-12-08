@@ -277,7 +277,12 @@ private final class HeldLaunch: DetachingTransport, @unchecked Sendable {
             if case .failure(let error) = response.result { return error.code }
             return nil
         }
-        ws.setRemoteAvailability(.offline(reason: Workspace.reconnectingReason(to: rig.alias)))
+        // The link really goes down, so the window is read-only for the reason a reconnect gives. (Setting `.offline` by hand on a live,
+        // owned link would race the window's own ping of the host, which brings it back online as soon as the host answers.)
+        try rig.killLink()
+        await rig.until("reconnecting") {
+            rig.connection.state != .connected && ws.remoteAvailability == .offline(reason: Workspace.reconnectingReason(to: rig.alias))
+        }
         #expect(await answer() == HostRPC.ErrorCode.clientUnavailable.rawValue)
         // Another Mac's takeover is a different matter: it keeps its own refusal.
         ws.setRemoteAvailability(.takenOver(by: "Other"))

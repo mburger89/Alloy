@@ -164,10 +164,13 @@ final class ToolService: @unchecked Sendable {
         let tasks = Locked<[UInt64: Task<Void, Never>]>([:])
         var next: UInt64 = 0
         var buffer = Data()
+        // The leading bytes of `buffer` already searched and found newline-free: a long line is searched once, not once per chunk.
+        var searched = 0
         reading: for await chunk in incoming {
             buffer.append(chunk)
             var start = buffer.startIndex
-            while let newline = buffer[start...].firstIndex(of: 0x0A) {
+            while let newline = buffer[(start + searched)...].firstIndex(of: 0x0A) {
+                searched = 0
                 let line = Data(buffer[start ..< newline])
                 start = buffer.index(after: newline)
                 if line.allSatisfy({ $0 == 0x20 || $0 == 0x0D || $0 == 0x09 }) { continue }
@@ -181,6 +184,7 @@ final class ToolService: @unchecked Sendable {
                 }
                 tasks.withLock { $0[id] = task }
             }
+            searched = buffer.endIndex - start
             buffer.removeSubrange(buffer.startIndex ..< start)
             if buffer.count > Self.maxLine { break }  // a line that never ends: drop the connection
         }

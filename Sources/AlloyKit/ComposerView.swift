@@ -115,7 +115,7 @@ struct ComposerView: Component {
                             .accessibilityIdentifier("model-choice-haiku")
                     } label: {
                         // The friendly name the session row shows ("Opus"), not the raw id.
-                        Text(verbatim: session.model.map(modelShortName) ?? "Model").lineLimit(1)
+                        Text(verbatim: ComposerModel.modelLabel(of: session, defaults: workspace.claudeDefaults)).lineLimit(1)
                     }
                     .menuPresented(pickerOpen)   // `/model` with no name opens it (G9)
                     .buttonBorderShape(style.buttonShape)

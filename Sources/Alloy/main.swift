@@ -58,6 +58,7 @@ func makeWorkspace(root: URL) -> Workspace? {
                               host: LocalHost(),
                               makeACPTransport: { ACPTransport(configuration: $0) },
                               loginPATH: { ClaudeLocator.loginShell().path })
+    workspace.claudeDefaults = .loadFromDisk(home: FileManager.default.homeDirectoryForCurrentUser, projectRoot: checked)
     if let notice = startupNotice { workspace.reportStartupProblem(notice); startupNotice = nil }
     themeController.bind(workspace)
     StartupTrace.mark("makeWorkspace-workspace-init-and-theme-bind")
@@ -88,6 +89,7 @@ func makeScratchWorkspace(root: URL) -> Workspace {
                               host: LocalHost(),
                               makeACPTransport: { ACPTransport(configuration: $0) },
                               loginPATH: { ClaudeLocator.loginShell().path })
+    workspace.claudeDefaults = .loadFromDisk(home: FileManager.default.homeDirectoryForCurrentUser, projectRoot: root)
     workspace.enterScratchMode()
     // Which agents are installed, for the New Session menu: one login-shell lookup, off the main actor.
     Task { await workspace.detectAgents() }

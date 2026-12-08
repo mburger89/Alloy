@@ -451,7 +451,18 @@ final class ComposerModel {
     }
 
     var mode: PermissionMode {
-        session?.permissionMode.flatMap(PermissionMode.init(rawValue:)) ?? .default_
+        Self.mode(of: session, defaults: workspace.claudeDefaults)
+    }
+
+    /// The session's mode, else the one the CLI's settings files will start it in, else Default. The session's own value (the CLI's
+    /// report or the user's pick) always wins.
+    static func mode(of session: Session?, defaults: ClaudeSettingsDefaults) -> PermissionMode {
+        (session?.permissionMode ?? defaults.permissionMode).flatMap(PermissionMode.init(rawValue:)) ?? .default_
+    }
+
+    /// The model picker's label: the session's model, else the one the settings files name, else "Model".
+    static func modelLabel(of session: Session, defaults: ClaudeSettingsDefaults) -> String {
+        (session.model ?? defaults.model).map(modelShortName) ?? "Model"
     }
 
     func setMode(_ mode: PermissionMode) {

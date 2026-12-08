@@ -1,7 +1,7 @@
 #!/bin/sh
 # A stand-in for the `claude` CLI in stream-json mode: prints fixture lines on stdout, answers what it reads on stdin. The
 # modes are chosen by the environment of the process that starts it (the test's daemon):
-#   FAKE_CLAUDE_DUMP=<file>   writes `pid=<pid>` and then its whole environment there, first thing
+#   FAKE_CLAUDE_DUMP=<file>   writes `pid=<pid>` and then its whole environment there, first thing, in one rename
 #   FAKE_CLAUDE_ARGS=<file>   writes its arguments there, one per line
 #   FAKE_CLAUDE_LOG=<file>    appends every line it reads on stdin
 #   FAKE_CLAUDE_EXIT=1        exits 0 right after the first turn (init, one delta, result)
@@ -28,7 +28,8 @@
 # Afterwards it reads stdin until EOF. A user message answers with a delta "echo:<text>" (the text "ask" instead raises the permission request req-ask, one item; the text "cancel" instead cancels
 # the permission request req-2), an allow with "continued", a deny with "denied".
 sid="5fd3ebc9-a5ca-4c24-aee8-0abd3ed4a8ba"
-[ -n "$FAKE_CLAUDE_DUMP" ] && { echo "pid=$$"; env; } > "$FAKE_CLAUDE_DUMP"
+# Written to a temporary file and renamed, so a reader never sees half a dump.
+[ -n "$FAKE_CLAUDE_DUMP" ] && { echo "pid=$$"; env; } > "$FAKE_CLAUDE_DUMP.tmp" && mv "$FAKE_CLAUDE_DUMP.tmp" "$FAKE_CLAUDE_DUMP"
 [ -n "$FAKE_CLAUDE_ARGS" ] && printf '%s\n' "$@" > "$FAKE_CLAUDE_ARGS"
 
 delta() { printf '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"%s"}},"session_id":"%s"}\n' "$1" "$sid"; }

@@ -740,6 +740,8 @@ public final class Workspace {
     @ObservationIgnored var loaded = false
     @ObservationIgnored var records: [SessionRecord] = []
     @ObservationIgnored private var cachedExecutable: URL?
+    /// What the CLI's settings files say its model and permission mode will be; the composer shows these before the first turn. Set once at open.
+    public var claudeDefaults = ClaudeSettingsDefaults.none
 
     public init(projectRoot: URL, appSupport: URL, settings: AlloySettings,
                 host: any ProjectHost,

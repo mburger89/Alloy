@@ -255,12 +255,13 @@ struct SessionRow: Component {
 /// The shared-knowledge totals since Alloy started (they are not saved, so a restart begins again at zero), quiet:
 /// how many lookups the notes answered (a lookup of a file nobody has read, or with only stale notes, answers nothing and
 /// is not counted), and how many reads repeated what a session or a note already held.
-/// Shown only while sharing is on; with it off nothing is collected that the user could act on.
+/// Shown only while sharing is on and a count is above zero; with it off nothing is collected that the user could act on.
 struct KnowledgeStats: Component {
     let workspace: Workspace
 
     var content: some ElementGroup {
-        if workspace.settings.shareKnowledge {
+        // Hidden while both counts are zero, as a new session shows no "$0.00 0 tok".
+        if workspace.settings.shareKnowledge, workspace.notesServed > 0 || workspace.redundantReads > 0 {
             Text("Notes answered \(workspace.notesServed)\u{00D7} \u{00B7} \(workspace.redundantReads) repeat reads")
                 .font(size: 11).foregroundColor(.mutedInk)
                 .frame(maxWidth: .infinity, alignment: .leading)
