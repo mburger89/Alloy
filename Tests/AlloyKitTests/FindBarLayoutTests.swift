@@ -71,4 +71,31 @@ import Testing
             }
         }
     }
+
+    /// Narrow: previous and next are icon-only 24 pt buttons that still say what they do, and the counter's words are not
+    /// truncated (the counter is as wide as it is in a roomy bar). Wide: unchanged full-size buttons, same labels.
+    @Test func narrowStepButtonsAreIconOnlyAndTheCounterIsNotTruncated() async throws {
+        var wideCount: Float = 0
+        var wideStep: Float = 0
+        try await withBar(width: 1000, state: .matches) { window, _ in
+            wideCount = try window.element(identifier: "find-count").frame.size.width.value
+            wideStep = try window.element(identifier: "find-prev").frame.size.width.value
+            #expect(try window.element(identifier: "find-prev").label == "Previous match")
+            #expect(try window.element(identifier: "find-next").label == "Next match")
+        }
+        #expect(wideCount > 0)
+        for state in [CounterState.matches, .none] {
+            try await withBar(width: 320, state: state) { window, _ in
+                for (id, label) in [("find-prev", "Previous match"), ("find-next", "Next match")] {
+                    let element = try window.element(identifier: id)
+                    #expect(element.label == label, "\(id) label")
+                    #expect(element.frame.size.width.value <= FindBar.narrowStepWidth + 0.5, "\(id) is icon-only: \(element.frame)")
+                    #expect(element.frame.size.width.value <= wideStep + 0.5, "\(id) is not wider than the wide button")
+                }
+                let count = try window.element(identifier: "find-count").frame.size.width.value
+                if state == .matches { #expect(count >= wideCount - 0.5, "16 matches truncated: \(count) < \(wideCount)") }
+                #expect(try window.element(identifier: "find-count").frame.maxX.value <= 320)
+            }
+        }
+    }
 }

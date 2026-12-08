@@ -198,13 +198,15 @@ let settingsWindow = SettingsWindowController { title, size, minSize, root in
 }
 /// Starts a new Alloy process with `argument` (a folder, a file or an `alloy-remote://` address), as `alloy <argument>` would.
 @MainActor
-func startNewAlloy(argument: String) {
+/// With `cascade`, the new window opens down and to the right of this process's frontmost window (see `WindowCascade`).
+func startNewAlloy(argument: String, cascade: Bool = false) {
+    let cascadeEnvironment = cascade ? (NSApp.keyWindow ?? NSApp.mainWindow).map { WindowCascade.environment(from: $0.frame) } ?? [:] : [:]
     let bundle = Bundle.main.bundleURL
     if bundle.pathExtension == "app" {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.arguments = [argument]
         // LaunchServices gives the new process the system's environment, not this one's: pass the data folder override on.
-        configuration.environment = NewInstanceEnvironment.forwarded()
+        configuration.environment = NewInstanceEnvironment.forwarded().merging(cascadeEnvironment) { $1 }
         configuration.createsNewApplicationInstance = true
         NSWorkspace.shared.openApplication(at: bundle, configuration: configuration)
     } else if let executable = Bundle.main.executableURL {
@@ -212,6 +214,7 @@ func startNewAlloy(argument: String) {
         let process = Process()
         process.executableURL = executable
         process.arguments = [argument]
+        if !cascadeEnvironment.isEmpty { process.environment = ProcessInfo.processInfo.environment.merging(cascadeEnvironment) { $1 } }
         try? process.run()
     }
 }
@@ -277,6 +280,17 @@ let window = try app.openWindow(title: model.workspace?.isScratch == true ? "Unt
     launcherRoot(model: model, themes: themeController, updates: updatesEnabled ? updateModel : nil, center: center)
 }
 StartupTrace.mark("openWindow-returned")
+// A window opened by File > New Window starts beside the one that opened it, not exactly on top of it. MetalUI centred it; there is
+// no saved frame to respect today.
+if let source = WindowCascade.source(in: ProcessInfo.processInfo.environment),
+   let nsWindow = NSApp.windows.first(where: { $0.isVisible }) {
+    let screen = NSScreen.screens.first { $0.frame.contains(CGPoint(x: source.midX, y: source.midY)) } ?? NSScreen.main
+    if let visible = screen?.visibleFrame {
+        nsWindow.setFrame(WindowCascade.frame(size: nsWindow.frame.size, cascadingFrom: source, visible: visible), display: true)
+    }
+}
+// The cascade hint is for this window only: shells and agents started from here must not inherit it.
+unsetenv(WindowCascade.environmentKey)
 
 // The benchmark (ALLOY_FRAME_TIMING=1 with ALLOY_DATA_DIR) reads MetalUI's frame timing: it is written on SIGTERM.
 // Without the flag nothing is installed and SIGTERM keeps its default behaviour.
@@ -330,7 +344,7 @@ model.chooseCopiesFolder = {
 center.isProjectWindowKey = { window.controlActiveState == .key }
 center.closeKeyWindow = { NSApp.keyWindow?.performClose(nil) }
 center.openOutsideProject = { url in startNewAlloy(argument: url.path) }
-center.startNewInstance = { startNewAlloy(argument: $0) }
+center.startNewInstance = { startNewAlloy(argument: $0, cascade: true) }
 // File > Open… in a scratch window with no prompt yet: the window becomes the project that holds the picked file.
 center.openInThisWindow = { url in Task { @MainActor in await openPicked(url.path) } }
 Task { await center.plugins?.activate() }

@@ -373,3 +373,44 @@ private func significant(_ name: String) -> [InboundMessage] {
         #expect(result.read == nil)
     }
 }
+
+@Suite struct BackgroundTaskNotificationTests {
+    private func notices(_ t: Transcript) -> [String] {
+        t.blocks.compactMap { if case .notice(_, .backgroundTask, let text) = $0 { text } else { nil } }
+    }
+
+    /// Recorded live stream (queue-later): the CLI sends a `system/task_notification` event, never a user echo.
+    @Test func liveTaskNotificationEventShowsTheBackgroundTaskLine() {
+        var t = Transcript(projectRoot: URL(fileURLWithPath: "/home/me/proj"))
+        for line in Fixture.lines("queue-later") { t.apply(InboundDecoder.decode(line)) }
+        #expect(notices(t) == ["Sleep for 12 seconds"])
+    }
+
+    /// The live event and the saved `<task-notification>` user record must give the same row.
+    @Test func liveAndReloadProduceTheSameLine() {
+        func event(_ status: String, _ summary: String) -> JSONValue {
+            .object(["type": .string("system"), "subtype": .string("task_notification"), "task_id": .string("b1"),
+                     "status": .string(status), "summary": .string(summary), "output_file": .string("")])
+        }
+        func saved(_ status: String, _ summary: String) -> InboundMessage {
+            .userEcho(text: "<task-notification><task-id>b1</task-id><status>\(status)</status><summary>\(summary)</summary></task-notification>",
+                      imageCount: 0, uuid: nil, isReplay: false)
+        }
+        for (status, summary) in [("completed", "Background command \"sleep 3\" completed (exit code 0)"),
+                                  ("failed", "Background command \"make\" failed with exit code 2"),
+                                  ("stopped", "Background command \"tail -f x\" ended")] {
+            var live = Transcript(projectRoot: URL(fileURLWithPath: "/home/me/proj"))
+            live.apply(InboundDecoder.decode(event(status, summary)))
+            var reload = Transcript(projectRoot: URL(fileURLWithPath: "/home/me/proj"))
+            reload.apply(saved(status, summary))
+            #expect(notices(live) == notices(reload), "\(status)")
+            #expect(notices(live).count == 1)
+        }
+    }
+
+    @Test func taskNotificationWithoutSummaryIsStillIgnored() {
+        let m = InboundDecoder.decode(.object(["type": .string("system"), "subtype": .string("task_notification"),
+                                               "status": .string("completed")]))
+        #expect(m == .ignored(type: "system/task_notification"))
+    }
+}

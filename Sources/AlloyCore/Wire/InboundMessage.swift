@@ -287,6 +287,13 @@ public enum InboundDecoder {
                 toolName: root["tool_name"]?.stringValue ?? "",
                 toolUseID: root["tool_use_id"]?.stringValue ?? "",
                 message: root["message"]?.stringValue ?? "")
+        case "task_notification":
+            // The live stream reports a finished background task as this event; only the saved transcript carries the
+            // same news as a `<task-notification>` user record.
+            guard let summary = root["summary"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty
+            else { return .ignored(type: "system/task_notification") }
+            return .notice(kind: .backgroundTask,
+                           text: Transcript.taskNotificationLine(summary: summary, status: root["status"]?.stringValue))
         default:
             return .ignored(type: "system/\(subtype)")
         }

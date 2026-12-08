@@ -1625,6 +1625,8 @@ struct FindBar: Component {
     @State var narrow = false
     /// Below this width the bar tightens its spacing and padding.
     static let narrowMaximumWidth = 380.0
+    /// The width of the icon-only previous and next buttons in the narrow bar.
+    static let narrowStepWidth: Float = 24
 
     var content: some ElementGroup {
         let view = view
@@ -1655,8 +1657,26 @@ struct FindBar: Component {
                     .font(size: 11).foregroundColor(view.findInvalid ? .errorInk : .mutedInk)
                     .lineLimit(1).truncationMode(.tail)
                     .accessibilityIdentifier("find-count")
-                Button("\u{2191}") { view.step(-1) }.accessibilityIdentifier("find-prev")
-                Button("\u{2193}") { view.step(1) }.accessibilityIdentifier("find-next")
+                if narrow {
+                    // Icon-only and fixed at 24 pt, so the counter's words keep the room; the label and the tooltip say what they do.
+                    Button { view.step(-1) } label: {
+                        Image(systemName: "chevron.up").font(.system(size: 10)).foregroundColor(.mutedInk).accessibilityHidden(true)
+                            .frame(width: Pixels(Self.narrowStepWidth), height: Pixels(Self.narrowStepWidth))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Previous match").accessibilityLabel("Previous match").accessibilityIdentifier("find-prev")
+                    Button { view.step(1) } label: {
+                        Image(systemName: "chevron.down").font(.system(size: 10)).foregroundColor(.mutedInk).accessibilityHidden(true)
+                            .frame(width: Pixels(Self.narrowStepWidth), height: Pixels(Self.narrowStepWidth))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Next match").accessibilityLabel("Next match").accessibilityIdentifier("find-next")
+                } else {
+                    Button("\u{2191}") { view.step(-1) }
+                        .help("Previous match").accessibilityLabel("Previous match").accessibilityIdentifier("find-prev")
+                    Button("\u{2193}") { view.step(1) }
+                        .help("Next match").accessibilityLabel("Next match").accessibilityIdentifier("find-next")
+                }
             }
             if view.replaceVisible {
                 HStack(spacing: Pixels(8)) {

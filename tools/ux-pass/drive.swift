@@ -94,8 +94,14 @@ let charKeys: [Character: (String, Bool)] = {
     return m
 }()
 var fastTyping = false
-func typeKeys(_ s: String) {
+/// Checked before every character, not once per command: if focus leaves the target mid-string, typing stops there.
+func guardFrontLive() throws {
+    RunLoop.current.run(until: Date())   // let NSWorkspace see an activation change that happened during typing
+    try guardFront()
+}
+func typeKeys(_ s: String) throws {
     for ch in s {
+        try guardFrontLive()
         if let (name, shift) = charKeys[ch], let code = keyCodes[name] {
             if fastTyping {
                 let f: CGEventFlags = shift ? .maskShift : []
@@ -104,15 +110,18 @@ func typeKeys(_ s: String) {
                 let u = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: false)!; u.flags = f; u.post(tap: .cghidEventTap)
                 usleep(6_000)
             } else { key(code, flags: shift ? .maskShift : []); usleep(15_000) }
-        } else { typeText(String(ch)) }
+        } else { try typeText(String(ch)) }
     }
 }
-func typeText(_ s: String) {
+func typeText(_ s: String) throws {
     for ch in s {
+        try guardFrontLive()
         var units = Array(String(ch).utf16)
         let d = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: true)!
+        d.flags = []   // never inherit a held or stale modifier: a stray ⌘ turns letters into shortcuts
         d.keyboardSetUnicodeString(stringLength: units.count, unicodeString: &units); d.post(tap: .cghidEventTap)
         let u = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: false)!
+        u.flags = []
         u.keyboardSetUnicodeString(stringLength: units.count, unicodeString: &units); u.post(tap: .cghidEventTap)
         usleep(35_000)
     }
@@ -162,9 +171,9 @@ func run(_ line: String) throws {
             case "opt": f.insert(.maskAlternate); case "ctrl": f.insert(.maskControl); default: break }
         }
         key(code, flags: f)
-    case "type": try guardFront(); typeKeys(String(line.dropFirst(5)))
-    case "ftype": try guardFront(); fastTyping = true; typeKeys(String(line.dropFirst(6))); fastTyping = false
-    case "utype": try guardFront(); typeText(String(line.dropFirst(6)))
+    case "type": try guardFront(); try typeKeys(String(line.dropFirst(5)))
+    case "ftype": try guardFront(); fastTyping = true; defer { fastTyping = false }; try typeKeys(String(line.dropFirst(6)))
+    case "utype": try guardFront(); try typeText(String(line.dropFirst(6)))
     case "sleep": usleep(UInt32(try n(1) * 1000))
     case "wins":
         let text = targetWindows().map { "\($0.id) \(Int($0.bounds.minX)),\(Int($0.bounds.minY)) \(Int($0.bounds.width))x\(Int($0.bounds.height)) L\($0.layer) \($0.title)" }.joined(separator: "\n")

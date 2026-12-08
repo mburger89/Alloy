@@ -482,7 +482,13 @@ public struct Transcript: Sendable, Equatable {
             return unescapeXML(body[open.upperBound..<close.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines))
         }
         guard let summary = field("summary"), !summary.isEmpty else { return nil }
-        if let status = field("status"), ["failed", "killed", "stopped"].contains(status), !summary.lowercased().contains(status) {
+        return taskNotificationLine(summary: summary, status: field("status"))
+    }
+
+    /// The line itself, shared by the saved `<task-notification>` text and the live `system/task_notification` event,
+    /// so both show the same row.
+    static func taskNotificationLine(summary: String, status: String?) -> String {
+        if let status, ["failed", "killed", "stopped"].contains(status), !summary.lowercased().contains(status) {
             return "\(summary) (\(status))"
         }
         return summary
