@@ -343,23 +343,25 @@ import Testing
         withExtendedLifetime(rig) {}
     }
 
-    /// Dracula to Alloy Light left a dark strip right of the grid: MetalUI repaints rows on a palette change but clears the surface
-    /// only for a new target. A theme change must therefore rebuild the terminal view; the same theme must not.
-    @Test func terminalViewIsRebuiltWhenTheThemeChanges() async throws {
-        let (rig, _, store, spawner) = try await shellWindow()
-        _ = rig
-        let pane = try #require(rig.workspace.terminalLayout.active?.focusedPane)
+    /// A theme change must not rebuild the terminal view: MetalUI clears the whole surface itself when the palette background
+    /// changes (MetalUI #509), so the identity depends on the source only. A new source (a restart) is a new identity.
+    /// MetalUI's `Statistics.clears` is internal to MetalUITerminalUI, so the clear itself cannot be asserted from here.
+    @Test func terminalViewKeepsItsIdentityWhenTheThemeChanges() async throws {
+        let (rig, window, store, _) = try await shellWindow()
+        await pump(window)
+        let pane = try focusedPane(rig)
         let source = try #require(store.snapshotSource(of: pane))
-        _ = spawner
+        let id = "terminal-pane-\(pane.uuidString)"
+        #expect(exists(window, id))
+        let before = TerminalPaneView.viewIdentity(source: source)
         let library = ThemeLibrary(builtIns: BuiltInThemes.all)
-        func palette(_ id: String) throws -> MetalUITerminalUI.TerminalPalette {
-            let theme = try #require(library.resolve(id))
-            return TerminalAppearance.make(colors: theme.colors, appearance: theme.appearance, settings: TerminalSettings()).palette
+        for themeID in ["alloy-light", "dracula"] {
+            let theme = try #require(library.resolve(themeID))
+            _ = TerminalAppearance.make(colors: theme.colors, appearance: theme.appearance, settings: TerminalSettings())
+            #expect(TerminalPaneView.viewIdentity(source: source) == before, "\(themeID) keeps the identity")
         }
-        let dark = TerminalPaneView.viewIdentity(source: source, palette: try palette("dracula"))
-        let light = TerminalPaneView.viewIdentity(source: source, palette: try palette("alloy-light"))
-        #expect(dark != light)
-        #expect(light == TerminalPaneView.viewIdentity(source: source, palette: try palette("alloy-light")))
+        #expect(exists(window, id))
+        withExtendedLifetime((rig, store)) {}
     }
 
     /// Hiding the terminal pane and showing it again remounts the view over the same source. The earlier view had already
