@@ -364,6 +364,68 @@ import Testing
         withExtendedLifetime((rig, store)) {}
     }
 
+    private final class ThemeHolder { var controller: ThemeController? }
+
+    /// A theme change clears the terminal's whole surface (MetalUI #509), and a frame without one does not. The theme is changed
+    /// the way Settings does it (`ThemeController.choose`), the terminal view keeps its identity, and MetalUI's render
+    /// statistics count the clears. Differences only: the first frame of a test window runs with surface draws off.
+    @Test func aThemeChangeClearsTheTerminalSurface() async throws {
+        let rig = Rig()
+        await rig.workspace.restoreUIState()
+        rig.workspace.setMode(.code)
+        let spawner = ScriptedPtySpawner()
+        let store = TerminalPanelStore(workspace: rig.workspace, spawner: spawner, environment: ["SHELL": "/bin/sh"])
+        rig.workspace.showTerminalWithoutFocus()
+        let holder = ThemeHolder()
+        let window = try TestWindow(size: Size(width: Pixels(1200), height: Pixels(800)),
+                                    options: .init(accessibilityClientActive: true)) {
+            rootView(workspace: rig.workspace, themes: holder.controller, center: testCenter(for: rig.workspace), terminal: store)
+        }
+        let themes = ThemeController(workspace: rig.workspace, host: window.testApp.app, watcher: nil)
+        holder.controller = themes
+        window.runsSurfaceDraws = true   // the statistics count real surface draws; the first frame (already spent) has them off
+        defer { themes.stop() }
+        try themes.choose(mode: .single, theme: "dracula")
+        for _ in 0..<5 { window.tick() }
+        let pty = try #require(await spawnedPtys(spawner, 1, window).first)
+        pty.feed(Array("hello\r\nworld\r\n".utf8))
+        await pump(window)
+        let pane = try focusedPane(rig)
+        let source = try #require(store.snapshotSource(of: pane))
+        let identity = TerminalPaneView.viewIdentity(source: source)
+        // The tab strip carries the same label; the terminal is the one inside the pane's frame.
+        let paneFrame = try window.element(identifier: "terminal-pane-\(pane.uuidString)").frame
+        let candidates = try window.elements { $0.label == store.title(of: pane) && paneFrame.contains($0.frame.origin) }
+        let node = try #require(candidates.first, "the terminal's accessibility node").id
+        #expect(candidates.count == 1, "one terminal node in the pane, saw \(candidates.map { "\($0.role)" })")
+
+        func stats() -> TerminalRenderStatistics? { TerminalView.renderStatistics(of: node) }
+        var drawn = false
+        for _ in 0..<40 where !drawn {
+            await pump(window, 1)
+            drawn = (stats()?.draws ?? 0) > 0
+        }
+        #expect(drawn, "the terminal drew")
+        func clears() throws -> Int { try #require(stats()).clears }
+
+        // No theme change: another frame and more output clear nothing.
+        let steady = try clears()
+        pty.feed(Array("more\r\n".utf8))
+        await pump(window, 5)
+        #expect(try clears() == steady, "no theme change, no clear")
+
+        for (themeID, name) in [("alloy-light", "Alloy Light"), ("dracula", "Dracula")] {
+            let before = try clears()
+            try themes.choose(mode: .single, theme: themeID)
+            await pump(window, 5)
+            #expect(try clears() - before == 1, "switching to \(name) clears the surface once")
+            let now = try #require(store.snapshotSource(of: pane))
+            #expect(TerminalPaneView.viewIdentity(source: now) == identity, "\(name) keeps the view identity")
+            #expect(spawner.spawned.count == 1)
+        }
+        withExtendedLifetime((rig, store)) {}
+    }
+
     /// Hiding the terminal pane and showing it again remounts the view over the same source. The earlier view had already
     /// consumed the emulator's dirty rows, so without MetalUI's `bind()` asking for a full frame (MetalUI #506) the new
     /// view's first draw had empty damagedRows and painted nothing until the shell printed again.
