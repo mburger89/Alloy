@@ -53,6 +53,11 @@ struct SidebarView: Component {
                     Column { SessionRow(workspace: workspace, session: session, warnings: warnings).equatable() }.tint(Color(ColorToken.accent))
                 }
                 .tint(.sessionSelection)   // MetalUI fills the selected row in the tint, else the accent
+                // Delete / forward-delete on the focused list asks to delete the selected session (the same confirmation as
+                // the menu). This is `onKey`, not `onKeyPress`: MetalUI offers a key to a focused field's editing before `onKey`,
+                // so the rename field (a child of this list) keeps its Delete, while `onKeyPress` on an ancestor would hear it
+                // first. Keys reach only the focused element, so the composer and other fields never get here.
+                .onKey { event in Self.deleteKey(event, workspace: workspace) }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             KnowledgeStats(workspace: workspace)
@@ -64,6 +69,15 @@ struct SidebarView: Component {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// Delete or forward-delete, with no modifier, on a selected session: ask to delete it. False for any other key.
+    static func deleteKey(_ event: KeyEvent, workspace: Workspace) -> Bool {
+        guard event.modifiers.isEmpty, let id = workspace.selectedSessionID else { return false }
+        guard event.characters == String(KeyEquivalent.delete.character)
+                || event.characters == String(KeyEquivalent.deleteForward.character) else { return false }
+        workspace.requestDelete(id)
+        return true
     }
 
     private var selection: Binding<Session.ID?> {
@@ -191,19 +205,7 @@ struct SessionRow: Component {
                 WarningMark(warning: warning, identifier: "session-warning-\(id.uuidString)")
             }
             Menu {
-                Button("Fork") { Task { await workspace.fork(id, name: nil) } }
-                    .disabled(!session.hasConversation || session.backend.isACP)
-                    .help(session.backend.isACP ? "Not available for \(session.agentName)"
-                          : session.hasConversation ? "" : "Nothing to fork yet")
-                    .accessibilityIdentifier("fork-\(id.uuidString)")
-                Button("Rename") { beginRename() }
-                    .accessibilityIdentifier("session-rename-\(id.uuidString)")
-                Divider()
-                Button("Close Session") { workspace.requestClose(id) }
-                    .accessibilityIdentifier("session-close-\(id.uuidString)")
-                // SwiftUI draws a destructive menu item plainly too, so MetalUI's plain row matches it (MetalUI ruling MN-AW).
-                Button("Delete Session\u{2026}", role: .destructive) { workspace.requestDelete(id) }
-                    .accessibilityIdentifier("session-delete-\(id.uuidString)")
+                Self.menuItems(workspace: workspace, session: session, beginRename: { beginRename() })
             } label: {
                 Text(verbatim: "\u{22EF}").foregroundColor(.mutedInk).padding(Pixels(4))
             }
@@ -214,9 +216,30 @@ struct SessionRow: Component {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(inset(10, 4))
+        // A right-click on the row opens the same menu as its ⋯ button, for this row (not the selection).
+        .contextMenu { Self.menuItems(workspace: workspace, session: session, beginRename: { beginRename() }) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("session-row-\(id.uuidString)")
         .accessibilityLabel(session.name)
+    }
+
+    /// The row's actions, shared by the ⋯ button and the right-click menu so the two cannot drift.
+    @MainActor @MenuContentBuilder
+    static func menuItems(workspace: Workspace, session: Session, beginRename: @escaping @MainActor () -> Void) -> some MenuContent {
+        let id = session.id
+        Button("Fork") { Task { await workspace.fork(id, name: nil) } }
+            .disabled(!session.hasConversation || session.backend.isACP)
+            .help(session.backend.isACP ? "Not available for \(session.agentName)"
+                  : session.hasConversation ? "" : "Nothing to fork yet")
+            .accessibilityIdentifier("fork-\(id.uuidString)")
+        Button("Rename") { beginRename() }
+            .accessibilityIdentifier("session-rename-\(id.uuidString)")
+        Divider()
+        Button("Close Session") { workspace.requestClose(id) }
+            .accessibilityIdentifier("session-close-\(id.uuidString)")
+        // SwiftUI draws a destructive menu item plainly too, so MetalUI's plain row matches it (MetalUI ruling MN-AW).
+        Button("Delete Session\u{2026}", role: .destructive) { workspace.requestDelete(id) }
+            .accessibilityIdentifier("session-delete-\(id.uuidString)")
     }
 
     /// "Codex", or "Codex · GPT-5" once the agent's model is known (its display name when it offered one).
