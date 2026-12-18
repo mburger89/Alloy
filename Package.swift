@@ -17,7 +17,7 @@ let package = Package(
         // Tree-sitter runtime and grammars, each pinned to an exact version or revision. Python, JavaScript, CSS
         // and YAML are held to the last tags whose manifest lists `src/scanner.c` statically: the newer tags test
         // `FileManager.fileExists("src/scanner.c")` against the build's cwd, which skips the scanner and fails to link.
-        .package(url: "https://github.com/ChimeHQ/SwiftTreeSitter", exact: "0.25.0"),
+        .package(url: "https://github.com/ChimeHQ/SwiftTreeSitter", revision: "08ef81eb8620617b55b08868126707ad72bf754f"), // the 0.25.0 tag was removed when the repo moved to tree-sitter/swift-tree-sitter; same commit
         // Sparkle 2 updater (binary xcframework). Linked into AlloyKit; Task 4 adds the driver. Exact pin.
         .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.1"),
         // Swift's repo keeps the generated parser.c only on the `-with-generated-files` tags; pin that tag's revision.

@@ -44,24 +44,25 @@ func choose(_ arguments: [String]) -> (choice: ProjectChoice, reason: String?) {
                                   scratchDirectory: scratchDirectory)
 }
 
-/// Opens `root` as the project. The choice was already checked; the resolved root is checked once more.
+/// The workspace of a project folder the resolver accepted: initialised and nothing more. No watcher, git, language server, agent
+/// detection or terminal starts until the repo is first shown (`startServices`); only its session list is read, by `LauncherModel.add`.
+/// Its settings are the window's one copy (a theme chosen on the launcher included), which every repo shares from then on.
 @MainActor
-func makeWorkspace(root: URL) -> Workspace? {
-    guard case .open(let checked, _) = choose([root.path]).choice else { return nil }
-    // The controller's settings are the current ones (a theme chosen on the launcher included), not the stale copy
-    // loaded at startup.
-    let current = themeController.settingsForNewWorkspace(lastProjectPath: checked.path)
-    try? current.save(appSupport: appSupport)
-    settings = current
-    StartupTrace.mark("makeWorkspace-settings-saved")
-    let workspace = Workspace(projectRoot: checked, appSupport: appSupport, settings: current,
+func makeDormantWorkspace(root: URL) -> Workspace {
+    let workspace = Workspace(projectRoot: root, appSupport: appSupport, settings: themeController.currentSettings,
                               host: LocalHost(),
                               makeACPTransport: { ACPTransport(configuration: $0) },
                               loginPATH: { ClaudeLocator.loginShell().path })
-    workspace.claudeDefaults = .loadFromDisk(home: FileManager.default.homeDirectoryForCurrentUser, projectRoot: checked)
+    workspace.claudeDefaults = .loadFromDisk(home: FileManager.default.homeDirectoryForCurrentUser, projectRoot: root)
     if let notice = startupNotice { workspace.reportStartupProblem(notice); startupNotice = nil }
-    themeController.bind(workspace)
-    StartupTrace.mark("makeWorkspace-workspace-init-and-theme-bind")
+    StartupTrace.mark("makeDormantWorkspace-workspace-init")
+    return workspace
+}
+
+/// What a repo needs once it is shown for the first time (`LauncherModel.show` calls it): language servers, git, the file watcher
+/// and the agent lookup.
+@MainActor
+func startServices(_ workspace: Workspace) {
     // Language servers start lazily, on the first open of a file one handles; they stop with the sessions on quit. A local
     // project is never refused, so a refusal here is a bug.
     do {
@@ -70,19 +71,18 @@ func makeWorkspace(root: URL) -> Workspace? {
         AlloyLog.logger(.lsp).error("language servers refused for a local project: \(error.localizedDescription, privacy: .public)")
         assertionFailure("LSPCoordinator.installLive refused a local project: \(error)")
     }
-    StartupTrace.mark("makeWorkspace-lsp-installed")
+    StartupTrace.mark("startServices-lsp-installed")
     GitCoordinator.installLive(on: workspace)
-    StartupTrace.mark("makeWorkspace-git-installed")
+    StartupTrace.mark("startServices-git-installed")
     workspace.startWatching()
     // Which agents are installed, for the New Session menu: one login-shell lookup, off the main actor.
     Task { await workspace.detectAgents() }
-    StartupTrace.mark("makeWorkspace-watching-started")
-    return workspace
+    StartupTrace.mark("startServices-watching-started")
 }
 
-/// The workspace of a New Window: chat ready, no folder on disk. It records nothing (no last project, no Recents entry) and starts no
-/// watcher, git or language server until its first prompt makes the folder; then the folder is listed in Recents and the project
-/// services start as for any project.
+/// The workspace of a New Window: chat ready, no folder on disk. It records nothing (no saved repo set, no Recents entry) and starts no
+/// watcher, git or language server until its first prompt makes the folder; then the folder is listed in Recents (only: a window
+/// whose only repo is an Untitled folder leaves the saved repo set alone) and the project services start as for any project.
 @MainActor
 func makeScratchWorkspace(root: URL) -> Workspace {
     let workspace = Workspace(projectRoot: root, appSupport: appSupport, settings: themeController.currentSettings,
@@ -135,8 +135,10 @@ StartupTrace.mark("project-chosen")
 let model: LauncherModel
 /// The scratch name this process holds (nil unless it is a New Window).
 var scratchClaim: ScratchFolder.Claim?
-if case .open(let root, _) = initial.choice, let workspace = makeWorkspace(root: root) {
-    model = LauncherModel(workspace: workspace)
+if case .open = initial.choice {
+    // A local project (the argument's, or the saved set's): the repos are added after the window exists (below), so each starts
+    // its services when it is first shown.
+    model = LauncherModel()
 } else if case .scratch(let asked) = initial.choice {
     // The name is claimed before anything is built, and held for the life of the process: no other window can have it, so the folder
     // made at the first prompt is this window's alone. A taken name (folder, stored sessions, or another process's claim) moves on.
@@ -192,6 +194,28 @@ if case .openRemote(let target) = initial.choice { center.remote = makeRemoteWin
 if let remote = center.remote { model.disconnect = { await remote.close() } }
 center.plugins = PluginCoordinator.live(appSupport: appSupport, center: center, themes: themeController)
 if let workspace = model.workspace { center.bind(workspace) }
+model.resolveProject = { choose([$0]) }
+model.makeDormantWorkspace = { makeDormantWorkspace(root: $0) }
+model.startServices = { startServices($0) }
+// The theme follows the repo the window shows (registered before the repo is made current, so the first frame is themed).
+model.addCurrentObserver { repo in
+    if let repo { themeController.bind(repo.workspace) }
+}
+/// Folders already in the Recents list this run (the restored dormant ones are not bumped by a launch).
+var recordedRoots = Set<String>()
+/// A local project launch: the repos exist and the target is current before the window opens, so its first frame is the project.
+/// Only the bring-up (services, restore) runs later. With no argument the saved set comes back; with one, only that project.
+var launchTarget: OpenRepo?
+var launchFile: String?
+if case .open(let root, let file) = initial.choice {
+    launchFile = file
+    if arguments.isEmpty, let set = ProjectChoice.launchRepoSet(settings: settings, isDirectory: isDirectory, home: home) {
+        recordedRoots = Set(set.projects.filter { $0 != set.current })
+        launchTarget = model.prepare(set.projects, current: set.current)
+    } else {
+        launchTarget = model.prepare([root.path], current: root.path)
+    }
+}
 StartupTrace.mark("command-center-ready")
 center.standardMenuClaims = { app.standardMenuShortcuts() }
 // The app menu's Settings… (⌘,) and the Go menu; see alloyCommands. It only needs `app`, so it exists before the window.
@@ -254,9 +278,7 @@ StartupTrace.mark("settings-window-controller-ready")
 let updateModel = UpdateModel()
 let sparkleDriver = SparkleDriver()
 let updateController = UpdateController(driver: sparkleDriver, model: updateModel, busySessions: {
-    model.workspace?.sessions.filter { s in
-        switch s.status { case .working, .awaitingPermission: true; default: false }
-    }.count ?? 0
+    model.busySessionCount
 }, shutdown: {
     await withCheckedContinuation { continuation in
         if model.shutdownRequested(reply: { _ in continuation.resume() }) == .now { continuation.resume() }
@@ -272,16 +294,25 @@ StartupTrace.mark("updater-started")
 model.onShutdownComplete = {
     appLog.notice("Alloy shutdown complete; quitting")
     // An unused scratch window leaves no lock file behind; a used one keeps it (the lock itself goes with the process).
-    scratchClaim?.finish(folderCreated: model.workspace?.scratchFolderCreated ?? false)
+    scratchClaim?.finish(folderCreated: model.holdsCreatedScratchFolder)
     updateController.applicationWillQuit()
 }
 settingsWindow.updates = updatesEnabled ? updateModel : nil
 StartupTrace.mark("before-openWindow")
-let window = try app.openWindow(title: model.workspace?.isScratch == true ? "Untitled" : "Alloy", size: alloyWindowSize, minSize: Size(width: Pixels(900), height: Pixels(500)),
+let window = try app.openWindow(title: model.workspace?.displayName ?? "Alloy", size: alloyWindowSize, minSize: Size(width: Pixels(900), height: Pixels(500)),
                            windowStyle: .hiddenTitleBar) {
     launcherRoot(model: model, themes: themeController, updates: updatesEnabled ? updateModel : nil, center: center)
 }
 StartupTrace.mark("openWindow-returned")
+// The window's title and the saved repo set follow the repo the window shows. The settings file is written through the theme
+// controller (one copy for every repo), never straight from a workspace.
+model.addCurrentObserver { repo in window.title = repo?.workspace.displayName ?? "Alloy" }
+model.onRepoSetChanged = {
+    // A quit or close leaves the saved set as it was; a window with only an Untitled folder and a remote window save nothing.
+    guard let next = model.settingsAfterRepoSetChange(themeController.currentSettings, recorded: &recordedRoots) else { return }
+    if next != themeController.currentSettings { try? themeController.commitSettings(next) }
+    model.recents = themeController.currentSettings.recentProjects
+}
 // A window opened by File > New Window starts beside the one that opened it, not exactly on top of it. MetalUI centred it; there is
 // no saved frame to respect today.
 if let source = WindowCascade.source(in: ProcessInfo.processInfo.environment),
@@ -345,10 +376,8 @@ model.chooseCopiesFolder = {
 // File > Close Window, and ⌘W with no project: the key window's own close, which asks as its close button does.
 center.isProjectWindowKey = { window.controlActiveState == .key }
 center.closeKeyWindow = { NSApp.keyWindow?.performClose(nil) }
-center.openOutsideProject = { url in startNewAlloy(argument: url.path) }
+center.openOutsideProject = { url in model.openOutsideProject(url) }
 center.startNewInstance = { startNewAlloy(argument: $0, cascade: true) }
-// File > Open… in a scratch window with no prompt yet: the window becomes the project that holds the picked file.
-center.openInThisWindow = { url in Task { @MainActor in await openPicked(url.path) } }
 Task { await center.plugins?.activate() }
 app.commands {
     alloyCommands(center: center, updates: updatesEnabled ? updateModel : nil, checkForUpdates: { updateController.checkForUpdates() },
@@ -382,41 +411,11 @@ model.chooseFolder = {
             model.message = "The folder panel failed: \(error)"
             return
         }
-        guard let url = urls.first else { app.terminate(); return }
-        await openPicked(url.path)
+        // Cancel quits only a launch that never had a project; after Close Repo it returns to the welcome view.
+        guard !urls.isEmpty else { if !model.everHadRepo { app.terminate() }; return }
+        await model.open(urls)
+        if model.workspace != nil { center.plugins?.noteStartupComplete() }
     }
-}
-
-/// Opens the folder at `path` as the project: in this window when that throws nothing away (the chooser, or a scratch window with no
-/// message), else in a new Alloy. The scratch window is checked again right before the swap, on the main actor, so a prompt sent while
-/// the project was being made is kept and the pick opens in a new window instead.
-@MainActor
-func openPicked(_ path: String) async {
-    let picked = choose([path])
-    guard case .open(let root, let file) = picked.choice else {
-        model.message = picked.reason ?? "That folder can't be used as a project."
-        return
-    }
-    if let current = model.workspace, !current.isScratch || current.hasScratchConversation {
-        startNewAlloy(argument: path)
-        return
-    }
-    guard let workspace = makeWorkspace(root: root) else {
-        model.message = "That folder can't be used as a project."
-        return
-    }
-    let wasScratch = model.workspace?.isScratch == true
-    guard model.replaceScratch(with: workspace) else {
-        // A prompt landed meanwhile: keep the scratch window as it is and give the project its own.
-        await workspace.stopAll()
-        if let kept = model.workspace { themeController.bind(kept) }
-        startNewAlloy(argument: path)
-        return
-    }
-    center.bind(workspace)
-    if wasScratch { window.title = "Alloy" }
-    await workspace.restore(opening: file)
-    center.plugins?.noteStartupComplete()
 }
 
 /// Connects the remote window, then opens its project here: the workspace over the connection's host, attached (taken over
@@ -438,7 +437,6 @@ func openRemoteProject(_ remote: RemoteWindow) async {
     case .opened(let workspace):
         model.notice = nil
         if let notice = startupNotice { workspace.reportStartupProblem(notice); startupNotice = nil }
-        themeController.bind(workspace)
         // No language servers or plugin processes yet: `LSPCoordinator.installLive` would refuse, so it is not installed.
         // Terminals and agents run on the host (`TerminalPanelStore.forWindow` gives the window a `RemotePtySpawner`; the workspace's
         // transports start sessions in the daemon). Git runs on the host.
@@ -446,7 +444,6 @@ func openRemoteProject(_ remote: RemoteWindow) async {
         // The restore imports what agents wrote while this Mac was away, then calls this: the watches start behind the import (so no
         // such write is first seen as an outside edit) and ahead of the sessions' attach.
         workspace.remoteAfterImport = { [weak workspace] in workspace?.startWatching() }
-        center.bind(workspace)
         model.adopt(workspace)
         await workspace.restore()
         // A host without agents never imports: its watches start now (starting twice is a no-op).
@@ -463,15 +460,26 @@ func openRemoteProject(_ remote: RemoteWindow) async {
 // A recent on the chooser: a local folder opens here, a server project in a new Alloy.
 model.openRecent = { recent in
     if let remote = recent.remote { startNewAlloy(argument: remote.argument) }
-    else if let local = recent.local, model.workspace == nil { Task { @MainActor in await openPicked(local) } }
+    else if let local = recent.local {
+        Task { @MainActor in
+            await model.open([URL(fileURLWithPath: local, isDirectory: true)])
+            if model.workspace != nil { center.plugins?.noteStartupComplete() }
+        }
+    }
 }
 
-if let workspace = model.workspace {
+if let target = launchTarget {
     // The command-line file opens after the saved layout is back, so it lands in the restored mode's pane.
-    let startupFile: String? = if case .open(_, let file) = initial.choice { file } else { nil }
     Task {
-        await workspace.restore(opening: startupFile)
+        await model.show(target, opening: launchFile)
         // `restore` opens the first session (a New Window's too, its folder still to come).
+        StartupTrace.mark("restore-finished")
+        center.plugins?.noteStartupComplete()
+    }
+} else if let workspace = model.workspace {
+    // A New Window: its folder and services come at its first prompt.
+    Task {
+        await workspace.restore()
         StartupTrace.mark("restore-finished")
         center.plugins?.noteStartupComplete()
     }
@@ -482,6 +490,26 @@ if let workspace = model.workspace {
     model.message = reason
 } else {
     model.chooseFolder?()
+}
+// Opening a folder or file with Alloy from outside (Finder, the Dock, `open -a Alloy`) while it runs, or on a cold launch (after the
+// saved set came back): it is added to this window like ⌘O does. MetalUI delivers one URL at a time; they are queued and opened in order.
+var externalOpens: [String] = []
+var drainingExternalOpens = false
+app.onOpenURL = { url in
+    externalOpens.append(url.absoluteString)
+    guard !drainingExternalOpens else { return }
+    drainingExternalOpens = true
+    Task { @MainActor in
+        while !externalOpens.isEmpty {
+            let batch = externalOpens
+            externalOpens = []
+            await model.openFromSystem(batch)
+        }
+        drainingExternalOpens = false
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront()
+        if model.workspace != nil { center.plugins?.noteStartupComplete() }
+    }
 }
 StartupTrace.mark("before-app-run")
 app.run()

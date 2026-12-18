@@ -281,3 +281,67 @@ extension Workspace {
         terminalLayout = layout
     }
 }
+
+// MARK: Multi-repo windows
+
+extension Rig {
+    /// A second workspace over this rig's folder and data (a restart, or another spelling of the folder via `root`), its
+    /// sessions on this rig's scripted transports.
+    func freshWorkspace(root other: URL? = nil) -> Workspace {
+        var settings = AlloySettings()
+        settings.followEdits = false
+        let bag = transports, source = changes
+        return Workspace(projectRoot: other ?? root, appSupport: appSupport, settings: settings,
+                         locate: { _ in URL(fileURLWithPath: "/fake/claude") },
+                         makeTransport: { _ in bag.make() },
+                         autosaveClock: clock, changes: { _ in source })
+    }
+}
+
+/// The terminal stores of a multi-repo test window: one scripted spawner per workspace, made when a repo first asks for its
+/// store, so a spawner that was never made proves a store was never touched.
+@MainActor
+final class ScriptedTerminals {
+    private var spawners: [ObjectIdentifier: ScriptedPtySpawner] = [:]
+    private(set) var stores: [TerminalPanelStore] = []
+
+    func make(_ workspace: Workspace) -> TerminalPanelStore {
+        let spawner = ScriptedPtySpawner()
+        spawners[ObjectIdentifier(workspace)] = spawner
+        let store = TerminalPanelStore(workspace: workspace, spawner: spawner)
+        stores.append(store)
+        return store
+    }
+
+    /// The spawner of `workspace`'s store; nil while the repo never asked for one.
+    func spawner(for workspace: Workspace) -> ScriptedPtySpawner? { spawners[ObjectIdentifier(workspace)] }
+    /// How many shells `workspace`'s store started (0 when it has no store).
+    func spawnCount(for workspace: Workspace) -> Int { spawner(for: workspace)?.spawned.count ?? 0 }
+}
+
+/// A launcher over `count` rigs, each added dormant, with scripted terminals and a log of the repos it started services for.
+@MainActor
+final class MultiRepo {
+    let model = LauncherModel()
+    let rigs: [Rig]
+    let repos: [OpenRepo]
+    let terminals = ScriptedTerminals()
+    private(set) var started: [String] = []
+
+    init(_ count: Int) {
+        rigs = (0..<count).map { _ in Rig() }
+        let model = model
+        repos = rigs.map { model.add($0.workspace) }
+        let terminals = terminals
+        model.makeTerminal = { terminals.make($0) }
+        model.startServices = { [weak self] in self?.started.append($0.projectRoot.path) }
+    }
+
+    /// The app's root view over the launcher, in a headless window.
+    func window() throws -> TestWindow {
+        let model = model
+        return try TestWindow(size: Size(width: Pixels(1200), height: Pixels(800))) {
+            launcherRoot(model: model, center: testCenter(for: model))
+        }
+    }
+}

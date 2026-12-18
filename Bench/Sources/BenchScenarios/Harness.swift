@@ -82,15 +82,20 @@ final class AppProbe: @unchecked Sendable {
 enum Harness {
     /// Launches the app, waits for its main window (failing after `windowTimeout`), runs the body, and always
     /// terminates the launched tree and stops the capture.
-    static func withApp<T>(_ app: TargetApp, file: String?, capture: CaptureMode, windowTimeout: Duration,
+    /// With an explicit `repos` (Alloy only, 1 included) the file is not passed: N throwaway repos are staged from it, the settings
+    /// restore all of them, and the launch has no argument. Without it the file is the launch argument, as before.
+    static func withApp<T>(_ app: TargetApp, file: String?, repos: Int? = nil, capture: CaptureMode, windowTimeout: Duration,
                            _ body: (AppProbe) async throws -> T) async throws -> T {
-        let staged = try file.map { try Staging.stage($0) }
+        let count = RepoSet.count(for: repos, app: app)
+        let set = try (count != nil ? file : nil).map { try RepoSet.stage(count: count ?? 1, corpusFile: $0) }
+        let staged = try (set == nil ? file : nil).map { try Staging.stage($0) }
+        let launchApp = set?.configure(app) ?? app
         let l: LaunchedApp
         let collector = app.id == "alloy" ? AttributionCollector.current : nil
         do {
-            l = try Launcher.launch(app, file: staged?.file,
+            l = try Launcher.launch(launchApp, file: staged?.file,
                                     extraEnvironment: collector == nil ? [:] : FrameTimingSummary.environment)
-        } catch { staged?.remove(); throw error }
+        } catch { staged?.remove(); set?.remove(); throw error }
         ActiveLaunches.add(l)
         let probe = AppProbe(launched: l)
         // --trace: attach right after launch for the first run of this (app, metric). A failed attach never fails the run.
@@ -120,6 +125,7 @@ enum Harness {
             if let timing { collector?.add(timing) }
             ActiveLaunches.remove(l)
             staged?.remove()
+            set?.remove()
         }
         let noWindow = { (why: any Error) in
             ScenarioFailure("no window within \(windowTimeout.components.seconds) s (\(why)); app terminated")

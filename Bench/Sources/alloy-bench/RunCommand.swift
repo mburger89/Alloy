@@ -13,6 +13,7 @@ struct RunCommand: AsyncParsableCommand {
     @Option(help: "Comma-separated: zed,delta,vscode,cursor,sublime,idea,alloy (default: zed,delta; plus alloy when --alloy-build is given)") var apps: String?
     @Option(help: "Comma-separated metrics (default: all)") var metrics: String?
     @Option(help: "Override the number of runs per metric") var runs: Int?
+    @Option(help: "Alloy only: repos restored into the one window (1 shown) for startup, typingLatency, idleCPU and memoryIdle; small.rs opens with Quick Open. 1 included, so 1 and 5 compare like with like. Not given: the usual single-file launch") var repos: Int?
     @Flag(help: "Purge disk caches before each startup run (needs passwordless sudo)") var cold = false
     @Flag(help: "Launch Alloy with ALLOY_FRAME_TIMING=1 and add its internal frame phases to its metric notes (attribution only; never a verdict)") var attribute = false
     @Option(help: "Record an Instruments trace of the first run of each measurement: time, allocations, hitches, gpu, concurrency (never publishable)") var trace: TraceKind?
@@ -35,6 +36,7 @@ struct RunCommand: AsyncParsableCommand {
             targets = try CLIArguments.resolveApps(apps, alloyBuild: alloyBuild)
             selected = try CLIArguments.resolveMetrics(metrics)
         } catch { throw ValidationError("\(error)") }
+        if let repos, repos < 1 { throw ValidationError("--repos must be at least 1") }
         if trace != nil {
             let status = Self.devToolsStatus()
             if let fail = Preflight.checkDevTools(status: status) {
@@ -50,7 +52,7 @@ struct RunCommand: AsyncParsableCommand {
         var refusal: String?
         let result: RunResult
         do {
-            result = try await Runner.run(apps: targets, metrics: selected, corpus: .default, runsOverride: runs, cold: cold, attribute: attribute, trace: trace)
+            result = try await Runner.run(apps: targets, metrics: selected, corpus: .default, runsOverride: runs, cold: cold, repos: repos, attribute: attribute, trace: trace)
         } catch let e as Runner.CoverRefused {
             result = e.partial; refusal = e.message   // report what was measured, then exit 4
         }

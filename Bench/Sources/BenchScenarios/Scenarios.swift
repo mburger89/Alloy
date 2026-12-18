@@ -28,18 +28,22 @@ public struct StartupScenario: Scenario {
     public var metric: Metric { .startup }
     public var cold: Bool
     public var windowTimeout: Duration
-    public init(cold: Bool = false, windowTimeout: Duration = .seconds(30)) {
-        self.cold = cold; self.windowTimeout = windowTimeout
+    /// Repos restored into the one Alloy window (1 shown); nil is the single-file launch. With a count (1 included) no file is opened at launch: Alloy restores the saved set.
+    public var repos: Int?
+    public init(cold: Bool = false, windowTimeout: Duration = .seconds(30), repos: Int? = nil) {
+        self.cold = cold; self.windowTimeout = windowTimeout; self.repos = repos
     }
     public func run(_ app: TargetApp, corpus: Corpus, runs: Int) async -> Outcome {
+        if let why = RepoSet.unsupported(repos: repos, app: app) { return .notApplicable(why) }
+        let repoNote = RepoSet.count(for: repos, app: app).map { ["\($0) repo(s) restored from settings (1 shown, no file open at launch)"] } ?? []
         let windowMs = Box<[Double]>([])
         // Warm runs start with one untimed launch for every app, so a first launch's one-time system work (e.g. the
         // code-signature check of a freshly built or installed binary) is never timed. Cold runs purge instead.
-        if !cold { _ = try? await Harness.measureOnDisplay(app, file: corpus.small, mode: .startup, timeout: windowTimeout) }
+        if !cold { _ = try? await Harness.measureOnDisplay(app, file: corpus.small, mode: .startup, timeout: windowTimeout, repos: repos) }
         let warmUpNote = cold ? [] : [Self.warmUpNote]
-        return await collectStrict(runs: runs, unit: "ms", notes: { warmUpNote + windowOnScreenNote(windowMs.value) }) { _ in
+        return await collectStrict(runs: runs, unit: "ms", notes: { warmUpNote + repoNote + windowOnScreenNote(windowMs.value) }) { _ in
             if cold, !Purge.run() { throw ScenarioFailure("purge needs sudo") }
-            let r = try await Harness.measureOnDisplay(app, file: corpus.small, mode: .startup, timeout: windowTimeout)
+            let r = try await Harness.measureOnDisplay(app, file: corpus.small, mode: .startup, timeout: windowTimeout, repos: repos)
             windowMs.update { $0.append(r.windowMs) }
             return r.hitMs
         }
@@ -77,15 +81,19 @@ public struct TypingLatencyScenario: Scenario {
     public var keystrokes: Int
     public var interval: Duration
     public var windowTimeout: Duration
-    public init(keystrokes: Int = 200, interval: Duration = .milliseconds(150), windowTimeout: Duration = .seconds(30)) {
-        self.keystrokes = keystrokes; self.interval = interval; self.windowTimeout = windowTimeout
+    /// Repos restored into the one Alloy window (1 shown). Above 1 the launch has no argument, so small.rs is opened with Quick Open.
+    public var repos: Int?
+    public init(keystrokes: Int = 200, interval: Duration = .milliseconds(150), windowTimeout: Duration = .seconds(30), repos: Int? = nil) {
+        self.keystrokes = keystrokes; self.interval = interval; self.windowTimeout = windowTimeout; self.repos = repos
     }
     public func run(_ app: TargetApp, corpus: Corpus, runs: Int) async -> Outcome {
+        if let why = RepoSet.unsupported(repos: repos, app: app) { return .notApplicable(why) }
         // One launch; the keystrokes are the samples (runs is not used).
         do {
-            let r: (samples: [Double], total: Int, coveredBy: String?) = try await Harness.withApp(app, file: corpus.small, capture: .window, windowTimeout: windowTimeout) { p in
+            let r: (samples: [Double], total: Int, coveredBy: String?) = try await Harness.withApp(app, file: corpus.small, repos: repos, capture: .window, windowTimeout: windowTimeout) { p in
                 _ = try await Harness.firstVisible(p, timeout: windowTimeout)
                 await Input.activate(pid: p.launched.pid)
+                if RepoSet.count(for: repos, app: app) != nil { await Input.quickOpen("small", to: p.launched.pid) }
                 if let click = app.typingClickPoint?(p.windowFrame) {
                     guard Harness.targetIsSafe(p, at: click) else {
                         throw ScenarioFailure("typing click point is not over \(app.displayName)'s window; refusing to click")
@@ -123,7 +131,8 @@ public struct TypingLatencyScenario: Scenario {
                 }
                 return (samples, posts.count, samples.count * 2 < posts.count ? Harness.coveringAppName(launchedPid: p.launched.pid) : nil)
             }
-            return Self.outcome(samples: r.samples, total: r.total, coveredBy: r.coveredBy).withNotes(Notes.shared.drain())
+            let repoNote = RepoSet.count(for: repos, app: app).map { ["\($0) repo(s) restored from settings (1 shown); small.rs opened with Quick Open"] } ?? []
+            return Self.outcome(samples: r.samples, total: r.total, coveredBy: r.coveredBy).withNotes(repoNote + Notes.shared.drain())
         } catch {
             _ = Notes.shared.drain()
             return .notMeasured("all runs failed: run 1: \(error)")
@@ -253,8 +262,10 @@ public struct IdleCPUScenario: Scenario {
     public var settle: Duration
     public var window: Duration
     public var windowTimeout: Duration
-    public init(settle: Duration = .seconds(10), window: Duration = .seconds(30), windowTimeout: Duration = .seconds(30)) {
-        self.settle = settle; self.window = window; self.windowTimeout = windowTimeout
+    /// Repos restored into the one Alloy window (1 shown); nil is the single-file launch. With a count (1 included) small.rs is opened with Quick Open after the launch.
+    public var repos: Int?
+    public init(settle: Duration = .seconds(10), window: Duration = .seconds(30), windowTimeout: Duration = .seconds(30), repos: Int? = nil) {
+        self.settle = settle; self.window = window; self.windowTimeout = windowTimeout; self.repos = repos
     }
     public func run(_ app: TargetApp, corpus: Corpus, runs: Int) async -> Outcome {
         await runBoth(app, corpus: corpus, runs: runs).cpu
@@ -262,9 +273,16 @@ public struct IdleCPUScenario: Scenario {
 
     /// One set of launches producing both the idle CPU and the idle memory outcome.
     public func runBoth(_ app: TargetApp, corpus: Corpus, runs: Int) async -> (cpu: Outcome, memory: Outcome) {
+        if let why = RepoSet.unsupported(repos: repos, app: app) { return (.notApplicable(why), .notApplicable(why)) }
         let mem = Box<[Double]>([])
-        let cpu = await collect(runs: runs, unit: "%") { _ in
-            try await Harness.withApp(app, file: corpus.small, capture: .none, windowTimeout: windowTimeout) { p in
+        let children = Box<[Int]>([])
+        let descendants = Box<[Int]>([])
+        let cpu = await collect(runs: runs, unit: "%", extraNotes: { _ in Self.childNotes(children.value, descendants.value, repos: RepoSet.count(for: repos, app: app)) }) { _ in
+            try await Harness.withApp(app, file: corpus.small, repos: repos, capture: .none, windowTimeout: windowTimeout) { p in
+                if RepoSet.count(for: repos, app: app) != nil {
+                    await Input.activate(pid: p.launched.pid)
+                    await Input.quickOpen("small", to: p.launched.pid)
+                }
                 try await Task.sleep(for: settle)
                 // Wall time is stamped at each sample point (after the CPU counters were read).
                 let a = ProcessTree.sample(root: p.launched.pid)
@@ -273,10 +291,18 @@ public struct IdleCPUScenario: Scenario {
                 let b = ProcessTree.sample(root: p.launched.pid)
                 let t1 = mach_absolute_time()
                 mem.update { $0.append(Double(b.physFootprintBytes) / 1_048_576) }
+                children.update { $0.append(ProcessTree.directChildCount(of: p.launched.pid)) }
+                descendants.update { $0.append(b.pids.count - 1) }
                 return [ProcessTree.cpuPercent(a, b, wallNanoseconds: UInt64(ms(t1 &- t0) * 1e6))]
             }
         }
-        return (cpu, Self.memoryOutcome(cpu: cpu, samples: mem.value))
+        return (cpu, Self.memoryOutcome(cpu: cpu, samples: mem.value).addingNotes(Self.childNotes(children.value, descendants.value, repos: RepoSet.count(for: repos, app: app))))
+    }
+
+    /// The child-process count at the end of the idle window: direct children of the Alloy process, and every descendant.
+    static func childNotes(_ direct: [Int], _ all: [Int], repos: Int?) -> [String] {
+        guard !direct.isEmpty else { return [] }
+        return ["\(repos ?? 1) repo(s) open: child processes of Alloy at the end of the idle window: direct children \(direct) (max \(direct.max() ?? 0)), all descendants \(all) (max \(all.max() ?? 0)), one value per run"]
     }
 
     /// Idle-footprint outcome sharing the CPU run's failures; not measured when no run produced a footprint.
@@ -337,8 +363,8 @@ public struct ProjectSearchScenario: Sendable {
 /// Standalone `memoryIdle`; the runner shares one launch with `IdleCPUScenario` when both metrics are requested.
 public struct MemoryIdleScenario: Scenario {
     public var metric: Metric { .memoryIdle }
-    public var idle = IdleCPUScenario()
-    public init() {}
+    public var idle: IdleCPUScenario
+    public init(repos: Int? = nil) { idle = IdleCPUScenario(repos: repos) }
     public func run(_ app: TargetApp, corpus: Corpus, runs: Int) async -> Outcome {
         await idle.runBoth(app, corpus: corpus, runs: runs).memory
     }

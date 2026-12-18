@@ -21,6 +21,8 @@ enum TerminalKeys {
             key("1", [.control, .command]), key("2", [.control, .command]),
             key(",", primary), key("q", terminalPrimary),
             KeyboardShortcut(.tab, modifiers: .control), KeyboardShortcut(.tab, modifiers: [.control, .shift]),
+            // Next and Previous Repo.
+            KeyboardShortcut(.downArrow, modifiers: [.option, .command]), KeyboardShortcut(.upArrow, modifiers: [.option, .command]),
         ]
         for c: Character in ["w", "t", "c", "v", "f", "a"] { list.append(key(c, terminalPrimary)) }
         // Clear scrollback is command-K; Ctrl-K belongs to the shell, so elsewhere it is primary+Shift too.

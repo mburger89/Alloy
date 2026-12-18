@@ -10,6 +10,27 @@ public enum ProjectChoice: Equatable, Sendable {
     case scratch(root: URL)
     case askUser
 
+    /// The repos a launch with no argument opens, and the one shown: `openProjects` (or just the last project when the file predates
+    /// it) with the last project appended when it is missing from it, in order, without repeats (the first wins) and without folders
+    /// that are gone or unsuitable. The shown one is the last project, or the first survivor when the last project is gone. Nil
+    /// when nothing survives (the user is asked).
+    public static func launchRepoSet(settings: AlloySettings, isDirectory: (String) -> Bool, home: String,
+                                     cwd: String = FileManager.default.currentDirectoryPath,
+                                     resolveSymlinks: (String) -> String = systemResolver) -> (projects: [String], current: String)? {
+        let last = settings.lastProjectPath.flatMap { $0.isEmpty ? nil : $0 }
+        let forbidden = Set(["/", home, resolveSymlinks(home)].map { URL(fileURLWithPath: $0).standardizedFileURL.path.lowercased() })
+        var seen = Set<String>()
+        var survivors: [String] = []
+        for path in (settings.openProjects ?? []) + (last.map { [$0] } ?? []) where !path.isEmpty && seen.insert(path).inserted {
+            let full = path.hasPrefix("/") ? path : cwd + "/" + path
+            let root = URL(fileURLWithPath: resolveSymlinks(URL(fileURLWithPath: full).standardizedFileURL.path)).standardizedFileURL.path
+            if forbidden.contains(root.lowercased()) || !isDirectory(root) { continue }
+            survivors.append(path)
+        }
+        guard let first = survivors.first else { return nil }
+        return (survivors, last.flatMap { survivors.contains($0) ? $0 : nil } ?? first)
+    }
+
     /// Resolves symlinks of an absolute path (the real file system's by default).
     public static let systemResolver: @Sendable (String) -> String = { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }
 
@@ -60,10 +81,11 @@ public enum ProjectChoice: Equatable, Sendable {
             return ask("That server address isn't valid.")
         }
         guard let dir = arguments.first else {
-            guard let last = settings.lastProjectPath, !last.isEmpty else { return ask(nil) }
-            let root = real(absolute(last, base: cwd))
-            // A stale or unsuitable last project is not an error worth an alert.
-            return rejection(root) == nil ? (.open(root: URL(fileURLWithPath: root), file: nil), nil) : ask(nil)
+            // A stale or unsuitable last project is not an error worth an alert; the other saved folders open instead, and the
+            // user is asked only when none survives.
+            guard let set = launchRepoSet(settings: settings, isDirectory: isDirectory, home: home, cwd: cwd,
+                                          resolveSymlinks: resolveSymlinks) else { return ask(nil) }
+            return (.open(root: URL(fileURLWithPath: real(absolute(set.current, base: cwd))), file: nil), nil)
         }
         let root = real(absolute(dir, base: cwd))
         if arguments.count == 1, !isDirectory(root), fileExists(root) {

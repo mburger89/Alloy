@@ -15,12 +15,9 @@ public final class CommandCenter {
     /// File > Open…'s chooser: the files the user picked (empty for Cancel or an error), given the folder to start in (the
     /// project's). The entry point sets the system open dialog; tests set a stub.
     public var chooseFiles: @MainActor (_ directory: URL?) async -> [URL] = { _ in [] }
-    /// Opens a file outside the project the way `alloy <file>` does (a new Alloy on the file's own project). Set by the
-    /// entry point.
+    /// Opens a file or folder outside the project (a new file saved elsewhere): the entry point adds its project to this window
+    /// (`LauncherModel.open`).
     public var openOutsideProject: @MainActor (URL) -> Void = { _ in }
-    /// Switches this window to the project that contains `url`, in place (set by the entry point). File > Open… calls it in a scratch
-    /// window that has had no prompt yet; with a conversation the project opens in a new window instead (`openOutsideProject`).
-    public var openInThisWindow: @MainActor (URL) -> Void = { _ in }
     /// Starts another Alloy process with `argument`, as `alloy <argument>` would (set by the entry point; tests record it).
     public var startNewInstance: @MainActor (String) -> Void = { _ in }
     /// Where New Window's scratch folders go (`<data dir>/Alloy/Scratch`), and whether one is on disk already; set by the entry
@@ -69,6 +66,10 @@ public final class CommandCenter {
         current = { [weak self] in
             guard let self else { return nil }
             return bound ?? launcher.workspace
+        }
+        // Commands and plugins follow the repo the window shows.
+        launcher.addCurrentObserver { [weak self] repo in
+            if let repo { self?.bind(repo.workspace) } else { self?.bound = nil }
         }
     }
 

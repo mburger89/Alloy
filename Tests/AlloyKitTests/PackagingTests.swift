@@ -87,6 +87,14 @@ import Testing
         #expect(verify.terminationStatus == 0)
     }
 
+    @Test func infoPlistOffersAlloyForFoldersAndSourceFilesWithoutBecomingTheDefault() throws {
+        let info = try plist(Self.root.appendingPathComponent("Packaging/macOS/Info.plist"))
+        let types = try #require(info["CFBundleDocumentTypes"] as? [[String: Any]])
+        #expect(types.count == 2)
+        #expect(types.compactMap { $0["LSItemContentTypes"] as? [String] } == [["public.folder"], ["public.source-code", "public.plain-text"]])
+        #expect(types.allSatisfy { $0["CFBundleTypeRole"] as? String == "Editor" && $0["LSHandlerRank"] as? String == "Alternate" })
+    }
+
     /// A temp repo with the bundle script, a stub `swift` and a fake framework (main binary, helper, nested XPC service
     /// and a symlinked Updater.app), plus a stub `codesign` that logs its argv and fails on the call numbers in `failOn`.
     private struct SigningFixture {

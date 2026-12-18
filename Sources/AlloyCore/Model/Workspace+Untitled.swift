@@ -84,8 +84,11 @@ public struct UntitledPrompt {
     let respond: @MainActor (UntitledChoice) -> Void
 
     public static let message = "Your changes will be lost if you don't save them."
-    /// The alert's title for a tab called `title`.
-    public static func question(for title: String) -> String { "Save changes to \u{201C}\(title)\u{201D}?" }
+    /// The alert's title for a tab called `title`; with `repo`, the tab is in a repo that is not shown, so the title names it.
+    public static func question(for title: String, repo: String? = nil) -> String {
+        let base = "Save changes to \u{201C}\(title)\u{201D}"
+        return repo.map { "\(base) in \($0)?" } ?? base + "?"
+    }
 
     @MainActor public func answer(_ choice: UntitledChoice) { respond(choice) }
 }

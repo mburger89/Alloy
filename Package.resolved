@@ -1,5 +1,5 @@
 {
-  "originHash" : "289b1580d026537cc08cb4149c5b1cc65255c51cb247b55d1a854922e39b81a6",
+  "originHash" : "561b7f128c08054ec4300f89ed44df3e7092e82a15f686735f827107f8b8c0c5",
   "pins" : [
     {
       "identity" : "sparkle",
@@ -15,8 +15,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/ChimeHQ/SwiftTreeSitter",
       "state" : {
-        "revision" : "08ef81eb8620617b55b08868126707ad72bf754f",
-        "version" : "0.25.0"
+        "revision" : "08ef81eb8620617b55b08868126707ad72bf754f"
       }
     },
     {

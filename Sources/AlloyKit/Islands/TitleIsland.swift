@@ -12,10 +12,13 @@ struct TitleIsland: Component, Equatable {
     let style: AppearanceStyle
     /// The alias of a remote project's host; nil for a local project.
     let hostAlias: String?
+    /// The window's repos; with two or more the project name becomes a menu of them.
+    var launcher: LauncherModel?
     @Environment(\.titleBarInsets) var titleBarInsets
 
     nonisolated static func == (a: Self, b: Self) -> Bool {
         a.workspace === b.workspace && a.quickOpen === b.quickOpen && a.style == b.style && a.hostAlias == b.hostAlias
+            && a.launcher === b.launcher
     }
 
     var content: some ElementGroup {
@@ -34,8 +37,12 @@ struct TitleIsland: Component, Equatable {
                 .accessibilityIdentifier("title-host")
                 Spacer().frame(width: Pixels(8))
             }
-            Text(workspace.displayName).font(size: 13)
-                .accessibilityIdentifier("title-project")
+            if let launcher, launcher.repos.count >= 2 {
+                RepoMenu(launcher: launcher).equatable()
+            } else {
+                Text(workspace.displayName).font(size: 13)
+                    .accessibilityIdentifier("title-project")
+            }
             if let branch = workspace.branchName, let coordinator = workspace.gitServices as? GitCoordinator {
                 Spacer().frame(width: Pixels(10))
                 BranchMenu(coordinator: coordinator, branch: branch).equatable()

@@ -295,3 +295,58 @@ private func waitFor(_ timeout: Duration = .seconds(10), _ condition: @MainActor
         await p.coordinator.shutdown()
     }
 }
+
+// MARK: Close Repo and the plugin host (final review I2)
+
+extension PluginCoordinatorTests {
+    /// A window of two repos over `p`'s workspace and a second one with the same settings, the coordinator following the shown repo
+    /// as the entry point does.
+    @MainActor private func twoRepoWindow(_ p: PluginRig) -> (model: LauncherModel, other: Rig) {
+        let other = Rig()
+        try? other.workspace.updateSettings(p.rig.workspace.settings)
+        let model = LauncherModel(workspace: p.rig.workspace)
+        _ = model.add(other.workspace)
+        model.addCurrentObserver { if let repo = $0 { p.coordinator.bind(repo.workspace) } }
+        return (model, other)
+    }
+
+    @Test func closingTheShownRepoKeepsTheStartupPluginRunningForTheNeighbour() async throws {
+        let p = rig()
+        try p.fake("dev.test.start", activation: ["onStartup"])
+        let (model, other) = twoRepoWindow(p)
+        let (a, b) = (model.repos[0], model.repos[1])
+        p.coordinator.noteStartupComplete()
+        #expect(await waitFor { running(p) == ["dev.test.start"] })
+
+        model.requestClose(a)
+        #expect(await waitFor { model.repos.count == 1 })
+        #expect(model.current === b)
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(p.coordinator.hasHost, "the host was not stopped with the closed repo's workspace")
+        #expect(running(p) == ["dev.test.start"], "\(running(p))")
+        await p.coordinator.shutdown()
+        await b.workspace.stopAll()
+        _ = other
+    }
+
+    @Test func closingTheLastRepoThenOpeningAFolderStartsTheStartupPluginsAgain() async throws {
+        let p = rig()
+        try p.fake("dev.test.start", activation: ["onStartup"])
+        let model = LauncherModel(workspace: p.rig.workspace)
+        model.addCurrentObserver { if let repo = $0 { p.coordinator.bind(repo.workspace) } }
+        p.coordinator.noteStartupComplete()
+        #expect(await waitFor { running(p) == ["dev.test.start"] })
+
+        model.requestClose(model.repos[0])
+        #expect(await waitFor { model.repos.isEmpty })
+        #expect(await waitFor { running(p).isEmpty })
+
+        let next = Rig()
+        try next.workspace.updateSettings(p.rig.workspace.settings)
+        let repo = model.add(next.workspace)
+        await model.show(repo)
+        #expect(await waitFor { running(p) == ["dev.test.start"] }, "\(running(p))")
+        await p.coordinator.shutdown()
+        await next.workspace.stopAll()
+    }
+}

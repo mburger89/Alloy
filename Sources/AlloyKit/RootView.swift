@@ -107,31 +107,46 @@ struct BackgroundImageLayer: Component, Equatable {
 }
 
 struct AlloyScreen: Component {
+    /// The repo this screen draws; its stores outlive the screen, so a switch to another repo and back loses nothing.
+    let given: OpenRepo?
+    /// The repo a test's `init(workspace:)` makes for itself, kept by State across rebuilds.
+    @State var ownRepo: OpenRepo?
+    var repo: OpenRepo { given ?? ownRepo! }
     let workspace: Workspace
     /// The theme controller Settings picks themes through (nil in tests that don't exercise themes).
     var themes: ThemeController?
     /// The updater's state; nil when this build has no updater.
     var updates: UpdateModel?
-    /// Per-session UI state, kept here so it outlives the chat column's per-session identity.
-    @State var store: SessionUIStore
-    /// The code panel's per-document state and highlight engine.
-    @State var panel = CodePanelStore()
-    /// The terminal panel's shell state.
-    @State var terminal: TerminalPanelStore
+    /// The window's repos, for the sidebar's repo headers; nil for a screen made from a bare workspace.
+    var launcher: LauncherModel?
     /// The shared registry and quick-open (⌘P) model, used by the global keys and the file panel.
     let center: CommandCenter
+    /// Per-session UI state, kept so it outlives the chat column's per-session identity.
+    var store: SessionUIStore { repo.store }
+    /// The code panel's per-document state and highlight engine.
+    var panel: CodePanelStore { repo.panel }
     /// Split sizes, kept in the project's `ui-state.json`.
-    @State var splitStore: UIStateSplitStore
+    var splitStore: UIStateSplitStore { repo.splitStore }
+
+    init(repo: OpenRepo, themes: ThemeController? = nil, updates: UpdateModel? = nil, center: CommandCenter,
+         launcher: LauncherModel? = nil) {
+        self.launcher = launcher
+        given = repo; workspace = repo.workspace; self.themes = themes; self.updates = updates; self.center = center
+        let workspace = repo.workspace
+        if workspace.onAddAgent == nil { workspace.onAddAgent = { [weak center] in _ = center?.registry.run(id: "app.settings") } }
+        // The screen shows a live repo; its terminal store hooks the workspace on first use, here at the latest.
+        if repo.isLive { _ = repo.terminal }
+        _ownRepo = State(wrappedValue: nil)
+    }
 
     init(workspace: Workspace, themes: ThemeController? = nil, updates: UpdateModel? = nil, center: CommandCenter,
          terminal: TerminalPanelStore? = nil) {
-        self.workspace = workspace; self.themes = themes; self.updates = updates; self.center = center
+        given = nil; self.workspace = workspace; self.themes = themes; self.updates = updates; self.center = center
         if workspace.onAddAgent == nil { workspace.onAddAgent = { [weak center] in _ = center?.registry.run(id: "app.settings") } }
-        // Every rebuild of this screen runs this init, but State keeps only the first store; the store that
-        // lives hooks the workspace itself, on its first `entry(for:workspace:)`.
-        _store = State(wrappedValue: SessionUIStore())
-        _splitStore = State(wrappedValue: UIStateSplitStore(workspace: workspace))
-        _terminal = State(wrappedValue: terminal ?? TerminalPanelStore.forWindow(workspace: workspace))
+        // Every rebuild of this screen runs this init, but State keeps only the first repo; the terminal store that
+        // lives hooks the workspace itself.
+        let owned = OpenRepo(workspace: workspace, isLive: true, terminal: terminal ?? TerminalPanelStore.forWindow(workspace: workspace))
+        _ownRepo = State(wrappedValue: owned)
     }
 
     var content: some ElementGroup {
@@ -142,14 +157,14 @@ struct AlloyScreen: Component {
         let remote = center.remote.flatMap { $0.workspace === workspace ? $0 : nil }
         ZStack {
             VStack(spacing: 0) {
-                TitleIsland(workspace: workspace, quickOpen: quickOpen, style: style, hostAlias: remote?.alias).equatable()
+                TitleIsland(workspace: workspace, quickOpen: quickOpen, style: style, hostAlias: remote?.alias, launcher: launcher).equatable()
                 if let remote { RemoteBanner(remote: remote, style: style).equatable() }
                 switch workspace.mode {
                 case .chat:
                     IslandRow(workspace: workspace, store: store, panel: panel, quickOpen: quickOpen, keymap: center.registry.keymap, themes: themes,
-                              style: style, updates: updates).equatable()
+                              style: style, updates: updates, launcher: launcher).equatable()
                 case .code:
-                    CodeIslandRow(workspace: workspace, store: store, panel: panel, terminal: terminal, quickOpen: quickOpen, splitStore: splitStore,
+                    CodeIslandRow(workspace: workspace, store: store, panel: panel, terminal: repo.terminal, quickOpen: quickOpen, splitStore: splitStore,
                                   themes: themes, style: style, updates: updates).equatable()
                 }
             }
@@ -204,17 +219,18 @@ struct IslandRow: Component, Equatable {
     var themes: ThemeController?
     let style: AppearanceStyle
     var updates: UpdateModel?
+    var launcher: LauncherModel?
 
     nonisolated static func == (a: Self, b: Self) -> Bool {
         a.workspace === b.workspace && a.store === b.store && a.panel === b.panel && a.quickOpen === b.quickOpen && a.keymap === b.keymap
-            && a.themes === b.themes && a.style == b.style && a.updates === b.updates
+            && a.themes === b.themes && a.style == b.style && a.updates === b.updates && a.launcher === b.launcher
     }
 
     var content: some ElementGroup {
         let _ = BodyProbe.hit("IslandRow")
         let gutter = Pixels(Float(style.gutter))
         HSplitView {
-            SidebarView(workspace: workspace, updates: updates).equatable()
+            SidebarView(workspace: workspace, updates: updates, launcher: launcher).equatable()
                 .island(style: style, identifier: "island-sidebar")
                 .frame(minWidth: Pixels(200), idealWidth: Pixels(250), maxWidth: Pixels(380))
             ChatIslandBody(workspace: workspace, store: store, themes: themes).equatable()

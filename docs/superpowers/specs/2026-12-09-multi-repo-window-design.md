@@ -1,6 +1,6 @@
 # Several repos in one window
 
-Date: 2026-12-09. Status: design, waiting for the user's approval.
+Date: 2026-12-09. Status: approved by the user 2026-12-09.
 
 ## Why
 
@@ -126,6 +126,26 @@ Sessions                    +
 
 With one repo open, the sidebar may keep today's look, with no repo header. That is a builder's call, but the header must appear as soon as a second repo opens.
 
+### Code mode
+
+Code mode's sidebar stays Files, Search and Git, for the current repo only. It gets no repo-and-session list. The user ruled on 2026-12-09 that the title-bar menu below is enough.
+
+```
+alloy ⌄  ●
+┌──────────────────────────────┐
+│ ✓ alloy                      │
+│   bismuth          ● needs you │
+│   local-video                │
+│ ──────────────────────────── │
+│   Open…                   ⌘O │
+└──────────────────────────────┘
+```
+
+- The repo name in the title bar becomes a menu button, shown in both modes once a second repo is open.
+- The menu lists the open repos in sidebar order, with a check on the current one and "● needs you" on any repo with a session that needs you (the same rule as the collapsed header summary). Choosing one switches to it. The last item is Open… (⌘O).
+- A dot beside the name in the title bar shows when any other repo needs you, so it is visible without opening the menu.
+- Next Repo, Previous Repo and Switch to Repo… (below) work the same in Code mode.
+
 ### Opening and closing
 
 - **⌘O ("Open…", files and folders, several at once), Open Recent and the welcome view's Choose folder…** add to this window. My calls for each case:
@@ -152,7 +172,7 @@ Add **Next Repo** and **Previous Repo** commands to the command palette and the 
 The settings field that today holds `lastProjectPath` gains a list form: the repo paths in sidebar order and which one was showing. My calls:
 - **When it's saved:** whenever the window's set changes (a repo is opened, closed or switched to). Quitting does not save it; it is already current.
 - **Who saves:** only a window holding at least one real repo, not an unused Untitled window. With repos in one window, most users have one window. If several windows have repos, the one changed most recently wins, matching today's last-project behaviour.
-- **Launching with an argument** (`alloy <folder>`, Finder, and the new-process launches behind New Window, remote projects and outside files) opens only that argument, as today. It does not restore the saved set.
+- **Opening from outside** (user ruling 2026-12-09): opening a folder or file with Alloy from Finder, the Dock or `open -a Alloy` adds it to the running window (switching to it when it is open already). On a cold launch the saved set is restored first and the folder or file is added and shown. Internal new-process launches (New Window, remote projects) still open only their argument in a new window and do not restore the saved set. A batch that arrives during a quit or a Close Repo is ignored. `Info.plist` lists folders and source/text files as document types at `Alternate` rank, so Finder offers Alloy without making it the default.
 
 On a launch with no argument:
 - every saved repo that still exists reopens, dormant;
@@ -198,6 +218,10 @@ These are measured before and after, and recorded in `Bench/results/perf-history
 - Whether a single open repo shows a repo header.
 - The final shortcut pair for Next and Previous Repo, if ⌃⌘↑ and ⌃⌘↓ clash.
 - The audit of per-workspace callbacks installed by `CommandCenter.bind` and `PluginCoordinator.bind`.
+
+## Stage-1 limitations
+
+- **Stage-1 limitation: a plugin MCP tool called by a background repo's agent runs against the current repo's plugin host.** There is one plugin host per window, rooted at the shown repo, and a workspace keeps the plugin tools it was given when it was bound. It is not fixed in stage 1 (see the comment at `PluginCoordinator.bind`).
 
 ## Stage 2 (separate plan, later)
 

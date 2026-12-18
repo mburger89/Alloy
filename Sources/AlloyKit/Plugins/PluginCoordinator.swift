@@ -127,6 +127,10 @@ public final class PluginCoordinator {
     private var scanned = false
     private var startupNoted = false
     private var startupRan = false
+    /// Session events that reached the forwarder (tests check that a background workspace's events do not).
+    var sessionEventsReceived = 0
+    /// The workspaces that already carry this coordinator's stop hook, so a rebind (a repo switch) adds none.
+    private let stopHooked = NSHashTable<Workspace>.weakObjects()
     private var staleCleaned = false
     /// The catalog was scanned for a remote project, with interpreters unresolved; a local project rescans it.
     private(set) var scannedWithoutInterpreters = false
@@ -201,11 +205,18 @@ public final class PluginCoordinator {
     // MARK: Binding and activation
 
     /// Makes `workspace` the one whose settings hold the plugin entries, and follows its `plugins` changes.
+    ///
+    /// Stage-1 limitation: there is one plugin host per window, rooted at the shown repo (`.workspace(root)` on each switch), and a
+    /// workspace keeps the plugin MCP tools it was given when it was bound. So a plugin MCP tool called by a background repo's
+    /// agent runs against the current repo's plugin host (its folder, its settings), not its own repo's.
     public func bind(_ workspace: Workspace) {
         let previous = self.workspace
         self.workspace = workspace
         workspace.pluginServices = self
-        workspace.onPluginsChanged = { [weak self] _ in self?.recompute() }
+        workspace.onPluginsChanged = { [weak self, weak workspace] _ in
+            guard let self, let workspace, self.workspace === workspace else { return }
+            recompute()
+        }
         workspace.pluginToolScopes = { [weak self] in self?.pluginToolScopes ?? [] }
         if let previous, previous !== workspace {
             decorations.removeAll()
@@ -216,9 +227,15 @@ public final class PluginCoordinator {
         installDocumentEvents(on: workspace)
         installPanelSelection(on: workspace)
         installSessionEvents(on: workspace)
-        workspace.addStopHook { [weak self, weak workspace] in
-            guard let self, let workspace, self.workspace === workspace else { return }
-            await self.shutdown()
+        if !stopHooked.contains(workspace) {
+            stopHooked.add(workspace)
+            workspace.addStopHook { [weak self, weak workspace] in
+                guard let self, let workspace, self.workspace === workspace else { return }
+                await self.shutdown()
+                // The host went with its workspace: a project opened next (the last repo closed, then a folder chosen) starts
+                // the plugins that activate on startup again.
+                self.startupRan = false
+            }
         }
         hostPump?.commands.yield(.refuseLaunches(Self.launchRefusal(for: workspace)))
         if let previous, previous !== workspace { hostPump?.commands.yield(.workspace(workspace.projectRoot)) }
@@ -232,6 +249,8 @@ public final class PluginCoordinator {
             startupRan = false
         }
         recompute()
+        // A host retired because its workspace stopped starts the startup plugins again for the next project.
+        startScriptedOnStartup()
         if rescanForLocal {
             Task { [weak self] in
                 await self?.rescan()

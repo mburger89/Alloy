@@ -8,15 +8,15 @@ public enum Runner {
         .startup: 10, .typingLatency: 1, .scrollFrames: 5, .memory: 5, .memoryIdle: 3, .largeFileOpen: 10, .idleCPU: 3,
     ]
 
-    public static func scenario(for metric: Metric, cold: Bool = false) -> any Scenario {
+    public static func scenario(for metric: Metric, cold: Bool = false, repos: Int? = nil) -> any Scenario {
         switch metric {
-        case .startup: return StartupScenario(cold: cold)
-        case .typingLatency: return TypingLatencyScenario()
+        case .startup: return StartupScenario(cold: cold, repos: repos)
+        case .typingLatency: return TypingLatencyScenario(repos: repos)
         case .scrollFrames: return ScrollFramesScenario()
         case .memory: return MemoryScenario()
-        case .memoryIdle: return MemoryIdleScenario()
+        case .memoryIdle: return MemoryIdleScenario(repos: repos)
         case .largeFileOpen: return LargeFileOpenScenario()
-        case .idleCPU: return IdleCPUScenario()
+        case .idleCPU: return IdleCPUScenario(repos: repos)
         }
     }
 
@@ -29,6 +29,7 @@ public enum Runner {
     /// mid-run); a non-nil message marks that app's metrics not measured without launching anything.
     public static func run(apps: [TargetApp], metrics: [Metric], corpus: Corpus, runsOverride: Int?,
                            cold: Bool = false,
+                           repos: Int? = nil,
                            attribute: Bool = false,
                            trace: TraceKind? = nil, traceRoot: String = BenchPaths.defaultDirectory("traces", cwd: FileManager.default.currentDirectoryPath),
                            preflight: (@Sendable (TargetApp) -> String?)? = nil,
@@ -79,14 +80,14 @@ public enum Runner {
             if metric == .idleCPU || metric == .memoryIdle {   // one launch yields both
                 let traceMetric = idleTraceMetric(metrics)
                 if idle[app.id] == nil {
-                    let both = await run(with: collector, trace: session, metric: traceMetric) { await IdleCPUScenario().runBoth(app, corpus: corpus, runs: runs) }
+                    let both = await run(with: collector, trace: session, metric: traceMetric) { await IdleCPUScenario(repos: repos).runBoth(app, corpus: corpus, runs: runs) }
                     let notes = (collector?.notes ?? []) + (session?.notes(app: app.id, metric: traceMetric) ?? [])
                     idle[app.id] = attachIdleNotes(cpu: both.cpu, memory: both.memory, notes: notes, metrics: metrics)
                 }
                 o = metric == .idleCPU ? idle[app.id]!.cpu : idle[app.id]!.memory
             } else {
                 let measured = await run(with: collector, trace: session, metric: metric) {
-                    await scenario(for: metric, cold: coldApplies && coldOK).run(app, corpus: corpus, runs: runs)
+                    await scenario(for: metric, cold: coldApplies && coldOK, repos: repos).run(app, corpus: corpus, runs: runs)
                 }
                 o = measured.addingNotes((collector?.notes ?? []) + (session?.notes(app: app.id, metric: metric) ?? []))
             }

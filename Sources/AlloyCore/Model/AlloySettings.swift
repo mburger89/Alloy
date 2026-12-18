@@ -54,6 +54,8 @@ public struct AlloySettings: Codable, Equatable, Sendable {
 
     /// The project opened last, used when Alloy is launched without a folder argument.
     public var lastProjectPath: String?
+    /// Repo paths this window holds, in sidebar order. Nil (a file from before multi-repo windows) reads as just the last project.
+    public var openProjects: [String]?
 
     /// Projects opened lately, local and remote, newest first, at most 12.
     public var recentProjects: [RecentProject]
@@ -135,7 +137,7 @@ public struct AlloySettings: Codable, Equatable, Sendable {
     /// Tint the user's own unsaved edits, in the editor and in tables.
     public var ownEditTint: OwnEditTint
 
-    public init(claudePath: String? = nil, lastProjectPath: String? = nil,
+    public init(claudePath: String? = nil, lastProjectPath: String? = nil, openProjects: [String]? = nil,
                 shareKnowledge: Bool = true, shareAcrossProjects: Bool = true, askBeforeSharedNotes: Bool = false, followEdits: Bool = true, paletteShowsDisabled: Bool = true,
                 themeMode: ThemeMode = .single, theme: String = "dracula",
                 lightTheme: String = "alloy-light", darkTheme: String = "dracula",
@@ -170,6 +172,7 @@ public struct AlloySettings: Codable, Equatable, Sendable {
         self.darkTheme = darkTheme
         self.claudePath = claudePath
         self.lastProjectPath = lastProjectPath
+        self.openProjects = openProjects
         self.shareKnowledge = shareKnowledge
         self.shareAcrossProjects = shareAcrossProjects
         self.askBeforeSharedNotes = askBeforeSharedNotes
@@ -178,7 +181,7 @@ public struct AlloySettings: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case claudePath, lastProjectPath, shareKnowledge, shareAcrossProjects, askBeforeSharedNotes, followEdits, paletteShowsDisabled, themeMode, theme, lightTheme, darkTheme, languageServers, appearance, glass, backgroundImages, keybindings, searchMaxResults, searchExcludes, terminal, formatters, git, agents, defaultAgentID, plugins, ownEditTint, recentProjects, remoteClientID
+        case claudePath, lastProjectPath, openProjects, shareKnowledge, shareAcrossProjects, askBeforeSharedNotes, followEdits, paletteShowsDisabled, themeMode, theme, lightTheme, darkTheme, languageServers, appearance, glass, backgroundImages, keybindings, searchMaxResults, searchExcludes, terminal, formatters, git, agents, defaultAgentID, plugins, ownEditTint, recentProjects, remoteClientID
     }
 
     /// Every key is optional, so a file written by an older Alloy still loads with its values intact.
@@ -186,6 +189,7 @@ public struct AlloySettings: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         claudePath = try c.decodeIfPresent(String.self, forKey: .claudePath)
         lastProjectPath = try c.decodeIfPresent(String.self, forKey: .lastProjectPath)
+        openProjects = try c.decodeIfPresent([String].self, forKey: .openProjects)
         shareKnowledge = try c.decodeIfPresent(Bool.self, forKey: .shareKnowledge) ?? true
         shareAcrossProjects = try c.decodeIfPresent(Bool.self, forKey: .shareAcrossProjects) ?? true
         askBeforeSharedNotes = try c.decodeIfPresent(Bool.self, forKey: .askBeforeSharedNotes) ?? false

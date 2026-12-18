@@ -699,6 +699,8 @@ public final class Workspace {
     /// servers, the terminals). Each hook runs once; `stopAll()` clears the list as it takes it.
     @ObservationIgnored public private(set) var onStopHooks: [@MainActor () async -> Void] = []
     public func addStopHook(_ hook: @escaping @MainActor () async -> Void) { onStopHooks.append(hook) }
+    /// How many stop hooks are installed (tests check that rebinding adds none).
+    package var stopHookCount: Int { onStopHooks.count }
     /// Called from `updateSettings` when the user's key overrides changed; the command registry resolves them into the keymap.
     @ObservationIgnored public var onKeybindingsChanged: (@MainActor ([String: String]) -> Void)?
     /// Go to Definition for the active tab's caret (set by the code panel; the menu and F12 call it).
@@ -707,6 +709,8 @@ public final class Workspace {
     @ObservationIgnored public var intelHooks = IntelHooks()
     /// An opaque slot for the UI layer's language-server coordinator (AlloyCore cannot name that type).
     @ObservationIgnored public var languageServices: AnyObject?
+    /// Called at the end of a persisting `updateSettings`, so a window can hand the saved settings to its other repos.
+    @ObservationIgnored public var onSettingsSaved: (@MainActor (AlloySettings) -> Void)?
     /// Called after a settings update changed the git settings.
     @ObservationIgnored public var onGitSettingsChanged: (@MainActor (GitSettings) -> Void)?
     /// An opaque slot for the UI layer's git coordinator.
@@ -1002,6 +1006,7 @@ public final class Workspace {
                 if case .acp(let id) = session.backend, changedAgents.contains(id) { relaunchWhenIdle(session.id) }
             }
         }
+        if persist { onSettingsSaved?(s) }
     }
 
     /// How many times the settings were written to disk; tests count drag saves with it.
@@ -1014,6 +1019,7 @@ public final class Workspace {
         try settings.save(appSupport: appSupport)
         settingsSaveCount += 1
         settingsUnsaved = false
+        onSettingsSaved?(settings)
     }
 
     /// Replaces the session's process with a fresh `--resume` one carrying the current settings, once the session
@@ -3478,8 +3484,27 @@ public final class Workspace {
         }
     }
 
-    public func restore(opening file: String? = nil) async {
+    /// True once the recorded sessions are in the sidebar (dormant). Set by `loadSessionList()` or `restore()`.
+    public private(set) var isSessionListLoaded = false
+    /// The first session the recorded list gave; `restore()` selects it when the list was loaded without a selection.
+    @ObservationIgnored private var firstRecordedSessionID: Session.ID?
+
+    /// Lists the recorded sessions from disk, dormant, and nothing else: no server, no first session, no git, no UI state.
+    /// A repo that is not showing yet is read this way. Calling it again does nothing.
+    public func loadSessionList() async {
+        await loadStore()
+        guard !isSessionListLoaded else { return }
+        isSessionListLoaded = true
+        // Nothing is selected: selecting starts the history load, and a repo that is not shown reads no transcript.
+        restoreRecordedSessions(select: false)
+    }
+
+    private func loadStore() async {
         if host.id == .local { ensureLoaded() } else { await prepareStore() }
+    }
+
+    public func restore(opening file: String? = nil) async {
+        await loadStore()
         StartupTrace.mark("restore-ensureLoaded-done")
         guard !restored else { return }
         restored = true
@@ -3489,7 +3514,10 @@ public final class Workspace {
         if let file { openFilePath = file }
         await startServer()
         StartupTrace.mark("restore-server-started")
-        restoreRecordedSessions()
+        // Already listed (a repo shown after being dormant): nothing to rebuild, but the first session is selected as a
+        // plain restore selects it.
+        await loadSessionList()
+        if selectedSessionID == nil, let first = firstRecordedSessionID, session(first) != nil { selectedSessionID = first }
         StartupTrace.mark("restore-sessions-rebuilt")
         // A project on another host: what agents wrote while away is imported and the running sessions attached, before
         // anything that resumes the watches or re-syncs runs.
@@ -3520,7 +3548,9 @@ public final class Workspace {
     }
 
     /// Rebuilds the sessions the store records that this window does not show yet, dormant.
-    func restoreRecordedSessions() {
+    /// With `select` false (a repo only listed, not shown) no session is selected, so no history is read; `restore()` selects
+    /// `firstRecordedSessionID` later.
+    func restoreRecordedSessions(select: Bool = true) {
         var renamedOnRestore = false
         for r in records where session(r.id) == nil && r.closedAt == nil {
             // A session found running on another host keeps its launch scopes from the first persist on, and answers an early tool call.
@@ -3536,7 +3566,8 @@ public final class Workspace {
                 renamedOnRestore = true
             }
             sessions.append(s)
-            if selectedSessionID == nil { selectedSessionID = s.id }
+            if firstRecordedSessionID == nil { firstRecordedSessionID = s.id }
+            if select, selectedSessionID == nil { selectedSessionID = s.id }
         }
         refreshClosedSessions()
         if renamedOnRestore { persistSessions() }

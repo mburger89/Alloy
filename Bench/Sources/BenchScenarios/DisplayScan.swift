@@ -175,13 +175,15 @@ enum WindowPoller {
 extension Harness {
     /// Pre-launch display capture: start capturing the main display, grab a baseline, launch, poll CGWindowList
     /// for the window, and scan frames. Returns (milliseconds from launch to hit, milliseconds from launch to window on screen).
-    static func measureOnDisplay(_ app: TargetApp, file: String, mode: ScanMode, timeout: Duration) async throws -> (hitMs: Double, windowMs: Double) {
+    static func measureOnDisplay(_ app: TargetApp, file: String, mode: ScanMode, timeout: Duration, repos: Int? = nil) async throws -> (hitMs: Double, windowMs: Double) {
         if let session = TraceSession.current, let metric = TraceSession.metric,
            session.shouldTrace(app: app.id, metric: metric) {
             session.addNote(TraceSession.unsupportedNote(app: app.displayName, metric: metric), app: app.id, metric: metric)
         }
-        let staged = try Staging.stage(file)
-        defer { staged.remove() }
+        let set = try RepoSet.count(for: repos, app: app).map { try RepoSet.stage(count: $0, corpusFile: file) }
+        let staged = try set == nil ? Staging.stage(file) : Staged(directory: nil, file: file)
+        defer { staged.remove(); set?.remove() }
+        let launchApp = set?.configure(app) ?? app
         let cap = WindowCapture(mainDisplayFps: 60)
         do { try await cap.start() } catch { await cap.stop(); throw ScenarioFailure("capture start failed: \(error)") }
         let scan = DisplayScan(mode: mode, displayOrigin: CGDisplayBounds(CGMainDisplayID()).origin)
@@ -195,7 +197,7 @@ extension Harness {
         let l: LaunchedApp
         do {
             scan.freezeBaseline()   // frames from here on are buffered; those older than the real launch time are dropped
-            l = try Launcher.launch(app, file: staged.file)
+            l = try Launcher.launch(launchApp, file: set == nil ? staged.file : nil)
             scan.launched(at: l.launchedAt)
         } catch { await stopCapture(); throw error }
         ActiveLaunches.add(l)

@@ -116,44 +116,29 @@ public enum BuiltinCommands {
             menuID: "file-new-terminal-tab", enabled: { current()?.terminalHasFocus ?? false }) {
             current()?.terminalFocusActions?.newTab()
         }
-        // Every picked file opens in a tab; one outside the project opens as `alloy <file>` would (see `CommandCenter`).
+        // A local window adds what is picked to itself (`LauncherModel.open`): a folder is a repo, a file opens in the repo that holds it,
+        // and a file outside every repo adds the project it belongs to. With no repo (the welcome view, after Close Repo) it is the
+        // folder chooser. A remote window browses its server (the open mode of its picker) and opens only files of its own project.
         add("file.open", "Open\u{2026}", .file, chord(.primary, ch("o")), .menu, menu: .file, menuID: "file-open",
-            enabled: hasWorkspace) { [weak center] in
+            enabled: { true }) { [weak center] in
             guard let center else { return }
+            guard let workspace = center.workspace else { launcher.chooseFolder?(); return }
             Task { @MainActor in
-                // A remote window browses the server (open mode of its picker), never this Mac's panel.
-                let urls: [URL]
-                if let workspace = center.workspace, case .remote(let alias) = workspace.host.id {
-                    let request = RemoteSaveRequest(fs: workspace.host.fs, alias: alias, root: workspace.projectRoot,
-                                                    folder: workspace.projectRoot, name: "", mode: .open)
-                    urls = await center.chooseRemoteOpenURL(request).map { [$0] } ?? []
-                } else {
-                    urls = await center.chooseFiles(center.workspace?.projectRoot)
-                }
-                guard let workspace = center.workspace else { return }
-                // A project on another host compares lexically: this Mac's links say nothing about the host's paths.
-                let remote = workspace.host.id != .local
-                // The one item picked (a folder, or a file whose own project opens) in a scratch window that holds no conversation:
-                // the window becomes that project, in place.
-                if workspace.isScratch, !workspace.hasScratchConversation, urls.count == 1, let only = urls.first {
-                    center.openInThisWindow(only)
+                guard case .remote(let alias) = workspace.host.id else {
+                    await launcher.open(await center.chooseFiles(workspace.projectRoot))
                     return
                 }
-                // host-local: link resolution on this Mac's disk, for a local project only.
-                let root = remote ? workspace.projectRoot.standardized.path : workspace.projectRoot.resolvingSymlinksInPath().standardizedFileURL.path
+                let request = RemoteSaveRequest(fs: workspace.host.fs, alias: alias, root: workspace.projectRoot,
+                                                folder: workspace.projectRoot, name: "", mode: .open)
+                let urls = await center.chooseRemoteOpenURL(request).map { [$0] } ?? []
+                guard center.workspace === workspace else { return }
+                // A server project compares lexically: this Mac's links say nothing about the host's paths.
+                let root = workspace.projectRoot.standardized.path
                 for url in urls {
-                    // A folder is a project: a new window opens it (the window's own folder is already open).
-                    if url.hasDirectoryPath {
-                        // host-local: as above, the picked folder's links resolve on this Mac only for a local project.
-                        if !remote, url.resolvingSymlinksInPath().standardizedFileURL.path == root { continue }
-                        if remote { workspace.reportRemoteOpenOutsideProject(url) } else { center.openOutsideProject(url) }
-                        continue
-                    }
-                    // host-local: as above, the picked file's links resolve on this Mac only for a local project.
-                    let path = remote ? url.standardized.path : url.resolvingSymlinksInPath().standardizedFileURL.path
-                    if path.hasPrefix(root + "/") { await workspace.open(String(path.dropFirst(root.count + 1))) }
-                    // A server path is meaningless to a new Alloy on this Mac: a remote window refuses instead.
-                    else if remote { workspace.reportRemoteOpenOutsideProject(url) } else { center.openOutsideProject(url) }
+                    let path = url.standardized.path
+                    // A folder, or a path outside the project, is meaningless to a new Alloy on this Mac: a remote window refuses.
+                    if !url.hasDirectoryPath, path.hasPrefix(root + "/") { await workspace.open(String(path.dropFirst(root.count + 1))) }
+                    else { workspace.reportRemoteOpenOutsideProject(url) }
                 }
             }
         }
@@ -326,6 +311,22 @@ public enum BuiltinCommands {
             if let t = current()?.terminalFocusActions, t.isFocused() { t.cycleTab(-1); return }
             current()?.cycleTab(-1)
         }
+        // Repos: the window's repos in sidebar order, wrapping at either end.
+        let repoCount: @MainActor () -> Int = { launcher.repos.count }
+        func stepRepo(_ delta: Int) {
+            let repos = launcher.repos
+            guard repos.count >= 2 else { return }
+            let from = launcher.current.flatMap { c in repos.firstIndex { $0 === c } } ?? 0
+            let target = repos[(from + delta + repos.count) % repos.count]
+            Task { await launcher.show(target) }
+        }
+        add("window.nextRepo", "Next Repo", .go, chord([.alt, .cmd], .named(.down)), .menu, menu: .window,
+            menuID: "window-next-repo", enabled: { repoCount() >= 2 }) { stepRepo(1) }
+        add("window.previousRepo", "Previous Repo", .go, chord([.alt, .cmd], .named(.up)), .menu, menu: .window,
+            menuID: "window-previous-repo", enabled: { repoCount() >= 2 }) { stepRepo(-1) }
+        add("window.switchRepo", "Switch to Repo\u{2026}", .go, nil, .none,
+            enabled: { repoCount() >= 2 }) { launcher.repoMenuOpen = true }
+        launcher.openFromRepoMenu = { [weak registry] in _ = registry?.run(id: "file.open") }
         for n in 1...9 {
             add("tab.select\(n)", "Go to Tab \(n)", .tab, chord(.primary, ch(Character(String(n)))), .menu, menu: .window,
                 menuID: "window-tab-\(n)", enabled: hasWorkspace) { current()?.selectTab(number: n) }

@@ -61,6 +61,33 @@ public enum Input {
         }
     }
 
+    /// Posts a key with modifier flags (a menu shortcut such as Option+Command+Down) to the app; returns mach_absolute_time at post.
+    public static func chord(virtualKey: Int, flags: CGEventFlags, to pid: pid_t) -> UInt64 {
+        let src = CGEventSource(stateID: .hidSystemState)
+        let down = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(virtualKey), keyDown: true)
+        let up = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(virtualKey), keyDown: false)
+        down?.flags = flags; up?.flags = flags
+        let t = mach_absolute_time()
+        down?.postToPid(pid)
+        up?.postToPid(pid)
+        return t
+    }
+
+    /// Alloy's Next Repo shortcut, Option+Command+Down.
+    public static func nextRepo(to pid: pid_t) -> UInt64 {
+        chord(virtualKey: kVK_DownArrow, flags: [.maskAlternate, .maskCommand], to: pid)
+    }
+
+    /// Command+P (Quick Open), the file name, then Return: opens a file of the shown project without a launch argument.
+    public static func quickOpen(_ name: String, to pid: pid_t) async {
+        _ = chord(virtualKey: kVK_ANSI_P, flags: .maskCommand, to: pid)
+        try? await Task.sleep(for: .milliseconds(400))
+        for c in name { _ = typeKey(c, to: pid); try? await Task.sleep(for: .milliseconds(40)) }
+        try? await Task.sleep(for: .milliseconds(400))
+        _ = chord(virtualKey: kVK_Return, flags: [], to: pid)
+        try? await Task.sleep(for: .milliseconds(700))
+    }
+
     private static func keyCode(for c: Character) -> CGKeyCode? {
         let map: [Character: Int] = ["a": kVK_ANSI_A, "b": kVK_ANSI_B, "c": kVK_ANSI_C, "d": kVK_ANSI_D, "e": kVK_ANSI_E,
             "f": kVK_ANSI_F, "g": kVK_ANSI_G, "h": kVK_ANSI_H, "i": kVK_ANSI_I, "j": kVK_ANSI_J, "k": kVK_ANSI_K,

@@ -8,7 +8,7 @@ import MetalUITesting
 import Testing
 
 /// File > Open… (⌘O): an injected chooser supplies the URLs; each opens in a tab, a file outside the project opens
-/// as `alloy <file>` does (through `CommandCenter.openOutsideProject`).
+/// by adding its project to the window (`LauncherModel.open`).
 @MainActor @Suite struct OpenFileCommandTests {
     private func write(_ rig: Rig, _ names: [String]) throws {
         for name in names { try "x\n".write(to: rig.root.appendingPathComponent(name), atomically: true, encoding: .utf8) }
@@ -50,20 +50,34 @@ import Testing
         #expect(rig.workspace.activeTab == "b.txt")
     }
 
-    @Test func openOutsideFileBehavesLikeAlloyFileArgument() async throws {
+    @Test func openOutsideFileAddsItsProjectToTheWindow() async throws {
         let rig = Rig()
         try write(rig, ["a.txt"])
-        let elsewhere = TempFiles.url("alloy-open", ext: ".txt")
+        let project = TempFiles.url("alloy-open-proj", resolveSymlinks: true)
+        try FileManager.default.createDirectory(at: project.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        let elsewhere = project.appendingPathComponent("y.txt")
         try "y\n".write(to: elsewhere, atomically: true, encoding: .utf8)
-        defer { try? FileManager.default.removeItem(at: elsewhere) }
-        let center = testCenter(for: rig.workspace)
+        let other = Rig()
+        let launcher = LauncherModel(workspace: rig.workspace)
+        launcher.resolveProject = { argument in
+            ProjectChoice.resolveDetailed(arguments: [argument], settings: AlloySettings(),
+                                          isDirectory: { var d: ObjCBool = false; return FileManager.default.fileExists(atPath: $0, isDirectory: &d) && d.boolValue },
+                                          home: NSHomeDirectory(), cwd: "/", resolveSymlinks: ProjectChoice.systemResolver,
+                                          fileExists: { FileManager.default.fileExists(atPath: $0) })
+        }
+        launcher.makeDormantWorkspace = { other.freshWorkspace(root: $0) }
+        launcher.startServices = { _ in }
+        let center = testCenter(for: launcher)
         var outside: [URL] = []
         center.chooseFiles = { _ in [rig.root.appendingPathComponent("a.txt"), elsewhere] }
         center.openOutsideProject = { outside.append($0) }
-        let window = try alloyWindow(rig.workspace)
-        try window.testApp.performMenuBarItem(accessibilityIdentifier: "file-open")
-        try await window.runUntil { outside.count == 1 && rig.workspace.tabs == ["a.txt"] }
-        #expect(outside == [elsewhere])
+        #expect(center.registry.run(id: "file.open"))
+        for _ in 0..<200_000 where launcher.repos.count < 2 || launcher.current?.workspace.tabs != ["y.txt"] { await Task.yield() }
+        #expect(launcher.repos.count == 2)
+        #expect(rig.workspace.tabs == ["a.txt"], "the file inside the project opened there")
+        #expect(launcher.current?.workspace.tabs == ["y.txt"], "the outside file opened in its own project, now shown")
+        #expect(outside.isEmpty)
+        await other.workspace.stopAll()
     }
 
     @Test func openDialogStartsInTheProjectFolder() async throws {

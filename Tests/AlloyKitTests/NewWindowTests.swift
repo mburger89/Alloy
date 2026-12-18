@@ -127,107 +127,117 @@ import Testing
 
     // MARK: ⌘O
 
-    @Test func openBeforeTheFirstPromptSwitchesTheScratchWindowInPlace() async throws {
+    /// A launcher over `workspace` wired as the entry point wires it: the real resolver, and Rig-backed dormant workspaces.
+    private func launcher(_ workspace: Workspace, made: MultiRepoOpenTests.Made) -> LauncherModel {
+        let model = LauncherModel(workspace: workspace)
+        model.resolveProject = { argument in
+            ProjectChoice.resolveDetailed(arguments: [argument], settings: AlloySettings(),
+                                          isDirectory: { var d: ObjCBool = false; return FileManager.default.fileExists(atPath: $0, isDirectory: &d) && d.boolValue },
+                                          home: NSHomeDirectory(), cwd: "/", resolveSymlinks: ProjectChoice.systemResolver,
+                                          fileExists: { FileManager.default.fileExists(atPath: $0) })
+        }
+        model.makeDormantWorkspace = { url in
+            let rig = Rig()
+            made.rigs.append(rig)
+            made.roots.append(url.path)
+            return rig.freshWorkspace(root: url)
+        }
+        model.startServices = { _ in }
+        return model
+    }
+
+    private func folder(_ prefix: String, git: Bool = false) throws -> URL {
+        let url = TempFiles.url(prefix, resolveSymlinks: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        if git { try FileManager.default.createDirectory(at: url.appendingPathComponent(".git"), withIntermediateDirectories: true) }
+        return url
+    }
+
+    /// File > Open… with `picked`: runs the command and waits (bounded) until the launcher has settled on `repoCount` repos.
+    private func open(_ picked: [URL], in model: LauncherModel, expecting repoCount: Int) async throws -> (newWindows: [String], outside: [URL]) {
+        let center = testCenter(for: model)
+        var newWindows: [String] = [], outside: [URL] = []
+        center.chooseFiles = { _ in picked }
+        center.startNewInstance = { newWindows.append($0) }
+        center.openOutsideProject = { outside.append($0) }
+        var shown = 0
+        model.onRepoSetChanged = { shown += 1 }
+        #expect(center.registry.run(id: "file.open"))
+        // The open ends in `show`, which reports the changed set once everything has been restored.
+        for _ in 0..<200_000 where shown == 0 { await Task.yield() }
+        #expect(shown == 1 && model.repos.count == repoCount)
+        return (newWindows, outside)
+    }
+
+    private func stop(_ model: LauncherModel) async {
+        for repo in model.repos where repo.isLive { await repo.workspace.stopAll() }
+    }
+
+    @Test func openBeforeTheFirstPromptReplacesTheScratchWindowInPlace() async throws {
         let (workspace, _, _, cleanup) = scratchRig()
         defer { cleanup() }
         _ = await workspace.openScratchSession()
-        let center = testCenter(for: workspace)
-        let picked = URL(fileURLWithPath: "/home/me/proj", isDirectory: true)
-        var inPlace: [URL] = [], outside: [URL] = []
-        center.chooseFiles = { _ in [picked] }
-        center.openInThisWindow = { inPlace.append($0) }
-        center.openOutsideProject = { outside.append($0) }
-        let window = try alloyWindow(workspace)
-        try window.testApp.performMenuBarItem(accessibilityIdentifier: "file-open")
-        for _ in 0..<20 { window.tick(); await Task.yield() }
-        #expect(inPlace == [picked] && outside.isEmpty)
+        let model = launcher(workspace, made: MultiRepoOpenTests.Made())
+        let picked = try folder("alloy-newwin-proj")
+        let result = try await open([picked], in: model, expecting: 1)
+        #expect(model.repos.count == 1 && model.workspace?.isScratch == false)
+        #expect(model.workspace?.projectRoot.path == picked.path)
+        #expect(result.newWindows.isEmpty && result.outside.isEmpty)
+        await stop(model)
     }
 
-    @Test func openAfterThePromptOpensANewWindowAndKeepsTheScratchWork() async throws {
+    @Test func openAfterThePromptAddsTheFolderAndKeepsTheScratchWork() async throws {
         let (workspace, _, _, cleanup) = scratchRig()
         defer { cleanup() }
         let session = await workspace.openScratchSession()
         await workspace.send("hello", to: session.id)
         #expect(workspace.hasScratchConversation)
-        let center = testCenter(for: workspace)
-        let picked = URL(fileURLWithPath: "/home/me/proj", isDirectory: true)
-        var inPlace: [URL] = [], outside: [URL] = []
-        center.chooseFiles = { _ in [picked] }
-        center.openInThisWindow = { inPlace.append($0) }
-        center.openOutsideProject = { outside.append($0) }
-        let window = try alloyWindow(workspace)
-        try window.testApp.performMenuBarItem(accessibilityIdentifier: "file-open")
-        for _ in 0..<20 { window.tick(); await Task.yield() }
-        #expect(inPlace.isEmpty && outside == [picked])
+        let model = launcher(workspace, made: MultiRepoOpenTests.Made())
+        let picked = try folder("alloy-newwin-proj")
+        let result = try await open([picked], in: model, expecting: 2)
+        #expect(model.repos.map(\.workspace).first === workspace, "the Untitled repo stays in the window")
+        #expect(model.workspace?.projectRoot.path == picked.path)
+        #expect(result.newWindows.isEmpty && result.outside.isEmpty, "no new window starts any more")
+        await stop(model)
     }
 
-    @Test func aPlainProjectWindowNeverSwitchesInPlace() async throws {
+    @Test func aPlainProjectWindowAddsAnOutsideFolderToItself() async throws {
         let rig = Rig()
-        let center = testCenter(for: rig.workspace)
-        let picked = URL(fileURLWithPath: "/home/me/proj/main.swift")
-        var inPlace: [URL] = [], outside: [URL] = []
-        center.chooseFiles = { _ in [picked] }
-        center.openInThisWindow = { inPlace.append($0) }
-        center.openOutsideProject = { outside.append($0) }
-        let window = try alloyWindow(rig.workspace)
-        try window.testApp.performMenuBarItem(accessibilityIdentifier: "file-open")
-        for _ in 0..<20 { window.tick(); await Task.yield() }
-        #expect(inPlace.isEmpty && outside == [picked])
-    }
-
-    /// File > Open… with `picked` in `workspace`'s window: where each URL went.
-    private func open(_ picked: [URL], in workspace: Workspace) async throws -> (inPlace: [URL], outside: [URL]) {
-        let center = testCenter(for: workspace)
-        var inPlace: [URL] = [], outside: [URL] = []
-        center.chooseFiles = { _ in picked }
-        center.openInThisWindow = { inPlace.append($0) }
-        center.openOutsideProject = { outside.append($0) }
-        let window = try alloyWindow(workspace)
-        try window.testApp.performMenuBarItem(accessibilityIdentifier: "file-open")
-        for _ in 0..<20 { window.tick(); await Task.yield() }
-        return (inPlace, outside)
-    }
-
-    @Test func aFolderInAScratchWindowWithNoPromptSwitchesInPlaceAndAFolderElsewhereOpensANewWindow() async throws {
-        let folder = URL(fileURLWithPath: "/home/me/proj", isDirectory: true)
-        let (unused, _, _, cleanup) = scratchRig()
-        defer { cleanup() }
-        _ = await unused.openScratchSession()
-        let first = try await open([folder], in: unused)
-        #expect(first.inPlace == [folder] && first.outside.isEmpty)
-
-        let (used, _, _, cleanup2) = scratchRig()
-        defer { cleanup2() }
-        let session = await used.openScratchSession()
-        await used.send("hello", to: session.id)
-        let second = try await open([folder], in: used)
-        #expect(second.inPlace.isEmpty && second.outside == [folder])
-
-        let rig = Rig()
-        let third = try await open([folder], in: rig.workspace)
-        #expect(third.inPlace.isEmpty && third.outside == [folder])
+        let model = launcher(rig.workspace, made: MultiRepoOpenTests.Made())
+        let picked = try folder("alloy-newwin-proj")
+        let result = try await open([picked], in: model, expecting: 2)
+        #expect(model.repos.count == 2 && model.workspace?.projectRoot.path == picked.path)
+        #expect(result.newWindows.isEmpty && result.outside.isEmpty)
+        await stop(model)
     }
 
     @Test func oneFilePickedInAnUnusedScratchWindowSwitchesInPlaceToItsProject() async throws {
         let (workspace, _, _, cleanup) = scratchRig()
         defer { cleanup() }
         _ = await workspace.openScratchSession()
-        let file = URL(fileURLWithPath: "/home/me/a/one.txt")
-        let result = try await open([file], in: workspace)
-        #expect(result.inPlace == [file] && result.outside.isEmpty)
+        let model = launcher(workspace, made: MultiRepoOpenTests.Made())
+        let project = try folder("alloy-newwin-file", git: true)
+        try "x\n".write(to: project.appendingPathComponent("one.txt"), atomically: true, encoding: .utf8)
+        let result = try await open([project.appendingPathComponent("one.txt")], in: model, expecting: 1)
+        #expect(model.workspace?.projectRoot.path == project.path && model.workspace?.isScratch == false)
+        #expect(model.workspace?.tabs == ["one.txt"])
+        #expect(result.newWindows.isEmpty && result.outside.isEmpty)
+        await stop(model)
     }
 
-    @Test func severalItemsKeepTheNewWindowBehaviourEvenInAnUnusedScratchWindow() async throws {
+    @Test func severalItemsInAnUnusedScratchWindowReplaceItWithTheFirstAndAddTheRestShowingTheLast() async throws {
         let (workspace, _, _, cleanup) = scratchRig()
         defer { cleanup() }
         _ = await workspace.openScratchSession()
-        let files = ["/home/me/a/one.txt", "/home/me/b/two.txt"].map { URL(fileURLWithPath: $0) }
-        let result = try await open(files, in: workspace)
-        #expect(result.inPlace.isEmpty && result.outside == files)
-        // Two folders, or a folder with a file, is not "the one project to switch to".
-        let mixed = [URL(fileURLWithPath: "/home/me/a", isDirectory: true), files[0]]
-        let again = try await open(mixed, in: workspace)
-        #expect(again.inPlace.isEmpty && again.outside == mixed)
+        let made = MultiRepoOpenTests.Made()
+        let model = launcher(workspace, made: made)
+        let (a, b) = (try folder("alloy-newwin-a"), try folder("alloy-newwin-b"))
+        let result = try await open([a, b], in: model, expecting: 2)
+        #expect(model.repos.map { $0.workspace.projectRoot.path } == [a.path, b.path])
+        #expect(model.workspace?.projectRoot.path == b.path)
+        #expect(model.repos.allSatisfy { !$0.workspace.isScratch } && model.repos.allSatisfy(\.isLive))
+        #expect(result.newWindows.isEmpty && result.outside.isEmpty)
+        await stop(model)
     }
 
     // MARK: Swapping the window's workspace

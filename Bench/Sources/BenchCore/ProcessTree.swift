@@ -24,6 +24,9 @@ public enum ProcessTree {
         }
     }
 
+    /// How many processes the given process has started and not yet seen exit.
+    public static func directChildCount(of pid: pid_t) -> Int { directChildren(of: pid).count }
+
     /// The root plus all transitive children (proc_listchildpids is direct-only).
     public static func descendants(of pid: pid_t) -> [pid_t] {
         var result: [pid_t] = [pid]

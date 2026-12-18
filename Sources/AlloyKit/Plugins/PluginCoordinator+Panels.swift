@@ -7,7 +7,10 @@ import Foundation
 extension PluginCoordinator {
     /// Installs the hook that follows the sidebar's selection (called when a workspace is bound).
     func installPanelSelection(on workspace: Workspace) {
-        workspace.codeLayout.onPluginPanelChange = { [weak self] old, new in self?.panelSelectionChanged(old, new) }
+        workspace.codeLayout.onPluginPanelChange = { [weak self, weak workspace] old, new in
+            guard let self, let workspace, self.workspace === workspace else { return }
+            panelSelectionChanged(old, new)
+        }
     }
 
     /// The tabs of every effectively enabled scripted plugin's panels, in plugin-id order.

@@ -9,7 +9,10 @@ import Foundation
 extension PluginCoordinator {
     /// Listens for the workspace's session and tool events (called when a workspace is bound).
     func installSessionEvents(on workspace: Workspace) {
-        workspace.onSessionEvent = { [weak self] event in self?.forwardSessionEvent(event) }
+        workspace.onSessionEvent = { [weak self, weak workspace] event in
+            guard let self, let workspace, self.workspace === workspace else { return }
+            forwardSessionEvent(event)
+        }
     }
 
     private func pluginsHolding(_ permission: PluginPermission) -> [String] {
@@ -59,6 +62,7 @@ extension PluginCoordinator {
     }
 
     func forwardSessionEvent(_ event: SessionPluginEvent) {
+        sessionEventsReceived += 1
         guard hasHost else { return }
         let readers = pluginsHolding(.sessionsRead)
         guard !readers.isEmpty else { return }

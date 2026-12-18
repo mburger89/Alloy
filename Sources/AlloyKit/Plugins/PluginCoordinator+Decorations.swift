@@ -6,8 +6,8 @@ import Foundation
 extension PluginCoordinator {
     /// Listens for the workspace's document events: a closed document loses its plugin decorations.
     func installDocumentEvents(on workspace: Workspace) {
-        workspace.onDocumentEvent = { [weak self] event in
-            guard let self else { return }
+        workspace.onDocumentEvent = { [weak self, weak workspace] event in
+            guard let self, let workspace, self.workspace === workspace else { return }
             if case .closed(let path) = event {
                 self.decorations.remove(path: path)
                 if let uri = self.documentURI(path) { self.forgetDecorations(uri: uri) }

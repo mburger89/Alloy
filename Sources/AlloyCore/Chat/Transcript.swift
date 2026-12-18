@@ -160,6 +160,26 @@ public enum SessionMessageDirection: Sendable, Equatable { case from, to, system
 public struct Transcript: Sendable, Equatable {
     public private(set) var blocks: [ChatBlock] = []
     public let projectRoot: URL
+    /// How many permission, question and plan cards wait for an answer. Kept up to date by every mutator that adds, resolves or
+    /// cancels a card (`push`, `setCard`, the two inserts, `prepend`), so reading it costs nothing and a streamed text delta, which
+    /// touches no card, never scans the blocks.
+    public private(set) var pendingCardCount = 0
+
+    private static func isPendingCard(_ block: ChatBlock) -> Bool {
+        switch block {
+        case .permission(let p): p.state == .pending
+        case .question(let q): q.state == .pending
+        case .plan(let p): p.state == .pending
+        default: false
+        }
+    }
+
+    /// Replaces the card at `i`, keeping `pendingCardCount` right.
+    private mutating func setCard(at i: Int, _ card: ChatBlock) {
+        if Self.isPendingCard(blocks[i]) { pendingCardCount -= 1 }
+        blocks[i] = card
+        if Self.isPendingCard(card) { pendingCardCount += 1 }
+    }
 
     private enum StreamKind { case text, thinking }
     private struct Open: Equatable { var id: String; var kind: StreamKind }
@@ -214,6 +234,7 @@ public struct Transcript: Sendable, Equatable {
     /// Puts earlier history (replayed from the CLI's transcript file) in front of what is already shown.
     public mutating func prepend(history: [ChatBlock]) {
         blocks.insert(contentsOf: history, at: 0)
+        pendingCardCount += history.filter(Self.isPendingCard).count
         reindex()
     }
 
@@ -233,7 +254,7 @@ public struct Transcript: Sendable, Equatable {
         guard let i = permissionIndex(requestID) else { return }
         guard case .permission(var p) = blocks[i], p.state == .pending else { return }
         p.state = allowed ? .allowed : .denied
-        blocks[i] = .permission(p)
+        setCard(at: i, .permission(p))
         if let tid = p.toolUseID { endApproval(tid) }
         if !allowed, let tid = p.toolUseID {
             deniedToolIDs.insert(tid)
@@ -247,7 +268,7 @@ public struct Transcript: Sendable, Equatable {
         guard let i = indexOf("q-\(requestID)"), case .question(var q) = blocks[i], q.state == .pending else { return }
         q.state = .answered
         q.answers = answers
-        blocks[i] = .question(q)
+        setCard(at: i, .question(q))
     }
 
     /// Approving finishes the card; sending it back keeps the feedback and denies the `ExitPlanMode` call.
@@ -255,7 +276,7 @@ public struct Transcript: Sendable, Equatable {
         guard let i = indexOf("plan-\(requestID)"), case .plan(var p) = blocks[i], p.state == .pending else { return }
         p.state = approved ? .answered : .sentBack
         p.feedback = approved ? nil : feedback
-        blocks[i] = .plan(p)
+        setCard(at: i, .plan(p))
         if !approved, let tid = p.toolUseID {
             deniedToolIDs.insert(tid)
             mutateTool(tid) { if $0.status == .running { $0.status = .denied } }
@@ -351,6 +372,7 @@ public struct Transcript: Sendable, Equatable {
                 // The request came first: its card goes in front of the call it gates.
                 if let tid, let at = indexOf(tid), case .tool = blocks[at] {
                     blocks.insert(card, at: at)
+                    pendingCardCount += 1
                     reindex()
                 } else {
                     push(card)
@@ -359,15 +381,15 @@ public struct Transcript: Sendable, Equatable {
         case .controlCancel(let rid):
             if let i = permissionIndex(rid), case .permission(var p) = blocks[i], p.state == .pending {
                 p.state = .cancelled
-                blocks[i] = .permission(p)
+                setCard(at: i, .permission(p))
                 if let tid = p.toolUseID { cancelledToolIDs.insert(tid); endApproval(tid) }
             } else if let i = indexOf("q-\(rid)"), case .question(var q) = blocks[i], q.state == .pending {
                 q.state = .cancelled
-                blocks[i] = .question(q)
+                setCard(at: i, .question(q))
                 if let tid = q.toolUseID { cancelledToolIDs.insert(tid) }
             } else if let i = indexOf("plan-\(rid)"), case .plan(var p) = blocks[i], p.state == .pending {
                 p.state = .cancelled
-                blocks[i] = .plan(p)
+                setCard(at: i, .plan(p))
                 if let tid = p.toolUseID { cancelledToolIDs.insert(tid) }
             }
         case .permissionDenied(_, let tid, _):
@@ -523,12 +545,12 @@ public struct Transcript: Sendable, Equatable {
         for i in blocks.indices {
             switch blocks[i] {
             case .permission(var p) where p.state == .pending && drops(p.requestID):
-                p.state = .cancelled; blocks[i] = .permission(p); cancelled.append(p.requestID)
+                p.state = .cancelled; setCard(at: i, .permission(p)); cancelled.append(p.requestID)
                 if let tid = p.toolUseID { endApproval(tid) }
             case .question(var q) where q.state == .pending && drops(q.requestID):
-                q.state = .cancelled; blocks[i] = .question(q); cancelled.append(q.requestID)
+                q.state = .cancelled; setCard(at: i, .question(q)); cancelled.append(q.requestID)
             case .plan(var p) where p.state == .pending && drops(p.requestID):
-                p.state = .cancelled; blocks[i] = .plan(p); cancelled.append(p.requestID)
+                p.state = .cancelled; setCard(at: i, .plan(p)); cancelled.append(p.requestID)
             default: break
             }
         }
@@ -544,12 +566,12 @@ public struct Transcript: Sendable, Equatable {
         for i in blocks.indices {
             switch blocks[i] {
             case .permission(var p) where p.state == .pending:
-                p.state = .cancelled; blocks[i] = .permission(p)
+                p.state = .cancelled; setCard(at: i, .permission(p))
                 if let tid = p.toolUseID { endApproval(tid) }
             case .question(var q) where q.state == .pending:
-                q.state = .cancelled; blocks[i] = .question(q)
+                q.state = .cancelled; setCard(at: i, .question(q))
             case .plan(var p) where p.state == .pending:
-                p.state = .cancelled; blocks[i] = .plan(p)
+                p.state = .cancelled; setCard(at: i, .plan(p))
             default: break
             }
         }
@@ -693,6 +715,7 @@ public struct Transcript: Sendable, Equatable {
     private mutating func push(_ block: ChatBlock) {
         idIndex[block.id] = blocks.count
         blocks.append(block)
+        if Self.isPendingCard(block) { pendingCardCount += 1 }
     }
 
     private mutating func reindex() {

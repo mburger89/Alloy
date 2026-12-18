@@ -288,6 +288,10 @@ public final class ThemeController: ThemeWorkshop {
         try commit(s)
     }
 
+    /// Saves `s` as the window's one settings copy (every repo gets it; one write), then applies. The entry point's repo-set save
+    /// (open projects, last project, recents) goes through here.
+    public func commitSettings(_ s: AlloySettings) throws { try commit(s) }
+
     private func commit(_ s: AlloySettings) throws {
         if let workspace {
             // `updateSettings` tells the workshop, whose `refreshStyle()` would install the themes; `apply()` below does it once.

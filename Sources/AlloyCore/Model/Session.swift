@@ -39,8 +39,13 @@ public final class Session: Identifiable {
             // Written only when it changes, so a view that reads it is told once, not on every block of a streaming reply.
             let empty = transcript.blocks.isEmpty
             if empty != isTranscriptEmpty { isTranscriptEmpty = empty }
+            let pending = transcript.pendingCardCount > 0
+            if pending != hasPendingCard { hasPendingCard = pending }
         }
     }
+    /// Whether a permission prompt, question card or plan card waits for an answer. Stored and written only when it changes, so
+    /// the "needs you" views that read it are told once, not on every block of a streaming reply.
+    public private(set) var hasPendingCard = false
     /// Whether the transcript has no block yet. Observed on its own, so the empty chat's hints cost nothing once a message exists.
     public private(set) var isTranscriptEmpty = true
     /// Cost across all of this session's processes. `total_cost_usd` is the running total of the current
@@ -132,17 +137,18 @@ public final class Session: Identifiable {
     /// A new process starts counting its own total from zero; what has accrued so far becomes the base.
     func beginProcess() { costBase = costUSD }
 
-    /// True while a permission prompt, question card or plan card waits for an answer.
-    var hasPendingPermission: Bool {
-        transcript.blocks.contains {
-            switch $0 {
-            case .permission(let p): p.state == .pending
-            case .question(let q): q.state == .pending
-            case .plan(let p): p.state == .pending
-            default: false
-            }
+    /// Something here waits for the user: a prompt to answer, a launch that failed, or an agent that died. A user or quit stop
+    /// (`.exited` with status 0) does not count.
+    public var needsYou: Bool {
+        switch status {
+        case .awaitingPermission, .failedToLaunch: true
+        case .exited(let code, _): code != 0 || hasPendingPermission
+        default: hasPendingPermission
         }
     }
+
+    /// True while a permission prompt, question card or plan card waits for an answer.
+    var hasPendingPermission: Bool { hasPendingCard }
 
     /// Commands Alloy handles itself, offered in `/` autocomplete beside the CLI's.
     static func withLocalCommands(_ commands: [SlashCommandInfo], fork: Bool = true) -> [SlashCommandInfo] {
