@@ -171,6 +171,17 @@ key-based login first. If Alloy says it couldn't sign in, run `ssh <host>` in Te
 without asking for anything. For an unknown or changed host key, connect once with `ssh <host>` to check the
 fingerprint and accept it (the window's "Open Terminal" button does this).
 
+## Command line
+
+Choose **Install 'alloy' Command…** in the Alloy menu. It links `/usr/local/bin/alloy` to the copy inside the app and asks for your password only if that folder needs it. It never replaces a file that isn't Alloy's.
+
+```sh
+alloy .                       # open the current folder
+alloy path/to/file.swift:12:3 # open a file at line 12, column 3
+```
+
+Alloy opens in the running app, or starts first. A folder joins the current window as another repo. There is no `--wait` yet, so Alloy can't be git's editor (`core.editor`) for now. Two `alloy` calls racing a cold start can lose the second one; it then prints "Alloy is still starting" and exits 1, so run it again.
+
 ## Privacy
 
 - No telemetry and no account.

@@ -1,4 +1,5 @@
 import AlloyACP
+import AlloyCLIProtocol
 import AlloyCore
 import AlloyKit
 import AlloyPlugins
@@ -8,6 +9,10 @@ import Foundation
 import MetalUI
 import SystemConfiguration
 
+// The `alloy` command's cold-launch request: read and removed before anything else runs, so no terminal, agent or child inherits it.
+let coldCLIRequest: String? = ProcessInfo.processInfo.environment[CLIChannel.requestEnvironmentKey]
+unsetenv(CLIChannel.requestEnvironmentKey)
+let processStarted = Date()
 StartupTrace.mark("main-entered")
 
 // Usage: Alloy [<project-dir> [<file-to-open>]] or Alloy <file>. A single file opens in its enclosing git
@@ -468,9 +473,10 @@ model.openRecent = { recent in
     }
 }
 
+var launchTask: Task<Void, Never>?
 if let target = launchTarget {
     // The command-line file opens after the saved layout is back, so it lands in the restored mode's pane.
-    Task {
+    launchTask = Task {
         await model.show(target, opening: launchFile)
         // `restore` opens the first session (a New Window's too, its folder still to come).
         StartupTrace.mark("restore-finished")
@@ -478,38 +484,87 @@ if let target = launchTarget {
     }
 } else if let workspace = model.workspace {
     // A New Window: its folder and services come at its first prompt.
-    Task {
+    launchTask = Task {
         await workspace.restore()
         StartupTrace.mark("restore-finished")
         center.plugins?.noteStartupComplete()
     }
 } else if case .openRemote = initial.choice {
     // The chooser shows the connection's progress (or why it can't start) until the project opens; no folder panel.
-    if let remote = center.remote { Task { await openRemoteProject(remote) } }
+    if let remote = center.remote { launchTask = Task { await openRemoteProject(remote) } }
 } else if !arguments.isEmpty, let reason = initial.reason {
     model.message = reason
+} else if let json = coldCLIRequest, let cold = try? CLIOpenRequest.decode(json), !cold.items.isEmpty {
+    // A cold `alloy <path>` with no saved set opens its own path; no folder panel under it.
 } else {
     model.chooseFolder?()
 }
 // Opening a folder or file with Alloy from outside (Finder, the Dock, `open -a Alloy`) while it runs, or on a cold launch (after the
 // saved set came back): it is added to this window like ⌘O does. MetalUI delivers one URL at a time; they are queued and opened in order.
-var externalOpens: [String] = []
+enum ExternalOpen {
+    case system(String)
+    case cli(CLIOpenRequest, CheckedContinuation<CLIOpenOutcome, Never>)
+}
+var externalOpens: [ExternalOpen] = []
 var drainingExternalOpens = false
-app.onOpenURL = { url in
-    externalOpens.append(url.absoluteString)
+/// One ordered queue for Finder URLs and `alloy` requests, so the two never interleave; the window is activated and keyed after.
+@MainActor
+func enqueueExternalOpen(_ item: ExternalOpen) {
+    externalOpens.append(item)
     guard !drainingExternalOpens else { return }
     drainingExternalOpens = true
     Task { @MainActor in
+        // Nothing opens during the launch restore: warm CLI and Finder opens wait for the saved set to come back.
+        await launchTask?.value
         while !externalOpens.isEmpty {
-            let batch = externalOpens
-            externalOpens = []
-            await model.openFromSystem(batch)
+            switch externalOpens.removeFirst() {
+            case .system(let first):
+                // Consecutive Finder URLs open as one batch.
+                var batch = [first]
+                while case .system(let next)? = externalOpens.first { batch.append(next); externalOpens.removeFirst() }
+                await model.openFromSystem(batch)
+            case .cli(let request, let reply):
+                reply.resume(returning: await model.openFromCLI(request))
+            }
         }
         drainingExternalOpens = false
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront()
         if model.workspace != nil { center.plugins?.noteStartupComplete() }
     }
+}
+app.onOpenURL = { url in enqueueExternalOpen(.system(url.absoluteString)) }
+
+// The `alloy` command: two distributed-notification observers, added once. A process answers when it is not a remote window, not
+// shutting down, and either launched as a main or now holds a real local project (a New Window that opened a folder). Decided at
+// answer time, so a converted New Window is not launched over.
+let cliLaunchedAsMain: Bool = {
+    switch initial.choice { case .scratch, .openRemote: return false; default: return true }
+}()
+let cliIsRemoteWindow: Bool = {
+    if case .openRemote = initial.choice { return true }
+    return false
+}()
+@MainActor func cliCanOpen() -> Bool { !cliIsRemoteWindow && model.answersCLI(launchedAsMain: cliLaunchedAsMain) }
+let cliResponder = CLIResponder(
+    transport: DistributedNotificationTransport(listening: []), bundleID: Bundle.main.bundleIdentifier ?? CLIChannel.defaultBundleID,
+    pid: getpid(), launched: NSRunningApplication.current.launchDate ?? processStarted,
+    answers: { cliCanOpen() },
+    quitting: { model.isShuttingDown },
+    handle: { request in
+        // A process that does not answer pings does not open the command's paths either.
+        guard cliCanOpen() else { return .refused("This window can't open files from the command line") }
+        return await withCheckedContinuation { continuation in enqueueExternalOpen(.cli(request, continuation)) }
+    })
+for name in cliResponder.listenedNames {
+    DistributedNotificationCenter.default().addObserver(forName: Notification.Name(name), object: nil, queue: .main) { note in
+        guard let payload = note.userInfo?[CLIChannel.payloadKey] as? String else { return }
+        Task { @MainActor in await cliResponder.received(name: name, payload: payload) }
+    }
+}
+// A cold launch's request opens after the saved set is back, where a cold Finder batch would.
+if let json = coldCLIRequest {
+    Task { @MainActor in await cliResponder.handleColdRequest(json) }
 }
 StartupTrace.mark("before-app-run")
 app.run()

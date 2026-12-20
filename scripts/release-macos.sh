@@ -222,6 +222,9 @@ fi
 HELPER="Contents/Helpers/alloy-host"
 [ -x "$APP/$HELPER" ] || die "step 'bundle' failed: $APP/$HELPER missing"
 step "verify helper signature" codesign --verify --strict "$APP/$HELPER"
+CLI_HELPER="Contents/Helpers/alloy"
+[ -x "$APP/$CLI_HELPER" ] || die "step 'bundle' failed: $APP/$CLI_HELPER missing"
+step "verify alloy command signature" codesign --verify --strict "$APP/$CLI_HELPER"
 
 # json_field <key>: reads JSON on stdin.
 json_field() { plutil -extract "$1" raw -o - - 2>/dev/null; }

@@ -48,6 +48,7 @@ import Testing
         try Data().write(to: bin.appendingPathComponent("TreeSitterRust_TreeSitterRust.bundle/Contents/Resources/queries/highlights.scm"))
         try fm.copyItem(at: URL(fileURLWithPath: "/bin/echo"), to: bin.appendingPathComponent("Alloy"))
         try fm.copyItem(at: URL(fileURLWithPath: "/bin/echo"), to: bin.appendingPathComponent("alloy-host"))
+        try fm.copyItem(at: URL(fileURLWithPath: "/bin/echo"), to: bin.appendingPathComponent("alloy-cli"))
         let stubs = tmp.appendingPathComponent("stubs")
         try fm.createDirectory(at: stubs, withIntermediateDirectories: true)
         let stub = stubs.appendingPathComponent("swift")
@@ -119,6 +120,7 @@ import Testing
             try Data().write(to: bin.appendingPathComponent("TreeSitterRust_TreeSitterRust.bundle/Contents/Resources/queries/highlights.scm"))
             try "x".write(to: bin.appendingPathComponent("Alloy"), atomically: true, encoding: .utf8)
             try "x".write(to: bin.appendingPathComponent("alloy-host"), atomically: true, encoding: .utf8)
+            try "x".write(to: bin.appendingPathComponent("alloy-cli"), atomically: true, encoding: .utf8)
             // Fake framework: main binary, helper, nested XPC service.
             let ver = bin.appendingPathComponent("Fake.framework/Versions/A")
             let xpcExe = ver.appendingPathComponent("XPCServices/Svc.xpc/Contents/MacOS")
@@ -199,23 +201,24 @@ import Testing
 
         let calls = try String(contentsOf: log, encoding: .utf8).split(separator: "\n").map(String.init)
         let signs = calls.filter { $0.contains("--sign") }
-        #expect(signs.count == 7, "\(signs)")
+        #expect(signs.count == 8, "\(signs)")
         #expect(signs.first?.hasSuffix("Contents/Helpers/alloy-host") == true, "the daemon is signed first, before the app seals it: \(signs)")
+        #expect(signs[1].hasSuffix("Contents/Helpers/alloy"), "the alloy command is signed second: \(signs)")
         #expect(signs.filter { $0.hasSuffix("Updater.app") }.count == 1, "symlinked .app is signed once, by its real path: \(signs)")
         #expect(signs.first { $0.hasSuffix("Updater.app") }?.contains("Versions/A/Updater.app") == true, "\(signs)")
         for c in signs {
             #expect(c.contains("--force --sign Test Identity --options runtime --timestamp"), "\(c)")
             #expect(!c.contains("--deep"), "\(c)")
         }
-        // The daemon (Helpers/alloy-host) is signed first. The nested bundles (XPC, Updater.app) follow in either order, then the executables
+        // The daemon (Helpers/alloy-host) is signed first, then the alloy command. The nested bundles (XPC, Updater.app) follow in either order, then the executables
         // (Fake, Helper) in either order, then the framework, then the app.
         func index(_ s: String) -> Int? { signs.firstIndex { $0.hasSuffix(s) } }
         let nested = try ["Svc.xpc", "Versions/A/Updater.app"].map { try #require(index($0), "missing \($0) in \(signs)") }
         let exes = try ["Versions/A/Fake", "Versions/A/Helper"].map { try #require(index($0), "missing \($0) in \(signs)") }
-        #expect(Set(nested) == [1, 2] && Set(exes) == [3, 4], "\(signs)")
-        #expect(index("Fake.framework") == 5 && index("Alloy.app") == 6)
+        #expect(Set(nested) == [2, 3] && Set(exes) == [4, 5], "\(signs)")
+        #expect(index("Fake.framework") == 6 && index("Alloy.app") == 7)
         for (i, c) in signs.enumerated() {
-            #expect(c.contains("--entitlements Packaging/macOS/Alloy.entitlements") == (i == 6), "\(c)")
+            #expect(c.contains("--entitlements Packaging/macOS/Alloy.entitlements") == (i == 7), "\(c)")
         }
         #expect(calls.contains { $0.contains("--verify") })
     }
@@ -251,6 +254,7 @@ import Testing
             try Data().write(to: bin.appendingPathComponent("TreeSitterRust_TreeSitterRust.bundle/Contents/Resources/queries/highlights.scm"))
             try fm.copyItem(at: URL(fileURLWithPath: "/bin/echo"), to: bin.appendingPathComponent("Alloy"))
             try fm.copyItem(at: URL(fileURLWithPath: "/bin/echo"), to: bin.appendingPathComponent("alloy-host"))
+            try fm.copyItem(at: URL(fileURLWithPath: "/bin/echo"), to: bin.appendingPathComponent("alloy-cli"))
             if withSparkle { try fm.copyItem(at: PackagingTests.sparkleFramework!, to: bin.appendingPathComponent("Sparkle.framework")) }
             try fm.createDirectory(at: stubs, withIntermediateDirectories: true)
             let stub = stubs.appendingPathComponent("swift")

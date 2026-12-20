@@ -27,7 +27,7 @@ import Testing
             try fm.createDirectory(at: repo.appendingPathComponent("Packaging/macOS"), withIntermediateDirectories: true)
             try fm.copyItem(at: ReleaseScriptTests.root.appendingPathComponent("Packaging/macOS/dmg"), to: repo.appendingPathComponent("Packaging/macOS/dmg"))
             // Fake bundler: records its argv and makes build/Alloy.app.
-            try write("#!/bin/sh\necho \"bundle $* identity=${ALLOY_SIGN_IDENTITY:-none}\" >> '\(log.path)'\nmkdir -p build/Alloy.app/Contents/Resources\ntouch build/Alloy.app/Contents/Resources/Alloy.icns\n\(helper ? "mkdir -p build/Alloy.app/Contents/Helpers\nprintf '#!/bin/sh\\n' > build/Alloy.app/Contents/Helpers/alloy-host\nchmod +x build/Alloy.app/Contents/Helpers/alloy-host\n" : "")",
+            try write("#!/bin/sh\necho \"bundle $* identity=${ALLOY_SIGN_IDENTITY:-none}\" >> '\(log.path)'\nmkdir -p build/Alloy.app/Contents/Resources\ntouch build/Alloy.app/Contents/Resources/Alloy.icns\n\(helper ? "mkdir -p build/Alloy.app/Contents/Helpers\nprintf '#!/bin/sh\\n' > build/Alloy.app/Contents/Helpers/alloy-host\nchmod +x build/Alloy.app/Contents/Helpers/alloy-host\nprintf '#!/bin/sh\\n' > build/Alloy.app/Contents/Helpers/alloy\nchmod +x build/Alloy.app/Contents/Helpers/alloy\n" : "")",
                       to: repo.appendingPathComponent("scripts/bundle-macos.sh"), executable: true)
             if let hostBuildRelease {
                 try write("public enum HostBuild {\n    public static let release = \"\(hostBuildRelease)\"\n}\n", to: repo.appendingPathComponent("Sources/AlloyRemote/HostBuild.swift"))
@@ -112,7 +112,7 @@ import Testing
                 "codesign": """
                     #!/bin/sh
                     echo "codesign $*" >> '\(l)'
-                    case "$*" in *--verify*alloy-host) ;; *--verify*) \(when("verify", "exit 1"));; *--sign*) \(when("signDmg", "exit 1"));; esac
+                    case "$*" in *--verify*alloy-host|*--verify*Helpers/alloy) ;; *--verify*) \(when("verify", "exit 1"));; *--sign*) \(when("signDmg", "exit 1"));; esac
                     exit 0
                     """,
                 "spctl": "#!/bin/sh\necho \"spctl $*\" >> '\(l)'\n\(when("spctl", "exit 1"))\n",
@@ -217,6 +217,10 @@ import Testing
         #expect(r.calls.contains { $0.hasPrefix("codesign --verify --strict") && $0.hasSuffix("Alloy.app/Contents/Helpers/alloy-host") && !$0.hasSuffix(helper) }, "\(r.calls)")
         let img = fx.repo.appendingPathComponent("build/release/0.1.0/Alloy.dmg.d/Alloy.app/Contents/Helpers/alloy-host")
         #expect(fx.fm.isExecutableFile(atPath: img.path), "helper staged in the image")
+        let cli = "build/Alloy.app/Contents/Helpers/alloy"
+        #expect(r.calls.contains { $0.hasPrefix("codesign --verify --strict") && $0.hasSuffix(cli) }, "\(r.calls)")
+        let cliImg = fx.repo.appendingPathComponent("build/release/0.1.0/Alloy.dmg.d/Alloy.app/Contents/Helpers/alloy")
+        #expect(fx.fm.isExecutableFile(atPath: cliImg.path), "alloy command staged in the image")
     }
 
     @Test func hostBuildReleaseMustMatchTheReleaseVersion() throws {

@@ -1,3 +1,4 @@
+import AlloyCLIProtocol
 import AlloyCore
 import Foundation
 import MetalUI
@@ -20,6 +21,8 @@ public final class LauncherModel {
     public var workspace: Workspace? { current?.workspace }
     /// Why the last folder was refused; shown in an alert.
     public var message: String?
+    /// A result worth an alert that is not a refused folder (the `alloy` command install); shown with its title.
+    public var installNotice: (title: String, message: String)?
     /// Presents the open-folder panel (set by the entry point).
     public var chooseFolder: (@MainActor () -> Void)?
     /// Projects opened lately, newest first, listed on the chooser.
@@ -305,6 +308,9 @@ public final class LauncherModel {
         Task { @MainActor in await open([url]) }
     }
 
+    /// Whether a shutdown (window close or quit) is running; the `alloy` command's responder reports it in its pong.
+    public var isShuttingDown: Bool { shuttingDown }
+
     /// False while a quit or a Close Repo is collecting answers (an alert is open, Untitled tabs are being asked about, remote saves
     /// are being checked) or a shutdown runs: nothing may add or switch repos then. The same guard as `requestClose`.
     private var acceptsOpens: Bool {
@@ -322,6 +328,57 @@ public final class LauncherModel {
         }
         guard !urls.isEmpty else { return }
         await open(urls)
+    }
+
+    /// Whether this process answers the `alloy` command now: not shutting down, and either launched as a main window or holding a
+    /// real local project (a New Window that opened a folder has become a project window, which saves the repo set). Remote windows
+    /// never answer; the caller checks that.
+    public func answersCLI(launchedAsMain: Bool) -> Bool {
+        !shuttingDown && (launchedAsMain || repoSetToSave() != nil)
+    }
+
+    /// The reason `openFromCLI` gives when `acceptsOpens` is false (a quit, a Close Repo, an Untitled or save question is open).
+    public static let cliBusyMessage = "Alloy is busy closing or quitting"
+
+    /// What the `alloy` command asked for, in order: each existing path goes through `open` like ⌘O does; a file with a line is then
+    /// revealed (`Workspace.open(_:revealLine:)`), with a column the caret is placed there (an empty selection, clamped to the
+    /// document; the column counts characters). Paths that do not exist are skipped (the command already reported them). Refused
+    /// with `cliBusyMessage` whenever `acceptsOpens` is false. An empty request opens nothing and is `.opened`.
+    public func openFromCLI(_ request: CLIOpenRequest) async -> CLIOpenOutcome {
+        guard acceptsOpens else { return .refused(Self.cliBusyMessage) }
+        var attempted = false, opened = false, failed = false
+        for item in request.items {
+            // The window may have started to close while an earlier item was opening.
+            guard acceptsOpens else { return .refused(Self.cliBusyMessage) }
+            var isDir: ObjCBool = false
+            // host-local: the command's paths are on this Mac
+            guard FileManager.default.fileExists(atPath: item.path, isDirectory: &isDir) else { continue }
+            attempted = true
+            // host-local: the command's paths are on this Mac
+            let url = URL(fileURLWithPath: item.path, isDirectory: isDir.boolValue)
+            await open([url])
+            guard let repo = isDir.boolValue ? repo(forRoot: url) : repo(containing: url) else { failed = true; continue }
+            opened = true
+            // A position below 1 is dropped (and a column without a line), so no arithmetic below can trap.
+            guard !isDir.boolValue, let line = item.line, line >= 1, repo.isLive else { continue }
+            let relative = String(OpenRepo.key(url).dropFirst(repo.rootKey.count + 1))
+            let workspace = repo.workspace
+            guard let column = item.column, column >= 1 else {
+                await workspace.open(relative, revealLine: line)
+                continue
+            }
+            await workspace.open(relative, selecting: { snap in
+                // The same line rule as `revealLine`: the empty row after a final newline is not a line of the file.
+                let last = snap.lineCount > 1 && snap.lineRange(snap.lineCount - 1).isEmpty ? snap.lineCount - 2 : snap.lineCount - 1
+                let range = snap.lineRange(max(0, min(line - 1, last)))
+                var offset = range.lowerBound
+                for ch in snap.text(in: range).prefix(max(0, column - 1)) { offset += ch.utf8.count }
+                return offset..<offset
+            })
+        }
+        // Some path that exists was refused (the window says why; the rest have opened): the command must not report success.
+        if attempted && (failed || !opened) { return .refused(message ?? "Alloy couldn't open that") }
+        return .opened
     }
 
     public func repo(forRoot url: URL) -> OpenRepo? {
@@ -771,6 +828,12 @@ public func launcherRoot(model: LauncherModel, themes: ThemeController? = nil, u
             .accessibilityIdentifier("unsaved-discard")
     } message: {
         Text(verbatim: model.unsavedPrompt?.message ?? "")
+    }
+    .alert(model.installNotice?.title ?? "", isPresented: Binding(get: { model.installNotice != nil }, set: { if !$0 { model.installNotice = nil } })) {
+        Button("OK") { model.installNotice = nil }
+            .accessibilityIdentifier("notice-ok")
+    } message: {
+        Text(verbatim: model.installNotice?.message ?? "")
     }
     // A refusal while a project shows (the chooser draws its own alert).
     .alert("Alloy can't use that folder", isPresented: Binding(get: { model.message != nil && model.current != nil },

@@ -36,6 +36,24 @@ public enum BuiltinCommands {
             // Settings edit the open project's workspace, so it needs a project; the chooser has none.
             if let workspace = current(), let controller = settings() { controller.open(workspace: workspace, themes: themes(), center: center) }
         }
+        let installGate = CLIInstallGate()
+        add("app.installCLI", "Install 'alloy' Command…", .app, nil, .menu, menu: .appSettings, recents: true,
+            menuID: "app-install-cli", enabled: { CLIInstaller.bundledHelper() != nil }) { [weak launcher] in
+            guard let helper = CLIInstaller.bundledHelper() else { return }
+            Task { @MainActor in
+                await installGate.run {
+                    let result = await CLIInstaller(helper: helper).install()
+                    switch result {
+                    case .installed(let path):
+                        launcher?.installNotice = ("Command installed", "Type alloy in a terminal to open files and folders. Installed at \(path).")
+                    case .alreadyInstalled(let path): launcher?.installNotice = ("Already installed", "\(path) already points to this Alloy.")
+                    case .refused(let reason): launcher?.installNotice = ("Alloy didn't change anything", reason)
+                    case .failed("Cancelled"): break // a dismissed password prompt is not worth an alert
+                    case .failed(let reason): launcher?.installNotice = ("Couldn't install the command", reason)
+                    }
+                }
+            }
+        }
         // F12: a focused handler claims the key first (MetalUI runs menu shortcuts only after the focused view declines),
         // so the code panel's own F12 handling and this item never both fire.
         add("go.definition", "Go to Definition", .go, chord([], .named(.f12)), .menu, menu: .go, recents: true,

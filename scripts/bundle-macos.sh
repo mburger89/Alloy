@@ -54,6 +54,10 @@ cp "$BIN/$NAME" "$APP/Contents/MacOS/"
 swift build -c release --arch arm64 --product alloy-host
 mkdir -p "$APP/Contents/Helpers"
 cp "$BIN/alloy-host" "$APP/Contents/Helpers/"
+# The `alloy` shell command: Contents/Helpers/alloy (the Install 'alloy' Command… menu item links it into /usr/local/bin).
+# Helpers is not MacOS, so the lowercase name does not clash with the app's Alloy executable.
+swift build -c release --arch arm64 --product alloy-cli
+cp "$BIN/alloy-cli" "$APP/Contents/Helpers/alloy"
 
 # The linker leaves absolute build-machine paths (the Xcode toolchain, the build directory) as LC_RPATH entries.
 # They are useless in a shipped app and leak local paths, so they are deleted; @executable_path and @loader_path
@@ -72,6 +76,7 @@ RPATHS
 # END strip_build_rpaths
 strip_build_rpaths "$APP/Contents/MacOS/$NAME"
 strip_build_rpaths "$APP/Contents/Helpers/alloy-host"
+strip_build_rpaths "$APP/Contents/Helpers/alloy"
 
 # Licence of Alloy itself and the third-party notices (the Acknowledgements menu item opens the latter).
 for f in LICENSE THIRD-PARTY-NOTICES.md; do
@@ -129,6 +134,8 @@ fi
 # Contents/Helpers/alloy-host is signed (hardened runtime and timestamp with an identity, ad hoc otherwise) before the app
 # seals it. Alloy installs it on remote servers; it is not part of the app's own code path. No --deep.
 sign "$APP/Contents/Helpers/alloy-host" || { echo "error: codesign failed for $APP/Contents/Helpers/alloy-host" >&2; exit 1; }
+# The alloy command is signed the same way (the user runs it from a shell, so it must pass Gatekeeper on its own).
+sign "$APP/Contents/Helpers/alloy" || { echo "error: codesign failed for $APP/Contents/Helpers/alloy" >&2; exit 1; }
 
 # Frameworks (Sparkle) are signed inside-out: nested helpers and XPC services
 # first, then the framework, then the app. No --deep.

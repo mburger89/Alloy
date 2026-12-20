@@ -8,6 +8,8 @@ let package = Package(
         .executable(name: "Alloy", targets: ["Alloy"]),
         // The server-side program of remote workspaces. Depends on AlloyRemote, AlloyACP and AlloyTerminal (agents and ptys; no AppKit, AlloyKit or UI).
         .executable(name: "alloy-host", targets: ["AlloyHost"]),
+        // The `alloy` shell command (shipped as Contents/Helpers/alloy). Links only Foundation, AppKit and AlloyCLIProtocol.
+        .executable(name: "alloy-cli", targets: ["AlloyCLI"]),
         .library(name: "AlloyKit", targets: ["AlloyKit"]),
         .library(name: "AlloyCore", targets: ["AlloyCore"]),
         .library(name: "AlloyHighlight", targets: ["AlloyHighlight"]),
@@ -42,6 +44,9 @@ let package = Package(
         .target(name: "AlloyCore", dependencies: [.product(name: "MetalUICodeBuffer", package: "MetalUI")]),
         // JSON-RPC over stdio: framing, connection, child process (shared by the language-server client and plugins). UI-free.
         .target(name: "AlloyRPC", dependencies: ["AlloyCore"]),
+        // The `alloy` shell command's wire protocol: argument parsing, request model, client handshake. Foundation only.
+        .target(name: "AlloyCLIProtocol"),
+        .executableTarget(name: "AlloyCLI", dependencies: ["AlloyCLIProtocol"]),
         // Remote workspaces: the wire protocol (frames, multiplexed channels) between the app and `alloy-host`. UI-free.
         .target(name: "AlloyRemote", dependencies: ["AlloyCore", "AlloyRPC"]),
         .executableTarget(name: "AlloyHost", dependencies: ["AlloyRemote", "AlloyACP", "AlloyTerminal", .product(name: "MetalUITerminal", package: "MetalUI")]),
@@ -101,6 +106,7 @@ let package = Package(
         .target(
             name: "AlloyKit",
             dependencies: [
+                "AlloyCLIProtocol",
                 "AlloyCore",
                 "AlloyHighlight",
                 "AlloyLSP",
@@ -145,6 +151,7 @@ let package = Package(
             dependencies: ["AlloyRemote", "AlloyRPC", "AlloyCore", "AlloyTestSupport", "AlloyHost", "AlloyFakeACP"],
             resources: [.copy("Support")]
         ),
+        .testTarget(name: "AlloyCLIProtocolTests", dependencies: ["AlloyCLIProtocol"]),
         .testTarget(name: "AlloyRPCTests", dependencies: ["AlloyRPC", "AlloyCore", "AlloyLSPTestSupport"]),
         .testTarget(
             name: "AlloyHighlightTests",
