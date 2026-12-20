@@ -3,6 +3,105 @@
     <channel>
         <title>Alloy</title>
         <item>
+            <title>0.2.0</title>
+            <pubDate>Sun, 20 Dec 2026 08:33:17 -0800</pubDate>
+            <link>https://mburger89.github.io/Alloy/</link>
+            <sparkle:version>1490</sparkle:version>
+            <sparkle:shortVersionString>0.2.0</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="markdown"><![CDATA[# Alloy 0.2.0
+
+Work on another Mac from your laptop, keep several repos in one window, and open files from the terminal with `alloy`.
+
+## Remote workspaces
+
+- Open a project that lives on another Mac, such as a Mac mini, with File > Connect to Server… (⌃⌘K). The Alloy window stays on your laptop; the files, git, terminals and agent sessions run on the other Mac.
+- The picker lists the hosts in your `~/.ssh/config` and the servers you opened lately, or you can type `user@host` or a Tailscale name.
+- Alloy uses your own ssh setup and keys. It never stores or asks for a password, so sign-in must work without a prompt. Check with `ssh <host>` in Terminal first.
+- There is nothing to install by hand. Alloy copies its small `alloy-host` server program to the other Mac over ssh the first time you connect, and updates it when needed.
+- Agent sessions and terminals keep running on the other Mac when the connection drops, when your laptop sleeps, and when you close the window or quit Alloy. When you reconnect, what you missed is replayed.
+- While the connection is down, the window shows a reconnecting banner and is read-only: nothing you type is saved until the link is back. Alloy reconnects by itself.
+- Edits an agent made while no Mac was attached show up, attributed to its session, when you reconnect.
+- If you open the same project from a second Mac, the first window goes read-only with "This project is open on <other Mac>" and a Reopen here button.
+- File > Stop Server Sessions… ends the shells and agents on the other Mac and leaves the server up. File > Stop Server stops the server too.
+- The other Mac must be an Apple silicon Mac with you logged in. Linux servers are not supported yet.
+
+## Several repos in one window
+
+- One window now holds any number of repos. The sidebar lists each repo with its sessions underneath. A folded repo shows how many of its sessions need you (for example an approval waiting), and the title-bar repo menu marks repos that need you.
+- Choose a repo, or a session in another repo, to switch the whole window to it. Each repo keeps its own tabs, terminals, mode and selected session while you are elsewhere.
+- Agents in repos you are not looking at keep working, and their status shows in the sidebar.
+- Switch with the repo menu in the title bar, Window > Next Repo (⌥⌘↓) and Previous Repo (⌥⌘↑), or the Switch to Repo… command in the palette.
+- Open… (⌘O), Open Recent and the relaunch restore add the folder to the current window, or switch to it if it is already open. They no longer open a new window.
+- Opening a folder from Finder or the Dock adds it to the running Alloy window.
+- Right-click a repo header for Close Repo, Reveal in Finder and Copy Path. Quitting or closing checks every repo for running sessions.
+- Alloy reopens the same set of repos, and the one you were in, on the next launch. A repo you open but don't use costs almost nothing.
+- Connect to Server still opens its own window, and a remote window holds one project.
+
+## The `alloy` command
+
+- `alloy <folder>` opens a folder, `alloy <file>` opens a file, and `alloy <file>:<line>[:<column>]` opens it at that position. You can pass several paths. `alloy .` opens the current folder.
+- Alloy opens in the running window, or starts first if it isn't running. A folder is added to the window as another repo.
+- With no paths, `alloy` brings Alloy forward. `alloy --help` and `alloy --version` work as you would expect.
+- Install it with **Install 'alloy' Command…** in the Alloy menu. It links `/usr/local/bin/alloy` to the copy inside the app, and asks for an administrator password only if that folder needs it. It never replaces a file that isn't Alloy's.
+- There is no `--wait` yet, so Alloy can't be git's editor for now.
+
+## Sessions and chat
+
+- Delete a session from the sidebar with a right-click menu or the Delete key. The menu matches the one behind the three-dots button.
+- Close Session and Delete Session now keep the session in the sidebar if its agent didn't stop, and tell you why, instead of removing it while the agent was still running.
+- Opening a project, or a window with no sessions, gives you a first session ready to type into, with the composer focused. Nothing starts until you send a prompt.
+- A session that never had a turn reads Ready, and its row hides the zero cost and token counts.
+- The model and mode pickers show your Claude Code default model and mode (read from its settings files) before the first prompt.
+- A background task that finishes now shows its line right away, not only after a reload.
+- Stop takes queued messages back out of the queue, and tools that were rejected are marked stopped.
+- Approval cards show a preview and the full path, and the empty chat shows a short list of shortcuts.
+- Starting a session focuses its composer. The composer controls fit narrow widths, and the model shows its friendly name.
+- Session rows count new tokens only, and the status word keeps its room while the usage figures drop out first.
+
+## Editor and files
+
+- Find: the current match has an outline in a theme-coloured border so it stands out from the other matches.
+- Find: a new search keeps the current match when the selection is still on it, and plain find ignores letter case, including non-English letters, unless Aa is on.
+- Find and Replace in a file, with Aa, whole-word and regex options, and Replace All as one undo step (⌥⌘F).
+- The find bar fits narrow panes: previous and next become icons so the match counter keeps its words.
+- File tree: a single click on a folder expands or collapses it.
+- File tree: right-click for New File, New Folder, Rename, Move to Trash, Reveal and Copy Path. The selection follows the active editor tab, and open tabs follow a rename.
+- Quick Open fits narrow panels, leaves out compiled output and caches, and puts the cursor in the file you open.
+- The diff picker is hidden when your live edits cancel out to no change, and Side by side falls back to Inline in a narrow pane.
+- The file header keeps the path visible at every width. A language server that isn't installed reads as muted, for example "Pyright missing", instead of as a warning.
+- Tabs show an indicator when they overflow.
+
+## Terminal
+
+- Changing the theme repaints the whole terminal, including the strip to the right of the last column.
+- Opening a terminal from a command focuses it, and a new split takes focus. Closing with ⌘W closes only the focused pane.
+- The terminal has a little inner padding.
+
+## Windows
+
+- New Window (⌥⌘N) opens down and to the right of the window that opened it, instead of stacking exactly on top.
+- A new window starts as an Untitled chat with a session ready. Its folder is created on your first prompt, and File > Open… in an unused Untitled window switches it to the folder you pick.
+
+## Shared notes
+
+- Notes that no session has used for 30 days are removed.
+- Each project's notes are capped at 2 MB.
+- The sidebar line is plainer ("Saved 5 file reads · 3 repeated reads") and hides while both counts are zero.
+
+## Command palette and settings
+
+- The palette keeps its field in place when nothing matches, ranks unavailable commands last (marked as unavailable), and matches words in any order.
+- Settings labels are clearer, and the sliders line up.
+
+## Reporting problems
+
+Open an issue at https://github.com/mburger89/Alloy/issues.
+]]></description>
+            <enclosure url="https://github.com/mburger89/Alloy/releases/download/v0.2.0/Alloy-0.2.0.dmg" length="25244655" type="application/octet-stream" sparkle:edSignature="WhhZnOM52Q831a9OufTIRJZrJI2NsfNZAKVs9DGVJiYdNu+FIjuKIGUoLDxGxL/API+Sadb2OZgJKNspupoGCw=="/>
+        </item>
+        <item>
             <title>0.1.1</title>
             <pubDate>Sun, 29 Nov 2026 10:38:40 -0800</pubDate>
             <link>https://mburger89.github.io/Alloy/</link>
