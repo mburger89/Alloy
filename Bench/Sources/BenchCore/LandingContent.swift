@@ -59,8 +59,8 @@ public struct LandingContent: Sendable {
     public var notesPromise = "Never stale: every note is tied to the exact state of the file it describes. Once the file changes, the old text is never served."
 
     public var features: [Feature] = [
-        Feature(title: "Many agent sessions. One folder.",
-                text: "Run Claude Code, Codex, Gemini CLI, OpenCode, Goose — or any ACP agent — side by side. Plans, questions and permission requests are answered in place.",
+        Feature(title: "Many agent sessions. Many repos. One window.",
+                text: "Run Claude Code, Codex, Gemini CLI, OpenCode, Goose — or any ACP agent — side by side, in every repo you have open. The sidebar lists each repo with its sessions and shows which ones need you. Plans, questions and permission requests are answered in place.",
                 image: "shot-sessions.png", alt: "The session list beside a chat with a plan awaiting approval."),
         Feature(title: "Know who changed what.",
                 text: "Every line is coloured by the session that wrote it, whichever agent that is. Per-session diffs; keep or revert an edit in one click.",
@@ -86,8 +86,8 @@ public struct LandingContent: Sendable {
         ("Language servers", "Completion with snippets, hover, go to definition and references, rename, quick fixes and formatting, with errors and linter warnings as you type."),
         ("Editing", "Multiple cursors, folding, find, and search and replace across the project. Command palette, Quick Open and your own shortcuts."),
         ("Git", "Change bars in the gutter, blame with author and age, compare with the last commit, stage, commit and switch branches."),
-        ("Terminal", "A built-in terminal with clickable links, find, and a check before multi-line pastes."),
-        ("Open from the terminal", "alloy <file> opens the file in its enclosing git repository, or else its folder."),
+        ("Terminal", "A built-in terminal with clickable links, find, and a check before multi-line pastes. Install the alloy command from the Alloy menu, then alloy . or alloy <file>:<line> opens it in your window."),
+        ("Work on another Mac", "File › Connect to Server… opens a project on another Mac over ssh, such as a Mac mini. The window stays on your laptop; files, terminals and agents run on the other Mac and keep going while you're away."),
     ]
 
     public var themesTitle = "Dracula by default. Make your own."
@@ -117,7 +117,7 @@ public struct LandingContent: Sendable {
         "No telemetry and no account. Alloy runs the agents you already have installed.",
         "It never changes your agents' settings — the optional theme skill is installed only when you click it.",
         "API keys are kept only in your macOS Keychain.",
-        "The only requests Alloy itself makes are update checks. Agents and language servers you run make their own connections.",
+        "The only requests Alloy itself makes are update checks, and the ssh connection to a server when you choose to work on one. Agents and language servers you run make their own connections.",
     ]
 
     public var faq: [Question] = [
@@ -126,6 +126,7 @@ public struct LandingContent: Sendable {
         Question(q: "Can I use a local model?", a: "Yes, through an agent that supports one. OpenCode or Goose can run a local model with Ollama, and Alloy works with them like any other agent."),
         Question(q: "What do I need to run it?", a: "A Mac with Apple silicon on macOS 14 or later, and at least one coding agent installed and signed in."),
         Question(q: "Does it run on Intel Macs?", a: "Not yet: Apple silicon only."),
+        Question(q: "Can I work on a project on another Mac?", a: "Yes. File › Connect to Server… opens a project on another Apple-silicon Mac you can reach with ssh, such as a Mac mini. Alloy installs its small server there for you, using your own ssh keys. Files, terminals and agents run on that Mac and keep running while your laptop sleeps. Linux servers are not supported yet."),
         Question(q: "How do updates work?", a: "Alloy checks for updates once a day in the background. It installs when you quit or when you choose Restart to update — never mid-session."),
         Question(q: "How is it so fast?", a: "It's native Swift drawn straight to the GPU with Metal, and it only does work for what's on screen."),
     ]

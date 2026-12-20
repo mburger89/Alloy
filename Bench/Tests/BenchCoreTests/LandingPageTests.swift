@@ -277,7 +277,7 @@ import Foundation
     @Test func newFeatureRows() {
         let html = Self.page(Self.run())
         #expect(html.contains("Plugins") && html.contains("CSV as a table"))
-        #expect(html.contains("Many agent sessions. One folder."))
+        #expect(html.contains("Many agent sessions. Many repos. One window."))
         #expect(html.contains("Know who changed what.") && html.contains("Sessions that don&#39;t collide.") || html.contains("Sessions that don't collide."))
         #expect(html.contains("alloy &lt;file&gt;"))
         let full = Self.page(Self.run(), assets: ["shot-plugins.png", "shot-csv.png"])
