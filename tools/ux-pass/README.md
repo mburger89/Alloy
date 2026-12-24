@@ -108,3 +108,4 @@ LOG=$S/actions.log tools/ux-pass/d.sh "target $P" activate "sleep 800" "wins $S/
 | 2026-12-04 | af73741 | sessions, composer, transcript, permissions, Stop and queue, Changed Files, Code mode, git, palette, terminal, Settings, narrow window | 22 + P1 to P10 |
 | 2026-12-05 | 4d7912f | file tree, editor and find, Alloy Light, Chat in light, palette, Connect to Server, terminal splits, queue, relaunch | 10 bugs + 10 smaller |
 | 2026-12-06 | 9804540 | New Window and scratch, ⌘O swap, empty-chat hints, tree follow, find and replace, tab overflow, narrow picker, terminal splits and reopen, Alloy Light | 5 bugs (4 fixed in X8) + 6 smaller |
+| 2026-12-24 | b22835d (0.2.1) | real Claude turn, Changed Files and Inline diff, Code mode editor and search, git stage and commit, palette, terminal splits and ⌘W, Settings and Solarized Light, rename and new session, relaunch and resume, Quick Open, Connect to Server (remote not run: no second Mac) | 0 bugs + 3 smaller |

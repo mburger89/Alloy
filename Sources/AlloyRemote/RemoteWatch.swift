@@ -21,10 +21,20 @@ struct RemoteChanges: FileChangeSource {
             watch.finish()
             host?.stop(watch)
         }
-        return AsyncStream(unfolding: {
+        return Self.stream(of: watch, lease: lease)
+    }
+
+    /// The consumer's stream over `watch`; `lease` ends when it is cancelled or released.
+    static func stream(of watch: RemoteWatch, lease: WatchLease) -> AsyncStream<[String]> {
+        AsyncStream(unfolding: {
             withExtendedLifetime(lease) {}
             return await watch.next()
-        }, onCancel: { lease.end() })
+        }, onCancel: {
+            // Not inline: the runtime calls this while it holds the consumer task's status lock, and ending the lease takes the
+            // host's lock, which `notified` holds while it resumes this very task (resuming needs the status lock): waiting
+            // for it here is a deadlock. The watch still stops at once from the consumer's view (`next` ends on cancellation).
+            DispatchQueue.global().async { lease.end() }
+        })
     }
 }
 

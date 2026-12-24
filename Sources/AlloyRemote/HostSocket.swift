@@ -148,19 +148,22 @@ public enum UnixSocket {
         return fd
     }
 
-    /// Binds and listens; the socket file is owner-only (0600).
+    /// Binds and listens; the socket file is owner-only (0600). The process umask is not touched (it is process-wide, and a
+    /// directory another thread creates meanwhile would come out unusable): the file is made 0600 between `bind` and `listen`,
+    /// and nobody can connect before `listen`.
     public static func listen(_ url: URL) throws -> Int32 {
         let fd = try makeSocket()
-        let old = umask(0o177)
-        defer { umask(old) }
+        var bound = false
         do {
             try withAddress(url) { addr, size in
                 guard bind(fd, addr, size) == 0 else { throw HostSocketError(what: "bind", code: errno) }
             }
-            chmod(url.path, 0o600)
+            bound = true
+            guard chmod(url.path, 0o600) == 0 else { throw HostSocketError(what: "chmod", code: errno) }
             guard Darwin_listen(fd, 128) == 0 else { throw HostSocketError(what: "listen", code: errno) }
         } catch {
             close(fd)
+            if bound { unlink(url.path) }  // the file this call created; a failed bind leaves someone else's file alone
             throw error
         }
         return fd

@@ -747,6 +747,73 @@ private func collect(_ stream: AsyncStream<SearchBatch>) async -> (files: [Searc
         #expect(!search.offer(SearchBatch(files: [])), "a full buffer reports the drop, so the host ends the search")
     }
 
+    /// A consumer cancelled while batches arrive: the runtime runs the stream's cancellation handler while it holds the
+    /// consumer task's status lock, and `notified` resumes that task's continuation while holding the host's lock. The handler
+    /// must therefore not wait for the host's lock (it hung a Linux run for good: each side waited for the other's lock).
+    @Test func cancellingAWatchConsumerWhileBatchesArriveDoesNotDeadlock() async throws {
+        let s = try await HostSubject.make(.remote)
+        let remote = try #require(s.remote)
+        let real = try #require(s.real.path.removingPercentEncoding)
+        let finished = FlagBox()
+        let worker = Task.detached {
+            for round in 0 ..< 400 {
+                let id = UInt64(7000 + round)
+                let watch = RemoteWatch(root: s.root.path, host: remote)
+                remote.register(watch)
+                remote.adoptForTests(watch, id: id, epoch: 1, resolvedRoot: real, fresh: true)
+                let lease = WatchLease { [weak remote] in remote?.stop(watch) }
+                let stream = RemoteChanges.stream(of: watch, lease: lease)
+                let consumer = Task { for await _ in stream {} }
+                let feeder = Task.detached {
+                    for seq in 1 ... 30 {
+                        let batch = HostRPC.WatchBatch(watchID: id, seq: UInt64(seq), paths: [real + "/f\(seq)"])
+                        guard let value = try? JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(batch)) else { continue }
+                        remote.notified(HostRPC.Notification.watchBatch.rawValue, value, generation: remote.currentGeneration)
+                    }
+                }
+                if round % 2 == 0 { await Task.yield() }
+                consumer.cancel()
+                await feeder.value
+                await consumer.value
+            }
+            finished.set()
+        }
+        // A deadlock never ends: the loop's own time is far below this.
+        #expect(await eventually(60) { finished.isSet }, "the consumer cancellation and the batch delivery blocked each other")
+        if finished.isSet { await worker.value }
+        await s.shutdown()
+    }
+
+    /// The same cycle in `search`: the stream's `onTermination` (run from the cancelled consumer's cancellation handler, under
+    /// its status lock) took the host's lock, which `notified` holds while a yielded batch resumes that consumer.
+    @Test func cancellingASearchConsumerWhileBatchesArriveDoesNotDeadlock() async throws {
+        let s = try await HostSubject.make(.remote)
+        let remote = try #require(s.remote)
+        let finished = FlagBox()
+        let worker = Task.detached {
+            for round in 0 ..< 400 {
+                let id = UInt64(9000 + round)
+                let stream = remote.routedSearchStreamForTests(id: id)
+                let consumer = Task { for await _ in stream {} }
+                let feeder = Task.detached {
+                    for _ in 1 ... 30 {
+                        let message = HostRPC.SearchBatchMessage(searchID: id, batch: SearchBatch(files: []))
+                        guard let value = try? JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(message)) else { continue }
+                        remote.notified(HostRPC.Notification.searchBatch.rawValue, value, generation: remote.currentGeneration)
+                    }
+                }
+                if round % 2 == 0 { await Task.yield() }
+                consumer.cancel()
+                await feeder.value
+                await consumer.value
+            }
+            finished.set()
+        }
+        #expect(await eventually(60) { finished.isSet }, "the consumer cancellation and the batch delivery blocked each other")
+        if finished.isSet { await worker.value }
+        await s.shutdown()
+    }
+
     @Test func earlyBatchesAreHandedOverInOrderAndOverflowIsARescan() async throws {
         let s = try await HostSubject.make(.remote)
         let remote = try #require(s.remote)
@@ -1054,4 +1121,12 @@ private final class ReattachOrder: @unchecked Sendable {
     var released: Bool { lock.withLock { open } }
     func note(_ event: String) { lock.withLock { log.append(event) } }
     func release() { lock.withLock { open = true } }
+}
+
+/// A flag a detached task sets and a test polls.
+private final class FlagBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    func set() { lock.withLock { value = true } }
+    var isSet: Bool { lock.withLock { value } }
 }

@@ -24,6 +24,42 @@ private final class ShortTemp: @unchecked Sendable {
 }
 
 @Suite(.serialized) struct HostSocketTests {
+    // MARK: - Privacy without touching the process umask
+
+    /// `listen` must not change the process-wide umask: a directory another thread creates meanwhile would come out 0600
+    /// (no owner-execute) and be unusable. The socket file itself is 0600 once `listen` returns.
+    @Test func listenKeepsTheSocketPrivateWithoutAffectingOtherThreadsFiles() throws {
+        let temp = ShortTemp()
+        let stop = Locked(false)
+        let finished = DispatchSemaphore(value: 0)
+        let unusable = Locked<[String]>([])  // only the writer thread appends
+        let writer = Thread {
+            var n = 0
+            while !stop.get() {
+                n += 1
+                let path = temp.url.appendingPathComponent("d\(n)").path
+                guard mkdir(path, 0o755) == 0 else { continue }
+                var info = stat()
+                if stat(path, &info) == 0, info.st_mode & 0o100 == 0 { unusable.set(unusable.get() + [path]) }
+            }
+            finished.signal()
+        }
+        writer.start()
+        var joined = false
+        func stopAndJoin() { if !joined { joined = true; stop.set(true); finished.wait() } }
+        defer { stopAndJoin() }  // however the test ends, the thread is stopped and joined
+        let socketURL = temp.url.appendingPathComponent("s.sock")
+        for _ in 0..<300 {
+            let fd = try UnixSocket.listen(socketURL)
+            var info = stat()
+            #expect(stat(socketURL.path, &info) == 0 && info.st_mode & 0o777 == 0o600, "the socket file is 0600 when listen returns")
+            close(fd)
+            unlink(socketURL.path)
+        }
+        stopAndJoin()
+        #expect(unusable.get().isEmpty, "directories made by another thread lost their owner-execute bit: \(unusable.get().prefix(3))")
+    }
+
     // MARK: - Address length
 
     @Test func pathTooLongThrows() throws {

@@ -372,6 +372,18 @@ public final class RemoteHost: ProjectHost, @unchecked Sendable {
 
     public func search(root: URL, query: SearchQuery, paths: [String], exclude: [String], indexTruncated: Bool,
                        maxResults: Int) -> AsyncStream<SearchBatch> {
+        let params = (root: root.path, query: query, paths: paths, exclude: exclude, indexTruncated: indexTruncated,
+                      maxResults: maxResults)
+        return makeSearchStream { search in
+            Task { [weak self] in
+                await self?.startSearch(search, root: params.root, query: params.query, paths: params.paths, exclude: params.exclude,
+                                        indexTruncated: params.indexTruncated, maxResults: params.maxResults)
+            }
+        }
+    }
+
+    /// Registers a search and returns its stream; `start` begins it (and returns the task that does).
+    private func makeSearchStream(start: (RemoteSearch) -> Task<Void, Never>) -> AsyncStream<SearchBatch> {
         let (stream, continuation) = AsyncStream<SearchBatch>.makeStream(bufferingPolicy: .bufferingOldest(Self.maxSearchBatches))
         let search = RemoteSearch(continuation: continuation)
         lock.withLock {
@@ -379,17 +391,31 @@ public final class RemoteHost: ProjectHost, @unchecked Sendable {
             search.token = state.nextToken
             state.searches[search.token] = search
         }
-        let params = (root: root.path, query: query, paths: paths, exclude: exclude, indexTruncated: indexTruncated,
-                      maxResults: maxResults)
-        let task = Task { [weak self] in
-            await self?.startSearch(search, root: params.root, query: params.query, paths: params.paths, exclude: params.exclude,
-                                    indexTruncated: params.indexTruncated, maxResults: params.maxResults)
-        }
+        let task = start(search)
         continuation.onTermination = { [weak self] _ in
             task.cancel()
-            self?.endSearch(search, cancelOnHost: true)
+            // Not inline: a consumer that is cancelled while suspended in `next()` runs this under its task's status lock, and
+            // `endSearch` takes the host's lock, which `notified` holds while it yields a batch that resumes that task (resuming
+            // needs the status lock): a deadlock. The hop keeps the order that matters: `endLocked` takes the search out of the
+            // tables once, under the lock, so a batch after the cancel finds no search, and `search.cancel` is sent from there
+            // once. (Yielding outside the lock instead would have to keep batch order across threads; the hop does not.)
+            guard let host = self else { return }
+            DispatchQueue.global().async { host.endSearch(search, cancelOnHost: true) }
         }
         return stream
+    }
+
+    /// For tests: a search that is already routed as `id` (as if the host had answered `search.start`), so batches can be fed to
+    /// it with `notified` at once.
+    func routedSearchStreamForTests(id: UInt64) -> AsyncStream<SearchBatch> {
+        makeSearchStream { search in
+            lock.withLock {
+                search.searchID = id
+                search.generation = state.connection.generation
+                state.routedSearches[id] = search
+            }
+            return Task {}
+        }
     }
 
     // MARK: - Sessions
