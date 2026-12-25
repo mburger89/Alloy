@@ -7,7 +7,7 @@ import Testing
 private final class Made: @unchecked Sendable {
     private let lock = NSLock()
     private var n = 0
-    var count: Int { lock.withLock { n } }
+    var total: Int { lock.withLock { n } }
     var factory: TransportFactory {
         { [self] _ in lock.withLock { n += 1 }; return ScriptedTransport() }
     }
@@ -64,7 +64,7 @@ struct DormantWorkspaceTests {
         #expect(ws.sessions.allSatisfy { $0.status == .dormant })
         #expect(ws.serverURL == nil)
         #expect(ws.isSessionListLoaded)
-        #expect(made.count == 0)
+        #expect(made.total == 0)
     }
 
     @Test func restoreAfterLoadSessionListDoesNotDuplicate() async {

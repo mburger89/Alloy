@@ -48,6 +48,13 @@ private func screen(_ session: TerminalSession, separator: String = "\n") async 
     }
 }
 
+/// Waits until the shell has printed its prompt. The tty echoes what is typed at once, before the shell has started; a shell
+/// without line editing (dash, Linux's /bin/sh) prints its prompt after that echo, so a command typed too early leaves its
+/// output behind a stray prompt (`$ READY`). bash (macOS's /bin/sh) redraws the typed line after the prompt and does not care.
+private func awaitPrompt(_ session: TerminalSession) async {
+    _ = await settle { !(await screen(session)).allSatisfy { $0 == "\n" || $0 == " " } }
+}
+
 /// True when the process is gone or a zombie.
 private func isDead(_ pid: Int32) -> Bool {
     if kill(pid, 0) != 0 { return true }
@@ -139,6 +146,7 @@ private func groupMembers(_ group: Int32) -> [Int32] {
         defer { live.cleanup() }
         live.start()
         let session = live.manager.session(for: live.pane)!
+        await awaitPrompt(session)
         // A grandchild probes descriptors 3...9: any that is open leaked through the shell.
         session.write(Array("sh -c 'for n in 3 4 5 6 7 8 9; do if (exec <&$n) 2>/dev/null; then echo OPEN$n; fi; done; echo PROBEDONE'\n".utf8))
         var lines: [Substring] = []
@@ -158,6 +166,7 @@ private func groupMembers(_ group: Int32) -> [Int32] {
         live.start()
         let session = live.manager.session(for: live.pane)!
         // Let the shell reach its prompt.
+        await awaitPrompt(session)
         session.write(Array("echo READY\n".utf8))
         #expect(await settle { (await screen(session)).split(separator: "\n").contains("READY") })
         #expect(live.manager.busyPanes().isEmpty)

@@ -10,6 +10,13 @@ extension RemoteHost {
     /// "agents" feature is an older daemon.
     public var hostAgentsAvailable: Bool { currentHello.agentsAvailable }
 
+    /// What the daemon's hello said of the server: its OS ("macOS", "Linux"), what keeps the daemon running ("launchd",
+    /// "systemd", "none"; nil from an older daemon) and, on Linux, whether the user's systemd outlives the last login (nil
+    /// elsewhere and from an older daemon).
+    public var serverOS: String { currentHello.os }
+    public var serverSupervisor: String? { currentHello.supervisor }
+    public var serverLinger: Bool? { currentHello.linger }
+
     /// `host.sessions`: how many ptys and agent sessions run in the daemon, for every project of this user.
     public func sessionCount(timeout: Duration = .seconds(10)) async throws -> Int {
         let result: HostRPC.SessionsResult = try await call(.hostSessions, HostRPC.Empty(), timeout: timeout)
@@ -21,6 +28,13 @@ extension RemoteHost {
     public func stopSessions() async throws -> Int {
         let result: HostRPC.StopSessionsResult = try await call(.hostStopSessions, HostRPC.Empty(), timeout: .seconds(30))
         return result.stopped
+    }
+
+    /// `host.enableLinger`: the server runs `loginctl enable-linger` for its own user, so sessions outlive the last login. Returns
+    /// when linger reads back on; throws the server's own words (loginctl's stderr, e.g. polkit refusing) when it does not, or
+    /// "method not found" from a daemon without it. Only ever called after the user chose "Keep running".
+    public func enableLinger() async throws {
+        let _: HostRPC.Empty = try await call(.hostEnableLinger, HostRPC.Empty(), timeout: .seconds(15))
     }
 
     /// `agent.list`: the agent sessions of `root`, running or ended and not yet acknowledged.

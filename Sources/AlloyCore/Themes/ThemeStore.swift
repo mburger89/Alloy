@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 
 public struct SavedTheme: Equatable, Sendable {
@@ -48,7 +47,7 @@ public struct ThemeStore: Sendable {
     }
 
     private static func hash(_ data: Data) -> String {
-        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        SHA256Digest.hex(data)
     }
 
     private func readOwners() -> [String: Owner] {

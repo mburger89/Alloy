@@ -111,7 +111,10 @@ struct AlloyScreen: Component {
     let given: OpenRepo?
     /// The repo a test's `init(workspace:)` makes for itself, kept by State across rebuilds.
     @State var ownRepo: OpenRepo?
-    var repo: OpenRepo { given ?? ownRepo! }
+    var repo: OpenRepo {
+        guard let repo = given ?? ownRepo else { preconditionFailure("every init sets the given repo or makes its own") }
+        return repo
+    }
     let workspace: Workspace
     /// The theme controller Settings picks themes through (nil in tests that don't exercise themes).
     var themes: ThemeController?

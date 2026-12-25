@@ -1,11 +1,5 @@
 import AlloyCore
-import CryptoKit
 import Foundation
-#if canImport(Darwin)
-import Darwin
-#else
-import Glibc
-#endif
 
 /// Where `alloy-host` keeps its files: `$ALLOY_HOST_HOME` (default `~/.alloy/host`).
 ///
@@ -37,16 +31,16 @@ public enum HostPaths {
         let fd = open(url.path, O_RDONLY | O_CLOEXEC)
         guard fd >= 0 else { throw HostSocketError(what: "open \(url.path)", code: errno) }
         defer { close(fd) }
-        var hasher = SHA256()
+        var hasher = SHA256Digest.Hasher()
         var buffer = [UInt8](repeating: 0, count: 64 * 1024)
         while true {
             let n = read(fd, &buffer, buffer.count)
             if n < 0 && errno == EINTR { continue }
             if n < 0 { throw HostSocketError(what: "read \(url.path)", code: errno) }
             if n == 0 { break }
-            buffer.withUnsafeBytes { hasher.update(bufferPointer: UnsafeRawBufferPointer(rebasing: $0.prefix(n))) }
+            hasher.update(buffer, count: n)
         }
-        return hasher.finalize().prefix(8).map { String(format: "%02x", $0) }.joined()
+        return SHA256Digest.hexString(ofDigest: Array(hasher.finalize().prefix(8)))
     }
 
     public static func home() -> URL {
@@ -62,8 +56,12 @@ public enum HostPaths {
     public static func pidFile(home: URL = home()) -> URL { home.appendingPathComponent("daemon.pid") }
     public static func lockFile(home: URL = home()) -> URL { home.appendingPathComponent("daemon.lock") }
 
-    /// A socket path must fit `sockaddr_un.sun_path`, which holds 104 bytes on macOS (including the terminating NUL).
+    /// A socket path must fit `sockaddr_un.sun_path`, which holds 104 bytes on macOS and 108 on Linux (including the terminating NUL).
+    #if canImport(Darwin)
     public static let maxSocketPathBytes = 104
+    #else
+    public static let maxSocketPathBytes = 108
+    #endif
 
     /// The daemon's socket: `<home>/host.sock`, or, when that path is too long for a Unix socket,
     /// `<shortRoot>/alloy-host-<uid>/<12 hex of SHA-256(home path)>.sock`. The fallback is keyed by the home (not the version),
@@ -72,7 +70,7 @@ public enum HostPaths {
     public static func socket(home: URL = home(), shortRoot: URL = URL(fileURLWithPath: "/tmp", isDirectory: true)) throws -> URL {
         let direct = home.appendingPathComponent("host.sock")
         if direct.path.utf8.count < maxSocketPathBytes { return direct }
-        let digest = SHA256.hash(data: Data(home.standardizedFileURL.path.utf8)).prefix(6).map { String(format: "%02x", $0) }.joined()
+        let digest = SHA256Digest.hexString(ofDigest: Array(SHA256Digest.hash(Data(home.standardizedFileURL.path.utf8)).prefix(6)))
         let dir = shortRoot.appendingPathComponent("alloy-host-\(getuid())", isDirectory: true)
         try ensureOwnerOnlyDirectory(dir)
         let url = dir.appendingPathComponent("\(digest).sock")
@@ -138,7 +136,13 @@ public enum UnixSocket {
     }
 
     private static func makeSocket() throws -> Int32 {
+        #if canImport(Darwin)
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        #elseif canImport(Glibc)
+        let fd = socket(AF_UNIX, Int32(SOCK_STREAM.rawValue | SOCK_CLOEXEC.rawValue), 0)  // glibc imports these as an enum
+        #else
+        let fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0)  // close-on-exec from birth: no window for a concurrent spawn
+        #endif
         guard fd >= 0 else { throw HostSocketError(what: "socket", code: errno) }
         _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
         #if canImport(Darwin)

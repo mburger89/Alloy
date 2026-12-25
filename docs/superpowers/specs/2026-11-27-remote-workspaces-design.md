@@ -141,7 +141,7 @@ App-local state stays on the laptop and never goes through the Host seam: settin
   - It drops every per-project cache: file index, search state, git caches, closed-stream replay rings, and the watchers. Watchers restart, and the project rescans, on the next attach.
   - It asks the allocator to hand freed memory back (`malloc_zone_pressure_relief` on macOS, `malloc_trim` on Linux).
   - It runs no timers and does no polling. It only waits on its socket.
-  - Target: under 15 MB of its own memory (physical footprint, the figure Activity Monitor shows) and 0% CPU, measured and recorded in perf-history. Resident size is recorded too but is not the target: it counts clean shared system-library pages that other processes share and macOS can drop (user decision, 2026-12-01).
+  - Target: under 15 MB of its own memory (physical footprint, the figure Activity Monitor shows) and 0% CPU, measured and recorded in perf-history. On Linux the counterpart is Anonymous + Swap from `/proc/<pid>/smaps_rollup`; the binary's clean code pages are not counted (user decision, 2026-12-22). Resident size is recorded too but is not the target: it counts clean shared system-library pages that other processes share and macOS can drop (user decision, 2026-12-01).
 - **Idle with work running and no client:** it keeps only what that work needs (its processes, bounded replay rings and pending prompts) and drops everything else, the same as above.
 - **Versions (builder-check call):**
   - The wire protocol carries a major version, separate from the app version. A newer laptop app attaches to an older daemon whenever the protocol major matches, so a Sparkle update never strands running sessions.

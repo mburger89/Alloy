@@ -64,9 +64,9 @@ public enum ScratchFolder {
     public static func isLocked(_ folder: URL) -> Bool {
         let lock = lockFile(named: folder.lastPathComponent, in: folder.deletingLastPathComponent())
         // host-local: Alloy's own lock file on this Mac
-        let fd = Darwin.open(lock.path, O_RDONLY | O_CLOEXEC)
+        let fd = open(lock.path, O_RDONLY | O_CLOEXEC)
         guard fd >= 0 else { return false }
-        defer { Darwin.close(fd) }
+        defer { close(fd) }
         if flock(fd, LOCK_SH | LOCK_NB) == 0 { flock(fd, LOCK_UN); return false }
         return true
     }
@@ -89,7 +89,7 @@ public enum ScratchFolder {
                 if rmdir(locks.path) == 0 { rmdir(locks.deletingLastPathComponent().path) }
             }
             flock(descriptor, LOCK_UN)
-            Darwin.close(descriptor)
+            close(descriptor)
             descriptor = -1
         }
     }
@@ -106,14 +106,14 @@ public enum ScratchFolder {
             let lock = lockFile(named: name, in: directory)
             if !isTaken(folder, appSupport: appSupport, exists: exists) {
                 // host-local: Alloy's own lock file on this Mac
-                let fd = Darwin.open(lock.path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+                let fd = open(lock.path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
                 if fd >= 0 {
                     if flock(fd, LOCK_EX | LOCK_NB) == 0 {
                         // Taken again between the check and the lock (a window that finished meanwhile): look once more.
                         if !isTaken(folder, appSupport: appSupport, exists: exists) { return Claim(name: name, lockFile: lock, descriptor: fd) }
                         flock(fd, LOCK_UN)
                     }
-                    Darwin.close(fd)
+                    close(fd)
                 }
             }
             guard let next = successor(of: name) else { return nil }

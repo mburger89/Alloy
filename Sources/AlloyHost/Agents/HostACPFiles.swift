@@ -163,7 +163,7 @@ final class HostACPFiles: ACPFileHandling, @unchecked Sendable {
         do { try log.append(entry) } catch is WhileAwayLog.Full {
             Daemon.logger.error("while-away log is full: a write of \(rel, privacy: .private) is not recorded; the Mac's watcher will see the file change")
         } catch {
-            Daemon.logger.error("while-away log: could not record a write of \(rel, privacy: .private): \(String(describing: error), privacy: .public)")
+            Daemon.logger.error("while-away log: could not record a write of \(rel, privacy: .private): \(String(describing: error), privacy: .private)")
         }
     }
 

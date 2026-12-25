@@ -211,6 +211,15 @@ private let fakeAgent = AgentDefinition(id: "fake", name: "Fake", command: "/abs
         #expect(notices.first?.contains("Tried:") == true && notices.first?.contains(Workspace.claudeInstallHint) == true)
     }
 
+    @MainActor @Test func claudeNotFoundNeverShowsAnEmptyTriedList() async {
+        let ws = Workspace(projectRoot: tempDir(), appSupport: tempDir(), settings: AlloySettings(),
+                           locate: { _ in throw ClaudeNotFound(tried: []) }, makeTransport: BHarness().claudeFactory,
+                           now: Date.init, home: tempDir())
+        let s = await ws.newSession(name: "A")
+        guard case .failedToLaunch(let why) = s.status else { Issue.record("status \(s.status)"); return }
+        #expect(why == "claude not found. Set a path in Alloy settings or ALLOY_CLAUDE_PATH. " + Workspace.claudeInstallHint)
+    }
+
     @MainActor @Test func failedACPLaunchShowsThePresetInstallHint() async {
         let h = BHarness()
         let ws = workspace(h, installed: false)

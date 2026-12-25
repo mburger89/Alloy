@@ -2,11 +2,6 @@ import AlloyCore
 import AlloyRemote
 import AlloyRPC
 import Foundation
-#if canImport(Darwin)
-import Darwin
-#else
-import Glibc
-#endif
 
 /// The persistent per-user daemon. It never exits on its own; only `stop` ends it. A client that closes control channel 1
 /// ends its connection (the daemon tears it down and the client sees EOF).
@@ -14,6 +9,8 @@ import Glibc
 /// One daemon per `ALLOY_HOST_HOME`, whatever its version: a flock on `<home>/daemon.lock` makes a second start-up exit quietly,
 /// so two bridges that race to start it end up with one daemon. The socket (`<home>/host.sock`) and `daemon.pid` do not depend on
 /// the version, so a bridge of any version reaches whichever daemon is running.
+nonisolated(unsafe) private var termPipeWriteFD: Int32 = -1
+
 enum Daemon {
     nonisolated(unsafe) private static var lockFD: Int32 = -1
 
@@ -38,12 +35,22 @@ enum Daemon {
         HostServices.register(on: router, projects: projects, streams: streams, owners: sessionOwners, tools: tools)
         return router
     }()
+    /// Writes to a vanished peer fail with EPIPE instead of killing the process. On Linux this is a no-op handler, not SIG_IGN: an
+    /// ignored signal is inherited by every program the daemon starts, a handled one is reset to the default by exec.
+    static func ignoreSIGPIPEForThisProcessOnly() {
+        #if canImport(Darwin)
+        signal(SIGPIPE, SIG_IGN)
+        #else
+        signal(SIGPIPE) { _ in }
+        #endif
+    }
+
     /// The first line of a connection (the handshake) must be complete within this many seconds of the connection, in total
     /// (a client that drips bytes does not extend it).
     static let handshakeTimeout = 10
 
     static func run() -> Never {
-        signal(SIGPIPE, SIG_IGN)
+        ignoreSIGPIPEForThisProcessOnly()
         // Detach hygiene: make the home absolute, then leave whatever directory the bridge (or ssh) started us in.
         setenv("ALLOY_HOST_HOME", HostPaths.home().path, 1)
         chdir("/")
@@ -76,7 +83,7 @@ enum Daemon {
         installTermHandler()
         Idle.enter()
         MemoryProbe.startIfRequested()
-        logger.notice("daemon started: version \(HostPaths.version, privacy: .public), pid \(getpid(), privacy: .public), launchd \(LaunchAgent.isRunningUnderLaunchd(), privacy: .public)")
+        logger.notice("daemon started: version \(HostPaths.version, privacy: .public), pid \(getpid(), privacy: .public), supervisor \(HostInfoService.supervisor(), privacy: .public)")
 
         // Connections are accepted from a dispatch read source, not a thread parked in `accept`: an idle daemon then owns no
         // thread for it (libdispatch runs the handler on a worker only when a client connects). The listener is non-blocking so
@@ -87,7 +94,11 @@ enum Daemon {
         var failures = AcceptFailureLog()
         source.setEventHandler {
             while true {
-                let client = accept(listener, nil, nil)
+                #if canImport(Musl)
+                let client = accept4(listener, nil, nil, SOCK_CLOEXEC)  // no window in which a concurrent spawn inherits it
+                #else
+                let client = accept(listener, nil, nil)  // (the glibc build is for tests only; the fcntl below closes it on exec)
+                #endif
                 if client < 0 {
                     // The daemon is persistent: no accept error ends it. A peer that reset before accept (ECONNABORTED, EPROTO)
                     // or a signal (EINTR) is just retried; an empty queue (EAGAIN) waits for the next event. Any other failure
@@ -102,7 +113,8 @@ enum Daemon {
                         case .debug: logger.debug("accept failed again: errno \(code, privacy: .public)")
                         }
                         source.suspend()
-                        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(100)) { source.resume() }
+                        nonisolated(unsafe) let paused = source  // a DispatchSource is thread-safe; swift-corelibs does not say so
+                        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(100)) { paused.resume() }
                         return
                     }
                 }
@@ -121,14 +133,19 @@ enum Daemon {
         dispatchMain()
     }
 
-    /// The `stop` request: removes the socket and PID file and exits 0. A daemon that launchd started also deletes its plist, so
-    /// "stopped" holds across logins (the next bridge writes it again).
+    /// The `stop` request: removes the socket and PID file and exits 0. A daemon that launchd started also deletes its plist, and
+    /// one that systemd started disables and removes its unit (without stopping it: that would signal this process), so
+    /// "stopped" holds across logins (the next bridge writes it again). Exit 0 is final for `Restart=on-failure`.
     static func stopProcess() -> Never {
+        #if os(Linux)
+        if SystemdUnit.isRunningUnderSystemd() { SystemdUnit.retireFromInside() }
+        #else
         if LaunchAgent.isRunningUnderLaunchd() { LaunchAgent.removePlist() }
+        #endif
         cleanUpAndExit(reason: "stop requested")
     }
 
-    /// Removes the socket, PID and idle files and exits 0. SIGTERM (`launchctl bootout`, logout) ends here and keeps the plist.
+    /// Removes the socket, PID and idle files and exits 0. SIGTERM (`launchctl bootout`, logout, `systemctl stop`) ends here and keeps the plist or unit.
     /// `host.upgrade` ends here with `LaunchAgent.restartExitCode`, which makes launchd start `<home>/current`.
     static func cleanUpAndExit(code: Int32 = 0, reason: String) -> Never {
         logger.notice("daemon stopping: \(reason, privacy: .public), exit code \(code, privacy: .public)")
@@ -175,14 +192,40 @@ enum Daemon {
     static func resetStoppingForTests() { stoppingFlag.withLock { $0 = false } }
     #endif
 
-    nonisolated(unsafe) private static var termSource: DispatchSourceSignal?
+    nonisolated(unsafe) private static var termSource: (any DispatchSourceProtocol)?
     nonisolated(unsafe) private static var acceptSource: DispatchSourceRead?
 
     /// SIGTERM runs the graceful cleanup from a dispatch source (never from an async-unsafe signal handler).
     private static func installTermHandler() {
+        #if canImport(Darwin)
         signal(SIGTERM, SIG_IGN)
         let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
         source.setEventHandler { cleanUpAndExit(reason: "SIGTERM") }
+        #else
+        // Linux: an ignored signal stays ignored across exec (Foundation's Process does not reset it, as it does on macOS), and
+        // every agent and tool the daemon starts would then ignore SIGTERM. A handled signal is reset to the default by exec, so a
+        // plain handler writes to a self-pipe that a dispatch read source watches.
+        var fds: [Int32] = [0, 0]
+        guard pipe(&fds) == 0 else {
+            // SIGTERM then ends the daemon at once, without removing its socket and pid file: say so.
+            logger.error("SIGTERM handler not installed: pipe failed (errno \(errno, privacy: .public))")
+            signal(SIGTERM, SIG_DFL)
+            return
+        }
+        for fd in fds { _ = fcntl(fd, F_SETFD, FD_CLOEXEC) }
+        // A handler must never block on a full pipe: a signal that finds it full has already left one byte for the source.
+        _ = fcntl(fds[1], F_SETFL, fcntl(fds[1], F_GETFL) | O_NONBLOCK)
+        termPipeWriteFD = fds[1]
+        signal(SIGTERM) { _ in
+            // The handler runs on any thread, between a syscall and the errno read after it: leave errno as it was found.
+            let saved = errno
+            var byte: UInt8 = 1
+            _ = write(termPipeWriteFD, &byte, 1)
+            errno = saved
+        }
+        let source = DispatchSource.makeReadSource(fileDescriptor: fds[0], queue: .global())
+        source.setEventHandler { cleanUpAndExit(reason: "SIGTERM") }
+        #endif
         source.resume()
         termSource = source
     }
@@ -241,7 +284,7 @@ enum Daemon {
             // A client that connects and does not finish its first line must not hold this thread: after the deadline the
             // socket is shut down, which ends the blocked read. Cancelled (and a no-op) once the line is in.
             let finished = Locked(false)
-            let deadline = DispatchWorkItem { if !finished.withLock({ $0 }) { shutdown(fd, SHUT_RDWR) } }
+            let deadline = DispatchWorkItem { if !finished.withLock({ $0 }) { shutdown(fd, LibC.shutRDWR) } }
             DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(handshakeTimeout), execute: deadline)
             let first = reader.readLine()
             finished.withLock { $0 = true }
@@ -296,7 +339,7 @@ enum Daemon {
             self.localWindow = localWindow
             self.peerWindow = peerWindow
             token = Daemon.nextToken.withLock { $0 += 1; return $0 }
-            writer = ConnectionWriter(fd: fd, onFailure: { shutdown(fd, SHUT_RDWR) })
+            writer = ConnectionWriter(fd: fd, onFailure: { shutdown(fd, LibC.shutRDWR) })
         }
 
         func drainWrites() async { await writer.drain() }
@@ -360,7 +403,7 @@ enum Daemon {
                 return (true, self.mux, self.rpc, self.host)
             }
             guard tornDownNow else { return }
-            shutdown(fd, SHUT_RD)
+            shutdown(fd, LibC.shutRD)
             reader.stop()
             await mux?.close()
             await rpc?.close()
@@ -370,7 +413,7 @@ enum Daemon {
             // blocked on a full socket, wait for the writer thread to leave, and close for good.
             await reader.waitUntilEnded()
             writer.stop()
-            shutdown(fd, SHUT_RDWR)
+            shutdown(fd, LibC.shutRDWR)
             await writer.waitUntilExited()
             close(fd)
             Daemon.connections.withLock { _ = $0.removeValue(forKey: token) }

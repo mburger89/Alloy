@@ -192,7 +192,7 @@ extension Workspace {
         let spelled = projectRoot.standardized(for: host).path
         if host.id == .local {
             // host-local: FSEvents reports real paths; this Mac's disk resolves the root.
-            eventRoots = [spelled, FSEventsSource.realPath(projectRoot)]
+            eventRoots = [spelled, FileWatchPaths.realPath(projectRoot)]
         } else {
             // The host's real path arrives from the host; until then the spelled form stands in for it.
             eventRoots = [spelled, spelled]

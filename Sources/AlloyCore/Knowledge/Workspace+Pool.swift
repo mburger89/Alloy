@@ -41,6 +41,7 @@ extension Workspace {
     /// Opens the shared pool, registers this project and imports 5a-era files once. A pool that cannot open is
     /// reported once; knowledge then stays in memory for the run.
     func loadKnowledge() {
+        #if canImport(SQLite3)
         do {
             let opened = try KnowledgePool(url: poolURL, busyTimeoutMS: poolBusyTimeoutMS) { [weak self] message in
                 Task { @MainActor [weak self] in self?.reportPoolFailure(message) }
@@ -62,6 +63,10 @@ extension Workspace {
         reloadView(from: pool)
         expireNotes()
         pool.convertToIncrementalVacuum()
+        #else
+        // No SQLite3 here (the Linux host never runs a workspace): knowledge stays in memory for the run.
+        loadLegacyIntoMemory()
+        #endif
     }
 
     /// A pool failure after it opened: the window hears of it once per run, the first message kept.
@@ -95,6 +100,7 @@ extension Workspace {
 
     /// Moves `notes.json` and `reads.json` into the pool, once per project. The files are renamed and the project is
     /// marked imported only when every write of the import succeeded; otherwise the next open tries again.
+    #if canImport(SQLite3)
     private func importLegacyFiles(into pool: KnowledgePool) {
         let own = knowledgeScope.ownRoot, scope = knowledgeScope
         guard !pool.isImported(toPool(own)) else { return }
@@ -175,11 +181,14 @@ extension Workspace {
         pool.markImported(toPool(own))
     }
 
+    #endif
+
     // MARK: Reload
 
     /// Picks up other windows' writes: when the pool changed since the last load, this workspace's own unsent changes
     /// are written first and the view is rebuilt from the pool.
     func refreshKnowledge() {
+        #if canImport(SQLite3)
         guard loaded, let pool else { return }
         let version = pool.dataVersion()
         guard version != poolVersion else { return }
@@ -187,10 +196,12 @@ extension Workspace {
         pool.flush()
         flushSync(notes: true, reads: .full)
         reloadView(from: pool)
+        #endif
     }
 
     /// A change of what the settings let this window see: write what is pending, then rebuild the view.
     func reloadKnowledgeAfterSettingsChange() {
+        #if canImport(SQLite3)
         guard loaded, let pool else { return }
         pool.setShared(toPool(knowledgeScope.ownRoot), !isolated)
         // A write still in flight may fail: wait for it, so flushSync hears of the failure and sends it again
@@ -199,8 +210,10 @@ extension Workspace {
         flushSync(notes: true, reads: .full)
         poolVersion = pool.dataVersion()
         reloadView(from: pool)
+        #endif
     }
 
+    #if canImport(SQLite3)
     /// Rebuilds `notes`, `readIndex` and the scope from the pool: own-project paths become relative keys, other known
     /// projects' absolute ones, anything else is dropped. Isolated, only rows this project wrote are kept.
     private func reloadView(from pool: KnowledgePool) {
@@ -257,6 +270,8 @@ extension Workspace {
 
     // MARK: Writing
 
+    #endif
+
     /// The pool form of a view note: an absolute path, stamped with its writer where that is still missing.
     private func poolForm(_ note: Note) -> Note {
         var n = note
@@ -273,6 +288,7 @@ extension Workspace {
 
     /// Writes what changed since the last sync as one pool transaction: the notes diff and/or the read groups.
     private func flushSync(notes syncNotes: Bool, reads: ReadSync) {
+        #if canImport(SQLite3)
         guard let pool else { return }
         // An insert the pool could not make is forgotten, so this sync inserts that note again.
         for id in pool.takeFailedInserts() { syncedNotes[id] = nil }
@@ -294,6 +310,7 @@ extension Workspace {
         }
         if reads != .none { groups = collectReadChanges(full: reads == .full) }
         pool.apply(upserts: upserts, updates: updates, deletes: deletes, reads: groups)
+        #endif
     }
 
     /// Notes that a read group (one session, one file key) changed and needs writing.

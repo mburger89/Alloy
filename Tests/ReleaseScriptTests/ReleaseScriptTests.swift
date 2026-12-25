@@ -10,24 +10,52 @@ import Testing
 
     struct Result { var status: Int32; var output: String; var calls: [String]; var tags: [String]; var artefacts: [Data?] }
 
+    /// What the fake bundler puts under `Contents/Resources/linux` (and what the Linux preflight finds on this fake Mac).
+    struct LinuxPrograms {
+        /// Architectures the bundle lacks.
+        var missing: Set<String> = []
+        /// ELF machine numbers by arch, to ship the wrong program for an architecture (183 aarch64, 62 x86-64).
+        var machines: [String: UInt16] = [:]
+        /// Bytes after the 64-byte header of each fake program.
+        var padding = 200
+        /// Ship the raw ELF file instead of the .gz.
+        var shipRaw = false
+    }
+
     /// A temp repo plus stubs. `fail` selects which stubbed step misbehaves (see `stubBodies`).
     final class Fixture {
         let fm = FileManager.default
         let tmp: URL, repo: URL, stubs: URL, log: URL, volumes: URL
         var sparkleBin: URL { tmp.appendingPathComponent("sparkle-bin") }
         var feed: URL { repo.appendingPathComponent("Bench/site/appcast.xml") }
-        init(withNotes: Bool = true, notes: String = "# Alloy 0.1.0\nNotes.\n", synced: Bool = true, fail: String = "", existingFeed: String? = nil, helper: Bool = true, hostBuildRelease: String? = "0.1.0") throws {
+        init(withNotes: Bool = true, notes: String = "# Alloy 0.1.0\nNotes.\n", synced: Bool = true, fail: String = "", existingFeed: String? = nil, helper: Bool = true, hostBuildRelease: String? = "0.1.0",
+             linux: LinuxPrograms = LinuxPrograms()) throws {
             tmp = fm.temporaryDirectory.appendingPathComponent("alloy-rel-\(UUID().uuidString)")
             repo = tmp.appendingPathComponent("repo"); stubs = tmp.appendingPathComponent("stubs")
             log = tmp.appendingPathComponent("calls.log"); volumes = tmp.appendingPathComponent("volumes")
             let origin = tmp.appendingPathComponent("origin.git")
             try fm.createDirectory(at: volumes, withIntermediateDirectories: true)
             try fm.createDirectory(at: repo.appendingPathComponent("scripts"), withIntermediateDirectories: true)
-            try fm.copyItem(at: ReleaseScriptTests.root.appendingPathComponent("scripts/release-macos.sh"), to: repo.appendingPathComponent("scripts/release-macos.sh"))
+            for name in ["release-macos.sh", "linux-preflight.sh", "linux-toolchain.env"] {
+                try fm.copyItem(at: ReleaseScriptTests.root.appendingPathComponent("scripts/\(name)"), to: repo.appendingPathComponent("scripts/\(name)"))
+            }
+            // The Linux server programs the fake bundler ships (gzip -9n, like the real one), built from small fake ELF files.
+            var linuxLines = ""
+            for (arch, machine) in [("aarch64", linux.machines["aarch64"] ?? Self.machine["aarch64"]!), ("x86_64", linux.machines["x86_64"] ?? Self.machine["x86_64"]!)]
+            where !linux.missing.contains(arch) {
+                let raw = tmp.appendingPathComponent("linux/\(arch)/alloy-host")
+                var bytes = Self.elfHeader(machine: machine)
+                bytes.append(Data(repeating: 0x41, count: linux.padding))
+                try fm.createDirectory(at: raw.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try bytes.write(to: raw)
+                let dest = "build/Alloy.app/Contents/Resources/linux/\(arch)"
+                linuxLines += "mkdir -p \(dest)\n"
+                linuxLines += linux.shipRaw ? "cp '\(raw.path)' \(dest)/alloy-host\n" : "gzip -9n -c '\(raw.path)' > \(dest)/alloy-host.gz\n"
+            }
             try fm.createDirectory(at: repo.appendingPathComponent("Packaging/macOS"), withIntermediateDirectories: true)
             try fm.copyItem(at: ReleaseScriptTests.root.appendingPathComponent("Packaging/macOS/dmg"), to: repo.appendingPathComponent("Packaging/macOS/dmg"))
             // Fake bundler: records its argv and makes build/Alloy.app.
-            try write("#!/bin/sh\necho \"bundle $* identity=${ALLOY_SIGN_IDENTITY:-none}\" >> '\(log.path)'\nmkdir -p build/Alloy.app/Contents/Resources\ntouch build/Alloy.app/Contents/Resources/Alloy.icns\n\(helper ? "mkdir -p build/Alloy.app/Contents/Helpers\nprintf '#!/bin/sh\\n' > build/Alloy.app/Contents/Helpers/alloy-host\nchmod +x build/Alloy.app/Contents/Helpers/alloy-host\nprintf '#!/bin/sh\\n' > build/Alloy.app/Contents/Helpers/alloy\nchmod +x build/Alloy.app/Contents/Helpers/alloy\n" : "")",
+            try write("#!/bin/sh\necho \"bundle $* identity=${ALLOY_SIGN_IDENTITY:-none}\" >> '\(log.path)'\nmkdir -p build/Alloy.app/Contents/Resources\n\(linuxLines)touch build/Alloy.app/Contents/Resources/Alloy.icns\n\(helper ? "mkdir -p build/Alloy.app/Contents/Helpers\nprintf '#!/bin/sh\\n' > build/Alloy.app/Contents/Helpers/alloy-host\nchmod +x build/Alloy.app/Contents/Helpers/alloy-host\nprintf '#!/bin/sh\\n' > build/Alloy.app/Contents/Helpers/alloy\nchmod +x build/Alloy.app/Contents/Helpers/alloy\n" : "")",
                       to: repo.appendingPathComponent("scripts/bundle-macos.sh"), executable: true)
             if let hostBuildRelease {
                 try write("public enum HostBuild {\n    public static let release = \"\(hostBuildRelease)\"\n}\n", to: repo.appendingPathComponent("Sources/AlloyRemote/HostBuild.swift"))
@@ -47,6 +75,17 @@ import Testing
             try writeStubs(fail: fail)
         }
         deinit { try? fm.removeItem(at: tmp) }
+
+        static let machine: [String: UInt16] = ["aarch64": 183, "x86_64": 62]
+
+        /// A 64-byte ELF64 little-endian executable header for `machine`, enough for `file`.
+        static func elfHeader(machine: UInt16) -> Data {
+            var d = Data([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0] + [UInt8](repeating: 0, count: 8))
+            func le<T: FixedWidthInteger>(_ v: T) { withUnsafeBytes(of: v.littleEndian) { d.append(contentsOf: $0) } }
+            le(UInt16(2)); le(machine); le(UInt32(1)); le(UInt64(0x400000)); le(UInt64(64)); le(UInt64(0)); le(UInt32(0))
+            le(UInt16(64)); le(UInt16(56)); le(UInt16(1)); le(UInt16(64)); le(UInt16(0)); le(UInt16(0))
+            return d
+        }
 
         func git(_ a: [String]) throws {
             let (s, o) = try sh(["git", "-c", "user.name=T", "-c", "user.email=t@example.com"] + a, in: repo)
@@ -154,6 +193,20 @@ import Testing
                     """,
             ]
             for (name, body) in bodies { try write(body + "\n", to: stubs.appendingPathComponent(name), executable: true) }
+            // What the Linux preflight asks of this Mac: swiftly with the pinned toolchain and static SDK, and icupkg. `brew` answers
+            // with a prefix that holds nothing, so a missing icupkg is never found in a real keg.
+            if fail != "noSwiftly" {
+                try write("""
+                    #!/bin/sh
+                    case "$1" in
+                      list) \(fail == "noToolchain" ? "echo 'Installed toolchains: none'" : "echo 'Swift 6.4.2 (in use)'") ;;
+                      run) case "$*" in *"sdk list"*) \(fail == "noSdk" ? "echo other-sdk" : "echo swift-6.4.2-RELEASE_static-linux-0.1.0") ;; esac ;;
+                    esac
+                    exit 0
+                    """ + "\n", to: stubs.appendingPathComponent("swiftly"), executable: true)
+            }
+            if fail != "noIcupkg" { try write("#!/bin/sh\nexit 0\n", to: stubs.appendingPathComponent("icupkg"), executable: true) }
+            try write("#!/bin/sh\necho '\(tmp.path)/no-brew-prefix'\n", to: stubs.appendingPathComponent("brew"), executable: true)
             // Stub generate_appcast: logs argv and the archive directory, then writes -o with the previous
             // feed (if any) plus one item per DMG, like the real tool's "re-use and update" behaviour.
             try write("""
@@ -180,7 +233,8 @@ import Testing
                  env: [String: String] = ["ALLOY_SIGN_IDENTITY": "Test Identity", "ALLOY_NOTARY_PROFILE": "test-profile"]) throws -> Result {
             try? fm.removeItem(at: log)
             var e = env
-            e["PATH"] = stubs.path + ":" + (ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin")
+            // System tools only, so a swiftly or icupkg of this Mac's own never stands in for a missing stub.
+            e["PATH"] = stubs.path + ":/usr/bin:/bin:/usr/sbin:/sbin"
             e["ALLOY_VOLUMES_DIR"] = volumes.path
             e["ALLOY_DETACH_DELAY"] = "0"
             if e["ALLOY_SPARKLE_BIN"] == nil { e["ALLOY_SPARKLE_BIN"] = sparkleBin.path }
@@ -247,6 +301,116 @@ import Testing
         #expect(r.status != 0)
         #expect(r.output.contains("Contents/Helpers/alloy-host missing"), "\(r.output)")
         #expect(!r.calls.contains { $0.hasPrefix("hdiutil") }, "\(r.calls)")
+    }
+
+    // MARK: Linux server programs
+
+    private static func gunzipped(_ url: URL) throws -> Data {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/gzip")
+        p.arguments = ["-dc", url.path]
+        let out = Pipe(); p.standardOutput = out
+        try p.run()
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return data
+    }
+
+    @Test func bothLinuxProgramsShipCompressedInsideTheImage() throws {
+        let fx = try Fixture()
+        let r = try fx.run(args: ["0.1.0", "--dry-run"])
+        #expect(r.status == 0, "\(r.output)")
+        let img = fx.repo.appendingPathComponent("build/release/0.1.0/Alloy.dmg.d/Alloy.app/Contents/Resources/linux")
+        for arch in ["aarch64", "x86_64"] {
+            let gz = img.appendingPathComponent("\(arch)/alloy-host.gz")
+            #expect(fx.fm.fileExists(atPath: gz.path), "\(arch) staged in the image")
+            #expect(!fx.fm.fileExists(atPath: img.appendingPathComponent("\(arch)/alloy-host").path), "no raw ELF is shipped")
+            #expect(try Self.gunzipped(gz).prefix(4) == Data([0x7f, 0x45, 0x4c, 0x46]))
+        }
+        // Not asked to skip them: the release bundles the real thing.
+        #expect(!r.calls.contains { $0.hasPrefix("bundle") && $0.contains("--no-linux") }, "\(r.calls)")
+    }
+
+    @Test func releaseLogPrintsTheCompressedAndTheUncompressedSizes() throws {
+        let fx = try Fixture(linux: .init(padding: 1000))
+        let r = try fx.run(args: ["0.1.0", "--dry-run"])
+        #expect(r.status == 0, "\(r.output)")
+        for arch in ["aarch64", "x86_64"] {
+            let gz = try Data(contentsOf: fx.repo.appendingPathComponent("build/Alloy.app/Contents/Resources/linux/\(arch)/alloy-host.gz")).count
+            #expect(r.output.contains("linux/\(arch)/alloy-host.gz: \(gz) bytes compressed, 1064 bytes uncompressed"), "\(arch): \(r.output)")
+        }
+    }
+
+    @Test func aMissingLinuxProgramStopsTheRelease() throws {
+        let fx = try Fixture(linux: .init(missing: ["x86_64"]))
+        let r = try fx.run(args: ["0.1.0", "--dry-run"])
+        #expect(r.status != 0)
+        #expect(r.output.contains("linux/x86_64/alloy-host.gz missing"), "\(r.output)")
+        #expect(!r.calls.contains { $0.hasPrefix("hdiutil") }, "\(r.calls)")
+        let other = try Fixture(linux: .init(missing: ["aarch64"])).run(args: ["0.1.0", "--dry-run"])
+        #expect(other.status != 0 && other.output.contains("linux/aarch64/alloy-host.gz missing"), "\(other.output)")
+    }
+
+    @Test func aLinuxProgramForTheWrongMachineStopsTheRelease() throws {
+        // The x86_64 slot holds an aarch64 program, and the other way round.
+        let swapped = try Fixture(linux: .init(machines: ["x86_64": 183]))
+        let r = try swapped.run(args: ["0.1.0", "--dry-run"])
+        #expect(r.status != 0)
+        #expect(r.output.contains("linux/x86_64/alloy-host.gz is not an ELF 64-bit x86-64 program"), "\(r.output)")
+        let other = try Fixture(linux: .init(machines: ["aarch64": 62])).run(args: ["0.1.0", "--dry-run"])
+        #expect(other.status != 0 && other.output.contains("linux/aarch64/alloy-host.gz is not an ELF 64-bit ARM aarch64 program"), "\(other.output)")
+        // Something that is not ELF at all.
+        let text = try Fixture(linux: .init(machines: [:]))
+        try text.write("not a program\n", to: text.tmp.appendingPathComponent("linux/aarch64/alloy-host"))
+        let t = try text.run(args: ["0.1.0", "--dry-run"])
+        #expect(t.status != 0 && t.output.contains("linux/aarch64/alloy-host.gz is not an ELF 64-bit ARM aarch64 program"), "\(t.output)")
+    }
+
+    @Test func aRawLinuxProgramInTheBundleStopsTheRelease() throws {
+        let fx = try Fixture(linux: .init(shipRaw: true))
+        let r = try fx.run(args: ["0.1.0", "--dry-run"])
+        #expect(r.status != 0)
+        #expect(r.output.contains("alloy-host.gz missing") || r.output.contains("raw"), "\(r.output)")
+    }
+
+    @Test func aLinuxProgramOverTheCeilingStopsTheRelease() throws {
+        let fx = try Fixture(linux: .init(padding: 1000))
+        let r = try fx.run(args: ["0.1.0", "--dry-run"], env: ["ALLOY_SIGN_IDENTITY": "x", "LINUX_HOST_SIZE_CEILING": "1000"])
+        #expect(r.status != 0)
+        #expect(r.output.contains("linux/aarch64/alloy-host.gz is 1064 bytes uncompressed, over the ceiling of 1000"), "\(r.output)")
+        // At the ceiling exactly it passes.
+        let ok = try fx.run(args: ["0.1.0", "--dry-run"], env: ["ALLOY_SIGN_IDENTITY": "x", "LINUX_HOST_SIZE_CEILING": "1064"])
+        #expect(ok.status == 0, "\(ok.output)")
+    }
+
+    @Test(arguments: [
+        ("noSwiftly", "swiftly", "https://www.swift.org/install/macos/"),
+        ("noToolchain", "Swift 6.4.2 toolchain", "scripts/linux-setup.sh"),
+        ("noSdk", "static Linux SDK", "scripts/linux-setup.sh"),
+        ("noIcupkg", "icupkg", "brew install icu4c"),
+    ])
+    func aMissingLinuxToolStopsBeforeAnyBuildStep(fail: String, what: String, install: String) throws {
+        let fx = try Fixture(fail: fail)
+        let r = try fx.run(args: ["0.1.0", "--dry-run"])
+        #expect(r.status != 0)
+        let lines = r.output.split(separator: "\n").filter { $0.contains("cannot build the Linux server programs") }
+        #expect(lines.count == 1, "one line: \(r.output)")
+        #expect(lines.first?.contains(what) == true && lines.first?.contains(install) == true, "\(r.output)")
+        #expect(r.calls.isEmpty, "nothing ran before the check: \(r.calls)")
+    }
+
+    @Test func severalMissingToolsAreNamedOnOneLine() throws {
+        let fx = try Fixture(fail: "noIcupkg")
+        try fx.fm.removeItem(at: fx.stubs.appendingPathComponent("swiftly"))
+        let r = try fx.run(args: ["0.1.0", "--dry-run"])
+        let lines = r.output.split(separator: "\n").filter { $0.contains("cannot build the Linux server programs") }
+        #expect(lines.count == 1 && lines.first?.contains("swiftly") == true && lines.first?.contains("icupkg") == true, "\(r.output)")
+    }
+
+    @Test func theLinuxChecksDoNotRunForAnAppcastOnlyRun() throws {
+        let fx = try Fixture(fail: "noSwiftly")
+        let r = try fx.run(args: ["0.1.0", "--appcast-only"])
+        #expect(!r.output.contains("cannot build the Linux server programs"), "\(r.output)")
     }
 
     @Test func dmgStagesARetinaBackgroundAndVolumeIcon() throws {

@@ -1,3 +1,4 @@
+import AlloyCore
 import Foundation
 
 public enum ServerProcessError: Error, Equatable, CustomStringConvertible {
@@ -128,7 +129,7 @@ public final class ServerProcess: RPCByteChannel, ServerExitObserving, @unchecke
                 owner.publishExit(code)
             }
         }
-        do { try p.run() } catch {
+        do { try withDefaultSignalMask { try p.run() } } catch {
             outHandle.readabilityHandler = nil
             errHandle.readabilityHandler = nil
             for h in [inPipe.fileHandleForReading, inPipe.fileHandleForWriting, outHandle,
@@ -137,7 +138,9 @@ public final class ServerProcess: RPCByteChannel, ServerExitObserving, @unchecke
             }
             throw ServerProcessError.launchFailed(error.localizedDescription)
         }
+        #if canImport(Darwin)
         _ = fcntl(stdin.fileDescriptor, F_SETNOSIGPIPE, 1)
+        #endif // Linux: Task 5 ignores SIGPIPE process-wide in the daemon
         try? inPipe.fileHandleForReading.close()
         try? outPipe.fileHandleForWriting.close()
         try? errPipe.fileHandleForWriting.close()
@@ -191,7 +194,7 @@ public final class ServerProcess: RPCByteChannel, ServerExitObserving, @unchecke
             for p in envp { free(p) }
         }
         var pid: pid_t = 0
-        let rc = chdirResult == 0 ? posix_spawn(&pid, executable, &actions, &attributes, argv, envp) : chdirResult
+        let rc = chdirResult == 0 ? withDefaultSignalMask { posix_spawn(&pid, executable, &actions, &attributes, argv, envp) } : chdirResult
         if rc != 0 {
             for h in [inPipe.fileHandleForReading, inPipe.fileHandleForWriting, outPipe.fileHandleForReading,
                       outPipe.fileHandleForWriting, errPipe.fileHandleForReading, errPipe.fileHandleForWriting] {
@@ -203,7 +206,9 @@ public final class ServerProcess: RPCByteChannel, ServerExitObserving, @unchecke
         }
         spawnedPID = pid
         processGroupID = pid
+        #if canImport(Darwin)
         _ = fcntl(stdin.fileDescriptor, F_SETNOSIGPIPE, 1)
+        #endif // Linux: Task 5 ignores SIGPIPE process-wide in the daemon
         try? inPipe.fileHandleForReading.close()
         try? outPipe.fileHandleForWriting.close()
         try? errPipe.fileHandleForWriting.close()
@@ -257,7 +262,7 @@ public final class ServerProcess: RPCByteChannel, ServerExitObserving, @unchecke
 
     /// Waits for `pid` to exit, reaps it and reports the status (128 + signal when killed by a signal).
     private static func reapLeader(_ pid: pid_t, _ done: @escaping @Sendable (Int32) -> Void) {
-        func status(_ raw: Int32) -> Int32 {
+        @Sendable func status(_ raw: Int32) -> Int32 {
             let signal = raw & 0x7f
             return signal == 0 ? (raw >> 8) & 0xff : 128 + signal
         }

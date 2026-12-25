@@ -67,7 +67,8 @@ enum TerminalSplitNode {
         case .pane(let id):
             return AnyElement(VStack(spacing: 0) {
                 TerminalPaneView(paneID: id, title: store.title(of: id), state: store.paneState(id), notice: store.notice(of: id),
-                                 appearance: appearance, store: store).equatable()
+                                 appearance: appearance, store: store,
+                                 session: store.snapshotSource(of: id).map(ObjectIdentifier.init)).equatable()
             })
         case .split(let id, let axis, let first, let second):
             let name = "terminal-split-\(id)"

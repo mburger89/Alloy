@@ -1,10 +1,6 @@
+#if canImport(CoreServices)
 import CoreServices
 import Foundation
-
-/// A stream of file changes under a project: each element is a batch of absolute paths.
-public protocol FileChangeSource: Sendable {
-    func changes() -> AsyncStream<[String]>
-}
 
 /// FSEvents with file-level events. Paths under `.build/`, `node_modules/` and `.swiftpm/` are dropped; `.git/`
 /// paths are forwarded, because the workspace hands them to its `gitChanged` hook.
@@ -12,29 +8,16 @@ public struct FSEventsSource: FileChangeSource {
     public let root: URL
     public let latency: TimeInterval
 
-    public init(root: URL, latency: TimeInterval = 0.1) {
+    public init(root: URL, latency: TimeInterval = FileWatchPaths.latency) {
         self.root = root; self.latency = latency
     }
 
-    /// Whether `path` lies under a directory this source never reports. Only the part below `root` counts, so a
-    /// project that itself lives under `node_modules/` still reports.
-    public static func isIgnored(_ path: String, root: String) -> Bool {
-        let below = path.hasPrefix(root + "/") ? String(path.dropFirst(root.count + 1)) : path
-        return below.split(separator: "/", omittingEmptySubsequences: true)
-            .contains { $0 == ".build" || $0 == "node_modules" || $0 == ".swiftpm" }
-    }
-
-    /// The path with every symlink resolved (`/var` becomes `/private/var`), which is how FSEvents reports it.
-    public static func realPath(_ url: URL) -> String {
-        // host-local: FSEvents source for this Mac's disk; a remote project watches through host.changes(root:)
-        guard let p = realpath(url.path, nil) else { return url.path }
-        defer { free(p) }
-        return String(cString: p)
-    }
+    /// Whether `path` lies under a directory this source never reports (see `FileWatchPaths.isIgnored`).
+    public static func isIgnored(_ path: String, root: String) -> Bool { FileWatchPaths.isIgnored(path, root: root) }
 
     public func changes() -> AsyncStream<[String]> {
         // host-local: FSEvents source for this Mac's disk; a remote project watches through host.changes(root:)
-        let root = Self.realPath(self.root), latency = self.latency
+        let root = FileWatchPaths.realPath(self.root), latency = self.latency
         return AsyncStream { continuation in
             let handler = Handler(continuation, root: root)
             var context = FSEventStreamContext(version: 0, info: Unmanaged.passRetained(handler).toOpaque(),
@@ -53,10 +36,10 @@ public struct FSEventsSource: FileChangeSource {
                         || set(kFSEventStreamEventFlagKernelDropped) {
                         out.append(handler.root + "/")
                     } else if set(kFSEventStreamEventFlagItemIsFile) || set(kFSEventStreamEventFlagItemIsSymlink) {
-                        if !FSEventsSource.isIgnored(paths[i], root: handler.root) { out.append(paths[i]) }
+                        if !FileWatchPaths.isIgnored(paths[i], root: handler.root) { out.append(paths[i]) }
                     } else if set(kFSEventStreamEventFlagItemIsDir),
                               set(kFSEventStreamEventFlagItemRemoved) || set(kFSEventStreamEventFlagItemRenamed),
-                              !FSEventsSource.isIgnored(paths[i], root: handler.root) {
+                              !FileWatchPaths.isIgnored(paths[i], root: handler.root) {
                         out.append(paths[i].hasSuffix("/") ? paths[i] : paths[i] + "/")
                     }
                 }
@@ -93,3 +76,4 @@ public struct FSEventsSource: FileChangeSource {
         init(_ c: AsyncStream<[String]>.Continuation, root: String) { continuation = c; self.root = root }
     }
 }
+#endif

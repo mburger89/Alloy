@@ -52,9 +52,12 @@ public struct AlloyLogger: Sendable {
     public func error(_ message: AlloyLogMessage) { write("error", message) }
     public func fault(_ message: AlloyLogMessage) { write("fault", message) }
 
+    /// The line written for `message`: private values are already `<private>` in `message.text`.
+    func line(_ level: String, _ message: AlloyLogMessage) -> String { "alloy[\(category)] \(level): \(message.text)\n" }
+
     private func write(_ level: String, _ message: AlloyLogMessage) {
         // stderr-ok: the non-Darwin logging backend itself
-        FileHandle.standardError.write(Data("alloy[\(category)] \(level): \(message.text)\n".utf8))
+        FileHandle.standardError.write(Data(line(level, message).utf8))
     }
 }
 

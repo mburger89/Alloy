@@ -8,7 +8,7 @@ public enum StartupTrace {
     public static let isEnabled: Bool = getenv("ALLOY_STARTUP_TRACE").map { String(cString: $0) == "1" } ?? false
     private static let shared = Recorder(enabled: isEnabled, now: Recorder.millisecondsSinceProcessStart) { line in
         // stderr-ok: the opt-in ALLOY_STARTUP_TRACE output, read by the benchmark harness
-        fputs(line + "\n", stderr)
+        FileHandle.standardError.write(Data((line + "\n").utf8))
     }
 
     /// Records `phase` now. Call sites pass a literal.
@@ -55,6 +55,7 @@ public enum StartupTrace {
 
         /// Wall clock minus `kp_proc.p_starttime` of this process.
         public static func millisecondsSinceProcessStart() -> Double {
+            #if canImport(Darwin)
             var info = kinfo_proc()
             var size = MemoryLayout<kinfo_proc>.stride
             var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
@@ -65,6 +66,9 @@ public enum StartupTrace {
             let startMs = Double(start.tv_sec) * 1000 + Double(start.tv_usec) / 1000
             let nowMs = Double(tv.tv_sec) * 1000 + Double(tv.tv_usec) / 1000
             return nowMs - startMs
+            #else
+            return 0   // Linux: the trace is an opt-in Mac benchmark aid; the host never enables it
+            #endif
         }
     }
 }

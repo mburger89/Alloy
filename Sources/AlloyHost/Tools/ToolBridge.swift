@@ -2,11 +2,6 @@ import AlloyCore
 import AlloyRemote
 import AlloyRPC
 import Foundation
-#if canImport(Darwin)
-import Darwin
-#else
-import Glibc
-#endif
 
 /// `alloy-host mcp --session <id>` and `alloy-host hook --session <id>`: the two commands an agent that runs on this host starts
 /// to reach Alloy's tools (its stdio MCP server, its command hooks). Each connects to the daemon's socket and says who it is with
@@ -69,7 +64,7 @@ enum ToolBridge {
             if (try? fdWriteAll(fd, Data(chunk[0 ..< n]))) == nil { return 1 }
         }
         stdinClosed.withLock { $0 = true }
-        shutdown(fd, SHUT_WR)
+        shutdown(fd, LibC.shutWR)
         // Give the daemon 2 s to close its side (the reader thread's `_exit(0)` ends the process sooner); then leave anyway.
         Thread.sleep(forTimeInterval: 2)
         return 0
@@ -81,13 +76,13 @@ enum ToolBridge {
         signal(SIGPIPE, SIG_IGN)
         let lock = NSLock()
         /// Prints `reply` and ends the process, once: a second caller waits for the exit.
-        func finish(_ reply: Data) -> Never {
+        @Sendable func finish(_ reply: Data) -> Never {
             lock.lock()
             try? fdWriteAll(STDOUT_FILENO, reply + Data([0x0A]))
             _exit(0)
         }
         let empty = Data("{}".utf8)
-        let deadline = LocalServer.Limits().hookDeadline
+        let deadline = MCPLimits.hookDeadline
         let millis = Int(deadline.components.seconds * 1000 + deadline.components.attoseconds / 1_000_000_000_000_000)
         DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(millis)) { finish(empty) }
 
@@ -99,11 +94,11 @@ enum ToolBridge {
             if n < 0 && errno == EINTR { continue }
             if n <= 0 { break }
             body.append(contentsOf: chunk[0 ..< n])
-            if body.count > LocalServer.maxBodyBytes { finish(empty) }
+            if body.count > MCPLimits.maxBodyBytes { finish(empty) }
         }
         guard let fd = connect(.hook, session: session) else { finish(empty) }
         guard (try? fdWriteAll(fd, body)) != nil else { finish(empty) }
-        shutdown(fd, SHUT_WR)
+        shutdown(fd, LibC.shutWR)
         var reply = Data()
         while true {
             let n = read(fd, &chunk, chunk.count)

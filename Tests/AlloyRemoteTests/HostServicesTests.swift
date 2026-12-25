@@ -70,6 +70,8 @@ final class TestClient: @unchecked Sendable {
     let rpc: JSONRPCConnection
     let blobs = BlobStore()
     let blobChannel: MuxChannel
+    /// The socket's reader: its thread ends before the descriptor is closed (see `close`).
+    let reader: FDReader
     private let notes = Locked<[(String, JSONValue?)]>([])
 
     /// Everything channel 1 received, as text, when the client was made with `tapWire` (for ordering assertions).
@@ -82,6 +84,7 @@ final class TestClient: @unchecked Sendable {
         let hello = Handshake(appVersion: HostPaths.version, role: .client)
         try fdWriteAll(fd, hello.line())
         let reader = FDReader(fd: fd)
+        self.reader = reader
         let reply = try #require(reader.readLine().flatMap(HandshakeReply.decode))
         let daemon = try #require(reply.handshake)
         var incoming = reader.stream()
@@ -135,7 +138,13 @@ final class TestClient: @unchecked Sendable {
     func close() async {
         await rpc.close()
         await mux.close()
-        Darwin.close(fd)
+        // The reader's contract (HostSocket.swift): wake its thread (`stop`, and `shutdown` if it is inside `read`), wait for it
+        // to leave, only then close. Closing under it left a thread parked for the rest of the run, and a `read` in progress
+        // keeps the socket open on Linux, so the daemon never saw this client go.
+        reader.stop()
+        shutdown(fd, LibC.shutRD)
+        await reader.waitUntilEnded()
+        libcClose(fd)
     }
 
     /// `HostRPC.call`: exact integers both ways, every error the host answers with as `HostRPCRemoteError`.
@@ -212,11 +221,23 @@ private func makeTree(_ dir: TempDir) throws {
 
 /// A process's `phys_footprint` and resident size, in bytes.
 private func memory(_ pid: pid_t) -> (footprint: UInt64, resident: UInt64)? {
+    #if canImport(Darwin)
     var usage = rusage_info_v4()
     let rc = withUnsafeMutablePointer(to: &usage) {
         $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V4, $0) }
     }
     return rc == 0 ? (usage.ri_phys_footprint, usage.ri_resident_size) : nil
+    #else
+    // No phys_footprint on Linux: the footprint is the resident set without `LazyFree` (pages the allocator freed with MADV_FREE,
+    // which stay in the resident set until the kernel needs them); the resident size is `Rss` itself.
+    guard let text = try? String(contentsOfFile: "/proc/\(pid)/smaps_rollup", encoding: .utf8) else { return nil }
+    func kilobytes(_ key: String) -> UInt64? {
+        text.split(separator: "\n").first { $0.hasPrefix(key + ":") }.flatMap { UInt64($0.split(separator: " ").dropFirst().first ?? "") }
+    }
+    guard let rss = kilobytes("Rss") else { return nil }
+    let lazy = kilobytes("LazyFree") ?? 0
+    return (rss > lazy ? (rss - lazy) << 10 : 0, rss << 10)
+    #endif
 }
 
 private func mode(_ url: URL) -> Int { ((try? FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int) ?? -1) & 0o7777 }
@@ -397,6 +418,9 @@ private func mode(_ url: URL) -> Int { ((try? FileManager.default.attributesOfIt
         // locate and loginPATH answer (the values depend on the machine).
         let located: R.LocateResult = try await client.call(.locate, R.LocateParams(name: "git"))
         #expect(located.path != nil)
+        #if os(Linux)
+        #expect(located.path == "/usr/bin/git")
+        #endif
         let _: R.LoginPATHResult = try await client.call(.loginPATH, R.Empty())
         await client.close()
     }
@@ -424,9 +448,13 @@ private func mode(_ url: URL) -> Int { ((try? FileManager.default.attributesOfIt
         #expect(hello.storeRoot == daemon.home.appendingPathComponent("projects").path)
         #expect(hello.version == (try HostPaths.contentVersion(ofBinaryAt: hostBinary())))
         #expect(hello.release == HostBuild.release)
-        #expect(hello.os == "macOS")
-        #expect(hello.arch == "arm64")
+        #expect(hello.os == expectedHostOS)
+        #expect(hello.arch == expectedHostArch)
+        #if os(Linux)
+        #expect(hello.agentsAvailable == true)  // agents use the server user's own logins
+        #else
         #expect(hello.agentsAvailable == false)  // not started by launchd
+        #endif
         await client.close()
     }
 
@@ -631,10 +659,35 @@ private func mode(_ url: URL) -> Int { ((try? FileManager.default.attributesOfIt
     /// below is the boundedness proof), so it is an allowance for the sanity ceiling only.
     private static let allocatorHighWaterAllowance: UInt64 = 64 << 20
 
+    /// A closed client leaves no reader thread behind: its stream was started, and the thread ends only on `stop` (or EOF while
+    /// it is reading). Ten parked threads per test class added up to dozens in a full run.
+    @Test func aClosedTestClientEndsItsReaderThread() async throws {
+        let daemon = try DaemonHandle()
+        defer { daemon.shutdown() }
+        for _ in 0 ..< 5 {
+            let client = try await daemon.connect()
+            _ = try await client.hello()
+            await client.close()
+            // Not a task group: it would wait for a reader that never ends, and the test would hang instead of failing.
+            let ended = FlagBox()
+            Task.detached { await client.reader.waitUntilEnded(); ended.set() }
+            #expect(await eventually(5) { ended.isSet }, "the client's reader thread is still running after close")
+        }
+    }
+
     @Test func pipelinedReadsAreBounded() async throws {
         let probe = TempDir("hsvc-probe")
         let probeFile = probe.file("peak")
-        let daemon = try DaemonHandle(extraEnv: [MemoryProbe.environmentKey: probeFile.path])
+        var env = [MemoryProbe.environmentKey: probeFile.path]
+        #if !canImport(Darwin)
+        // Linux's probe reads the resident set, not the bytes in use, and mimalloc (the static SDK's allocator) keeps a freed
+        // 32 MB buffer resident for 10 ms (its default purge delay) before it hands the pages back. Measured on the VM, the
+        // probe's peak above the idle footprint is 97-109 MB with the default (4 runs) and 75-81 MB with
+        // `MIMALLOC_PURGE_DELAY=0` (8 runs; freed pages go back at once), against the same 96 MB bound as macOS, which counts
+        // bytes in use. So the daemon here frees eagerly, which makes the probe read what is live.
+        env["MIMALLOC_PURGE_DELAY"] = "0"
+        #endif
+        let daemon = try DaemonHandle(extraEnv: env)
         defer { daemon.shutdown() }
         let tree = TempDir("hsvc")
         try Data(repeating: 0x42, count: 32 << 20).write(to: tree.file("big.bin"))
@@ -671,7 +724,11 @@ private func mode(_ url: URL) -> Int { ((try? FileManager.default.attributesOfIt
         client = try await daemon.connect()
         let large = try await burst(300, on: client)
         await client.close()
-        let live = UInt64(try String(contentsOf: probeFile, encoding: .utf8)) ?? .max
+        var live = UInt64(try String(contentsOf: probeFile, encoding: .utf8)) ?? .max
+        #if !canImport(Darwin)
+        // The Linux probe reports the daemon's whole footprint; what it held idle (read just before the bursts) is not the work.
+        live = live > baseline ? live - baseline : 0
+        #endif
 
         let budget: UInt64 = 64 << 20, writer: UInt64 = 16 << 20
         let growth = large.footprint > small.footprint ? large.footprint - small.footprint : 0
@@ -746,9 +803,16 @@ private func mode(_ url: URL) -> Int { ((try? FileManager.default.attributesOfIt
         let marker = daemon.fixture.versionDir.appendingPathComponent("idle")
         for _ in 0..<100 where !FileManager.default.fileExists(atPath: marker.path) { try await Task.sleep(for: .milliseconds(50)) }
         try await Task.sleep(for: .seconds(4))  // the workers retire after 2 s without work
+        #if os(Linux)
+        // The limit counts the daemon's own data; rss, file and private are only shown.
+        let memory = try ProcRollup.read(pid: daemon.pid)
+        print("alloy-host after a burst: \(memory.summary)")
+        #expect(memory.anonymousKB < 15 * 1024, "after a burst: \(memory.summary)")
+        #else
         let (rssKB, _) = try HostDaemonTests.usage(daemon.pid)
         print("alloy-host after a burst: rss \(rssKB) KB")
         #expect(rssKB < 15 * 1024)
+        #endif
     }
 
     @Test func attachWaitsForInFlightWriteAndLaterWritesAreRefused() async throws {
@@ -1343,7 +1407,12 @@ private func mode(_ url: URL) -> Int { ((try? FileManager.default.attributesOfIt
                 #expect(got.domain == expected.domain && got.code == expected.code, "\(name) \(String(describing: limit)): \(got) vs \(expected)")
             }
         }
-        #expect(await error(tree.file("nope"), limit: 5)?.code == 4)
+        #if os(Linux)
+        let noSuchFile = 260  // NSFileReadNoSuchFileError: swift-corelibs reports a missing file as the "read" flavour
+        #else
+        let noSuchFile = 4  // NSFileNoSuchFileError
+        #endif
+        #expect(await error(tree.file("nope"), limit: 5)?.code == noSuchFile)
         // A fifo nobody writes answers at once instead of waiting in `open(2)`: read fails, readForEditing is unreadable.
         let fifo = tree.file("pipe")
         #expect(mkfifo(fifo.path, 0o600) == 0)
@@ -1527,7 +1596,7 @@ private func mode(_ url: URL) -> Int { ((try? FileManager.default.attributesOfIt
 
     @Test func writerQueueIsBoundedAndSendWaits() async throws {
         var fds: [Int32] = [0, 0]
-        #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0)
+        #expect(socketpair(AF_UNIX, LibC.sockStream, 0, &fds) == 0)
         defer { close(fds[0]); close(fds[1]) }
         let writer = ConnectionWriter(fd: fds[0], capacity: 64 * 1024, onFailure: {})
         // Nobody reads fds[1], so the writer thread blocks once the socket buffer is full and the queue then fills to its cap.
@@ -1544,16 +1613,21 @@ private func mode(_ url: URL) -> Int { ((try? FileManager.default.attributesOfIt
         sender.cancel()  // a waiting send is cancellable
         await #expect(throws: CancellationError.self) { try await sender.value }
         writer.stop()
-        shutdown(fds[0], SHUT_RDWR)
+        shutdown(fds[0], LibC.shutRDWR)
         await writer.waitUntilExited()
     }
 
     @Test func writerFreesEachFrameOnceWrittenWithoutWaitingForTheQueueToDrain() async throws {
         var fds: [Int32] = [0, 0]
-        #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0)
+        #expect(socketpair(AF_UNIX, LibC.sockStream, 0, &fds) == 0)
         defer { close(fds[0]); close(fds[1]) }
-        var on: Int32 = 1  // the write that is cut off at the end must fail, not raise SIGPIPE in the test process
+        // The write that is cut off at the end must fail, not raise SIGPIPE in the test process.
+        #if canImport(Darwin)
+        var on: Int32 = 1
         setsockopt(fds[0], SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+        #else
+        signal(SIGPIPE, SIG_IGN)  // Linux has no SO_NOSIGPIPE; the daemon ignores SIGPIPE process-wide, so does this test
+        #endif
         let writer = ConnectionWriter(fd: fds[0], capacity: 4 << 20, onFailure: {})
         let size = 256 << 10
         let freed = Locked<[Int]>([])
@@ -1576,7 +1650,7 @@ private func mode(_ url: URL) -> Int { ((try? FileManager.default.attributesOfIt
         var read = 0
         var buffer = [UInt8](repeating: 0, count: 64 << 10)
         while read < 2 * size {
-            let n = Darwin.read(fds[1], &buffer, min(buffer.count, 2 * size - read))
+            let n = libcRead(fds[1], &buffer, min(buffer.count, 2 * size - read))
             if n <= 0 { break }
             read += n
         }
@@ -1584,7 +1658,7 @@ private func mode(_ url: URL) -> Int { ((try? FileManager.default.attributesOfIt
         while !freed.withLock({ $0.contains(0) }), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
         #expect(freed.withLock { $0 } == [9, 0], "a written frame is freed while the later ones are still queued")
         writer.stop()
-        shutdown(fds[0], SHUT_RDWR)
+        shutdown(fds[0], LibC.shutRDWR)
         await writer.waitUntilExited()
     }
 }
@@ -1596,4 +1670,12 @@ private final class LoopChannel: RPCByteChannel, @unchecked Sendable {
     init(incoming: AsyncStream<Data>, peer: AsyncStream<Data>.Continuation) { self.incoming = incoming; self.peer = peer }
     func send(_ data: Data) async throws { peer.yield(data) }
     func close() async { peer.finish() }
+}
+
+/// A flag a detached task sets and a test polls.
+private final class FlagBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    func set() { lock.withLock { value = true } }
+    var isSet: Bool { lock.withLock { value } }
 }

@@ -1,11 +1,6 @@
 import AlloyCore
 import AlloyRemote
 import Foundation
-#if canImport(Darwin)
-import Darwin
-#else
-import Glibc
-#endif
 
 /// The launchd user agent that keeps `alloy-host daemon` running on a macOS server.
 ///

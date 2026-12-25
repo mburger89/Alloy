@@ -515,7 +515,9 @@ private func collect(_ stream: AsyncStream<SearchBatch>) async -> (files: [Searc
     }
 
     @Test func aTakeoverIsPublishedLiveAndOnReconnect() async throws {
+        #if canImport(OSLog)
         let logStart = Date()
+        #endif
         let idA = UUID()
         let s = try await HostSubject.make(.remote, clientID: idA, name: "Mac A")
         let remote = try #require(s.remote), ssh = try #require(s.ssh)
@@ -535,6 +537,7 @@ private func collect(_ stream: AsyncStream<SearchBatch>) async -> (files: [Searc
         let reconnect = try await ssh.open(clientID: idA, name: "Mac A")
         try await remote.replace(link: reconnect)
         #expect(await eventually { owners.names == ["Mac B", "Mac B"] }, "\(owners.names)")
+        #if canImport(OSLog)  // the unified log is macOS-only
         // The refused re-attach is logged at notice, with the other Mac's name private.
         let logged = try await RemoteLoggingTests.waitForEntries(since: logStart) {
             RemoteLoggingTests.has($0, category: "remote", "project taken over by", level: .notice)
@@ -544,6 +547,7 @@ private func collect(_ stream: AsyncStream<SearchBatch>) async -> (files: [Searc
         if !taken.contains(where: { $0.composedMessage.contains("Mac B") }) {  // else private data is enabled: not observable
             #expect(taken.allSatisfy { $0.composedMessage.contains("<private>") })
         }
+        #endif
         // "Reopen here": the takeover succeeds and the watch the reconnect left stopped resumes.
         #expect(try await remote.attach(root: s.root) == "Mac B")
         var n = 0

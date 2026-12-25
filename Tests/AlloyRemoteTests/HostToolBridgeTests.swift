@@ -214,7 +214,9 @@ private let hookBody = """
             #expect(seen.count == 3)
             #expect(seen.allSatisfy { $0.params["sessionID"]?.stringValue?.lowercased() == rig.session.uuidString.lowercased() })
             #expect(seen[0].params["message"]?["method"]?.stringValue == "tools/list")
-            #expect(seen[1].params["message"]?["method"]?.stringValue == "notifications/initialized")
+            // Every line is answered by a task of its own (a slow call must not hold the lines behind it), so the two lines sent
+            // back to back reach the laptop in either order: what matters is that both do, and that the request is still answered.
+            #expect(Set(seen.dropFirst().compactMap { $0.params["message"]?["method"]?.stringValue }) == ["notifications/initialized", "tools/call"])
             // Closing stdin ends the bridge.
             let closing = ContinuousClock.now
             bridge.closeInput()
@@ -431,9 +433,9 @@ private let hookBody = """
             #expect(hook.waitExit() == 0)
             // The bridge's command line, its environment (as given and as `ps` shows it), and the daemon's.
             #expect(!rig.env.values.contains { $0.contains(token) })
-            let ps = try psOutput(["-ww", "-E", "-o", "command=", "-p", "\(bridge.pid)"])
+            let ps = try psOutput(commandAndEnvironment(of: bridge.pid))
             #expect(!ps.isEmpty && !ps.contains(token))
-            let daemonPS = try psOutput(["-ww", "-E", "-o", "command=", "-p", "\(rig.daemon.pid)"])
+            let daemonPS = try psOutput(commandAndEnvironment(of: rig.daemon.pid))
             #expect(!daemonPS.isEmpty && !daemonPS.contains(token))
             // The agent (the fake claude) too: argv and environment, as `ps` shows them and as it dumped them.
             // The fake agent writes its dump as it starts, which can land after the bridge's first answer on a busy Mac: wait for it.
@@ -441,13 +443,15 @@ private let hookBody = """
             #expect(await eventually(15) { dumpText().hasPrefix("pid=") })
             let dump = dumpText()
             let agentPID = try #require(dump.split(separator: "\n").first.flatMap { Int32($0.dropFirst("pid=".count)) })
-            let agentPS = try psOutput(["-ww", "-E", "-o", "command=", "-p", "\(agentPID)"])
+            let agentPS = try psOutput(commandAndEnvironment(of: agentPID))
             #expect(!agentPS.isEmpty && !agentPS.contains(token) && !dump.contains(token))
             #expect(!bridge.output.contains(token))
+            #if canImport(OSLog)  // the unified log is macOS-only
             // The daemon's log: opened and refused connections are logged, never the token.
             let log = try RemoteLoggingTests.logShow(pid: rig.daemon.pid)
             #expect(!log.contains(token))
             #expect(!log.contains(rig.daemon.home.path), "the home path must not be logged")
+            #endif
         }
     }
 
@@ -479,6 +483,16 @@ private let hookBody = """
 
 private extension JSONValue {
     var jsonLine: String { String(decoding: (try? JSONEncoder().encode(self)) ?? Data(), as: UTF8.self) + "\n" }
+}
+
+/// `ps` arguments that print a process's command line followed by its environment: macOS's `-E`; procps (Linux) has no `-E`, its
+/// BSD-style `e` modifier does the same.
+private func commandAndEnvironment(of pid: Int32) -> [String] {
+    #if canImport(Darwin)
+    ["-ww", "-E", "-o", "command=", "-p", "\(pid)"]
+    #else
+    ["ewwo", "command=", "-p", "\(pid)"]
+    #endif
 }
 
 private func psOutput(_ args: [String]) throws -> String {

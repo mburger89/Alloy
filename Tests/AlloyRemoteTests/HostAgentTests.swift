@@ -12,8 +12,8 @@ import Testing
 /// or `~/Library/LaunchAgents`: the daemon's home, the launch files, the project and the fake agents' scratch are temp folders.
 
 private let fakeACPPath: String = {
-    let beside = Bundle.allBundles.first { $0.bundleURL.pathExtension == "xctest" }
-        .map { $0.bundleURL.deletingLastPathComponent().appendingPathComponent("AlloyFakeACP").path }
+    let beside = TestProducts.directory
+        .map { $0.appendingPathComponent("AlloyFakeACP").path }
     if let beside, FileManager.default.isExecutableFile(atPath: beside) { return beside }
     return URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(".build/debug/AlloyFakeACP").path
 }()
@@ -442,14 +442,19 @@ private func text(_ url: URL) -> String { (try? String(contentsOf: url, encoding
             #expect(await eventually(15) { frames.end != nil })
             #expect(await eventually(5) { !FileManager.default.fileExists(atPath: world.launchDirectory(id).path) })
             frames.close()
-            // A session that is stopped removes them too.
-            let other = UUID()
-            _ = try await world.start(world.claudeBackend(other, tools: AlloyToolsRequest(mcp: true, hooks: false)), id: other)
-            #expect(FileManager.default.fileExists(atPath: world.launchDirectory(other).path))
-            let _: HostRPC.Empty = try await world.client.call(.agentStop, HostRPC.AgentSessionParams(sessionID: other))
-            #expect(await eventually(5) { !FileManager.default.fileExists(atPath: world.launchDirectory(other).path) })
         } catch { await world.shutdown(); throw error }
         await world.shutdown()
+        // A session that is stopped removes them too. Its agent must keep running until it is stopped: the one above exits at
+        // once (FAKE_CLAUDE_EXIT), and its files are then gone before the first check can see them.
+        let staying = try await World.make()
+        do {
+            let other = UUID()
+            _ = try await staying.start(staying.claudeBackend(other, tools: AlloyToolsRequest(mcp: true, hooks: false)), id: other)
+            #expect(FileManager.default.fileExists(atPath: staying.launchDirectory(other).path))
+            let _: HostRPC.Empty = try await staying.client.call(.agentStop, HostRPC.AgentSessionParams(sessionID: other))
+            #expect(await eventually(5) { !FileManager.default.fileExists(atPath: staying.launchDirectory(other).path) })
+        } catch { await staying.shutdown(); throw error }
+        await staying.shutdown()
     }
 
     /// Stop Server (`alloy-host stop`) and SIGTERM end the agents the daemon runs and take their launch files (and their token) off the disk.
@@ -946,12 +951,16 @@ private func text(_ url: URL) -> String { (try? String(contentsOf: url, encoding
     @Test func featuresOmitAgentsWithoutGUISession() async throws {
         #expect(HostInfoService.features(agentsAvailable: false) == ["pty"])
         #expect(HostInfoService.features(agentsAvailable: true) == ["pty", "agents", "whileAwayCursor"])
-        // A daemon the test started itself runs outside launchd.
+        // A daemon the test started itself runs outside launchd; a Linux server has no GUI session to need, so agents are on.
         let daemon = try DaemonHandle()
         defer { daemon.shutdown() }
         let client = try await daemon.connect(hello: false)
         let hello = try await client.hello()
+        #if os(Linux)
+        #expect(hello.agentsAvailable && hello.features.contains("agents") && hello.features.contains("pty"))
+        #else
         #expect(!hello.agentsAvailable && !hello.features.contains("agents") && hello.features.contains("pty"))
+        #endif
         await client.close()
     }
 }

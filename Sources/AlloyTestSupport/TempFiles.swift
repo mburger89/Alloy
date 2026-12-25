@@ -65,3 +65,18 @@ public final class TempDir: @unchecked Sendable {
     public func file(_ rel: String) -> URL { url.appendingPathComponent(rel) }
     deinit { TempFiles.remove(url) }
 }
+
+/// Where SwiftPM puts the products a test target depends on (`alloy-host`, `AlloyFakeACP`, ...): beside the test bundle.
+public enum TestProducts {
+    /// The directory of the running test bundle: the `.xctest` bundle on macOS; on Linux the directory of the test-runner executable.
+    public static let directory: URL? = {
+        if let bundle = Bundle.allBundles.first(where: { $0.bundleURL.pathExtension == "xctest" }) {
+            return bundle.bundleURL.deletingLastPathComponent()
+        }
+        #if os(Linux)
+        return Bundle.main.executableURL?.deletingLastPathComponent()
+        #else
+        return nil
+        #endif
+    }()
+}

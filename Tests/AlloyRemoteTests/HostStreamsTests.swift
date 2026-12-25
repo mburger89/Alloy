@@ -51,7 +51,7 @@ private final class Counter: @unchecked Sendable {
     private let searcher: UInt64 = 1
 
     /// The resolved path (`/private/var/...`), which is how the service and FSEvents name things.
-    private func real(_ root: TempDir) -> String { FSEventsSource.realPath(root.url) }
+    private func real(_ root: TempDir) -> String { FileWatchPaths.realPath(root.url) }
 
     private func touch(_ root: TempDir, _ name: String, _ text: String = "x") throws {
         try text.write(to: root.file(name), atomically: true, encoding: .utf8)
@@ -547,14 +547,22 @@ private extension TestClient {
     }
 }
 
-private func realPath(_ dir: TempDir) -> String { FSEventsSource.realPath(dir.url) }
+private func realPath(_ dir: TempDir) -> String { FileWatchPaths.realPath(dir.url) }
 
 private func cpuNanoseconds(_ pid: pid_t) -> UInt64? {
+    #if !canImport(Darwin)
+    // /proc/<pid>/stat: utime and stime (fields 14 and 15, in clock ticks) follow the ") " that ends the command name.
+    guard let stat = try? String(contentsOfFile: "/proc/\(pid)/stat", encoding: .utf8), let end = stat.lastIndex(of: ")") else { return nil }
+    let fields = stat[stat.index(after: end)...].split(separator: " ")
+    guard fields.count > 13, let user = UInt64(fields[11]), let system = UInt64(fields[12]) else { return nil }
+    return (user + system) * 1_000_000_000 / UInt64(sysconf(Int32(_SC_CLK_TCK)))
+    #else
     var usage = rusage_info_v4()
     let rc = withUnsafeMutablePointer(to: &usage) {
         $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V4, $0) }
     }
     return rc == 0 ? usage.ri_user_time + usage.ri_system_time : nil
+    #endif
 }
 
 @Suite(.serialized) struct HostStreamsDaemonTests {
@@ -668,7 +676,7 @@ private func cpuNanoseconds(_ pid: pid_t) -> UInt64? {
         #expect(await eventually { ((try? await client.watchBatches()) ?? []).contains { $0.watchID == result.watchID } })
         let batch = try #require(try await client.watchBatches().first { $0.watchID == result.watchID })
         #expect(batch.seq == 1 && batch.paths == [r.root + "/"])
-        #expect(try await client.watchBatches().allSatisfy { $0.paths != [FSEventsSource.realPath(other.url) + "/"] })  // never the occupant's root
+        #expect(try await client.watchBatches().allSatisfy { $0.paths != [FileWatchPaths.realPath(other.url) + "/"] })  // never the occupant's root
         // The fresh watch is live.
         try write(tree, "b.txt")
         #expect(await client.waitForWatchPath(r.root + "/b.txt"))

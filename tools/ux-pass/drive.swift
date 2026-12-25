@@ -42,6 +42,7 @@ struct DriveError: LocalizedError { let errorDescription: String? ; init(_ s: St
 
 func guardFront() throws {
     guard target != 0 else { throw DriveError("no target set") }
+    RunLoop.current.run(until: Date())   // the main loop never spins: without this, frontmostApplication stays stale
     let front = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1
     guard front == target else {
         throw DriveError("refused: frontmost is \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?") (\(front)), not target \(target)")

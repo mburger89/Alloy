@@ -47,7 +47,7 @@ enum ProcessRunner {
                             terminateAfter: Double, killAfter: Double, bindCancel: ProcessCancel?) async -> GitResult {
         await withCheckedContinuation { (continuation: CheckedContinuation<GitResult, Never>) in
             // host-local: the local process runner behind GitProcess.run and LocalProcesses.run; a remote host runs through host.processes
-            let process = Process()
+            let process = ManagedProcess()
             process.executableURL = executable
             process.arguments = args
             process.currentDirectoryURL = cwd
@@ -57,7 +57,9 @@ enum ProcessRunner {
             process.standardError = err
             let inPipe: Pipe? = stdin == nil ? nil : Pipe()
             process.standardInput = inPipe ?? FileHandle.nullDevice
+            #if canImport(Darwin)
             if let inPipe { _ = fcntl(inPipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) }
+            #endif   // Linux: the daemon ignores SIGPIPE process-wide and writes see EPIPE
             let run = ProcessRun(continuation)
             out.fileHandleForReading.readabilityHandler = { handle in
                 let chunk = handle.availableData
@@ -73,7 +75,7 @@ enum ProcessRunner {
             run.setOnFinish { box.release() }
             defer { bindCancel?.bind { _ = box.terminateIfRunning() } }
             testHookBeforeRun?()
-            do { try process.run() } catch {
+            do { try withDefaultSignalMask { try process.run() } } catch {
                 out.fileHandleForReading.readabilityHandler = nil
                 err.fileHandleForReading.readabilityHandler = nil
                 try? inPipe?.fileHandleForWriting.close()
@@ -172,13 +174,13 @@ private final class ProcessRun: @unchecked Sendable {
 /// run finishes. `@unchecked Sendable`: every field is read and written under `lock`.
 private final class ProcessBox: @unchecked Sendable {
     private let lock = NSLock()
-    private var process: Process?
+    private var process: ManagedProcess?
     private var run: ProcessRun?
     private var out: Pipe?
     private var err: Pipe?
     private var timers: [DispatchWorkItem] = []
     private var released = false
-    init(_ p: Process, _ r: ProcessRun, _ out: Pipe, _ err: Pipe) { process = p; run = r; self.out = out; self.err = err }
+    init(_ p: ManagedProcess, _ r: ProcessRun, _ out: Pipe, _ err: Pipe) { process = p; run = r; self.out = out; self.err = err }
     func setTimers(_ a: DispatchWorkItem, _ b: DispatchWorkItem) {
         let already = lock.withLock { () -> Bool in
             if released { return true }
@@ -187,9 +189,9 @@ private final class ProcessBox: @unchecked Sendable {
         }
         if already { a.cancel(); b.cancel() }
     }
-    private func current() -> (Process?, ProcessRun?) { lock.withLock { (process, run) } }
+    private func current() -> (ManagedProcess?, ProcessRun?) { lock.withLock { (process, run) } }
     func release() {
-        let (p, o, e, t) = lock.withLock { () -> (Process?, Pipe?, Pipe?, [DispatchWorkItem]) in
+        let (p, o, e, t) = lock.withLock { () -> (ManagedProcess?, Pipe?, Pipe?, [DispatchWorkItem]) in
             defer { process = nil; run = nil; out = nil; err = nil; timers = []; released = true }
             return (process, out, err, timers)
         }

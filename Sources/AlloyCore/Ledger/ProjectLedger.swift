@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 
 public struct ChangedFile: Equatable, Sendable {
@@ -216,8 +215,7 @@ public struct ProjectLedger: Codable, Sendable, Equatable {
 
     /// `<appSupport>/Alloy/Projects/<first 16 hex of sha256(root path)>/ledger.json`
     public static func storeURL(projectRoot: URL, appSupport: URL) -> URL {
-        let digest = SHA256.hash(data: Data(projectRoot.path.utf8))
-        let hex = digest.map { String(format: "%02x", $0) }.joined().prefix(16)
+        let hex = SHA256Digest.hex(Data(projectRoot.path.utf8)).prefix(16)
         // host-local: the ledger copy lives in this Mac's app-support folder
         return appSupport.appendingPathComponent("Alloy/Projects/\(hex)/ledger.json")
     }
@@ -230,8 +228,7 @@ public struct ProjectLedger: Codable, Sendable, Equatable {
         guard case .remote(let alias) = host else {
             return storeURL(projectRoot: projectRoot, appSupport: appSupport).deletingLastPathComponent()
         }
-        let digest = SHA256.hash(data: Data("remote:\(alias)\n\(projectRoot.path)".utf8))
-        let hex = digest.map { String(format: "%02x", $0) }.joined().prefix(16)
+        let hex = SHA256Digest.hex(Data("remote:\(alias)\n\(projectRoot.path)".utf8)).prefix(16)
         // host-local: app-local state lives in this Mac's app-support folder, whichever host the project is on
         return appSupport.appendingPathComponent("Alloy/Projects/\(hex)", isDirectory: true)
     }

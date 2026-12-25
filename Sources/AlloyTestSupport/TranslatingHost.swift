@@ -25,7 +25,7 @@ public final class TranslatingHost: ProjectHost, Sendable {
             back.append((p.real, p.virtual))
             // The store folder may not exist yet, so resolve its parent and append the name.
             let url = URL(fileURLWithPath: p.real)
-            let resolved = URL(fileURLWithPath: FSEventsSource.realPath(url.deletingLastPathComponent()))
+            let resolved = URL(fileURLWithPath: FileWatchPaths.realPath(url.deletingLastPathComponent()))
                 .appendingPathComponent(url.lastPathComponent).path
             if resolved != p.real { back.append((resolved, p.virtual)) }
         }

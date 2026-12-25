@@ -4,8 +4,8 @@ import Foundation
 /// The scriptable fake plugin (`AlloyFakePlugin`), which the test targets depend on so that SwiftPM always builds it next
 /// to the test bundle. A missing binary is a build error, never a skipped suite.
 public let fakePluginPath: String = {
-    let beside = Bundle.allBundles.first { $0.bundleURL.pathExtension == "xctest" }
-        .map { $0.bundleURL.deletingLastPathComponent().appendingPathComponent("AlloyFakePlugin").path }
+    let beside = TestProducts.directory
+        .map { $0.appendingPathComponent("AlloyFakePlugin").path }
     if let beside, FileManager.default.isExecutableFile(atPath: beside) { return beside }
     let root = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()

@@ -54,6 +54,9 @@ public final class LauncherModel {
     var makeTerminal: @MainActor (Workspace) -> TerminalPanelStore = TerminalPanelStore.forWindow
     private var currentObservers: [@MainActor (OpenRepo?) -> Void] = []
 
+    /// What holds the keyboard in this window (`Workspace.focusedElement`); set by `installWindowShutdown`, which has the window.
+    @ObservationIgnored var focusedElement: (@MainActor () -> AnyHashable?)?
+
     public init(workspace: Workspace? = nil) {
         if let workspace {
             let repo = makeRepo(workspace, isLive: true)
@@ -70,7 +73,7 @@ public final class LauncherModel {
             previous?(s)
             guard let self, let workspace else { return }
             for repo in repos where repo.workspace !== workspace && repo.workspace.settings != s {
-                try? repo.workspace.updateSettings(s, persist: false)
+                try? repo.workspace.adoptSavedSettings(s)
             }
         }
     }
@@ -88,6 +91,7 @@ public final class LauncherModel {
     private func makeRepo(_ workspace: Workspace, isLive: Bool) -> OpenRepo {
         shareSettings(of: workspace)
         saveWhenScratchFolderIsCreated(workspace)
+        workspace.focusedElement = { [weak self] in self?.focusedElement?() }
         return OpenRepo(workspace: workspace, isLive: isLive,
                  makeTerminal: { [weak self] in (self?.makeTerminal ?? TerminalPanelStore.forWindow)($0) })
     }
@@ -770,6 +774,7 @@ public struct UnsavedPrompt: Equatable, Sendable {
 /// no window left, quits.
 @MainActor
 public func installWindowShutdown(on window: Window, model: LauncherModel, settings: SettingsWindowController? = nil) {
+    model.focusedElement = { [weak window] in window?.focusedElement }
     window.onCloseRequest = { [weak window] in
         model.shutdownRequested {
             if $0 { settings?.close() }

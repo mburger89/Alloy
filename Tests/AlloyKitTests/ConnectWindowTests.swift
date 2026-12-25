@@ -1,5 +1,6 @@
 import AlloyCore
 @testable import AlloyKit
+import AlloyRemote
 import AlloyTestSupport
 import Foundation
 import MetalUI
@@ -149,7 +150,7 @@ final class FakeRemoteBrowsing: RemoteBrowsing {
 
     @Test func everyFailureHasASentenceAndOnlyHostKeyHasTheTerminalButton() async throws {
         let failures: [ConnectFailure] = [.auth, .hostKey(fingerprint: "SHA256:x"), .unreachable("timed out"), .notInstalled,
-                                          .unsupported("Linux x86_64"), .versionMismatch("v1 vs v2"), .other("boom")]
+                                          .unsupported("Linux x86_64"), .noServerProgram("Linux aarch64"), .versionMismatch("v1 vs v2"), .other("boom")]
         for failure in failures {
             let h = try harness()
             h.fake.failure = failure
@@ -164,6 +165,9 @@ final class FakeRemoteBrowsing: RemoteBrowsing {
         }
         #expect(ConnectFailure.auth.message(alias: "m").contains("README"))
         #expect(ConnectFailure.unsupported("Linux x86_64").message(alias: "m") == "This server isn't supported yet (Linux x86_64).")
+        #expect(ConnectFailure.noServerProgram("Linux x86_64").message(alias: "m")
+                == "This copy of Alloy has no server program for Linux x86_64. Install the full Alloy download, then try again.")
+        #expect(ConnectFailure(SSHError.noServerProgram("macOS arm64")) == .noServerProgram("macOS arm64"))
     }
 
     @Test func aStaleAnswerAfterBackIsIgnored() async throws {

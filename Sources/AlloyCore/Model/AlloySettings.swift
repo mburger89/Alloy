@@ -64,6 +64,10 @@ public struct AlloySettings: Codable, Equatable, Sendable {
     /// secret: it only tells this Mac's connections apart from another Mac's.
     public var remoteClientID: UUID?
 
+    /// Servers (the ssh host name the window was opened with) where the user chose "Not now" on the offer to keep sessions running
+    /// after logout (`loginctl enable-linger`). The offer does not come back for them.
+    public var lingerDeclinedHosts: [String]
+
     /// Sessions share notes about files through Alloy's local MCP server.
     public var shareKnowledge: Bool
 
@@ -149,7 +153,8 @@ public struct AlloySettings: Codable, Equatable, Sendable {
                 formatters: [String: String] = [:], git: GitSettings = GitSettings(),
                 agents: [AgentDefinition] = [], defaultAgentID: String? = nil,
                 plugins: [String: PluginSetting] = [:], ownEditTint: OwnEditTint = OwnEditTint(),
-                recentProjects: [RecentProject] = [], remoteClientID: UUID? = nil) {
+                recentProjects: [RecentProject] = [], remoteClientID: UUID? = nil, lingerDeclinedHosts: [String] = []) {
+        self.lingerDeclinedHosts = lingerDeclinedHosts
         self.recentProjects = recentProjects
         self.remoteClientID = remoteClientID
         self.ownEditTint = ownEditTint
@@ -181,7 +186,7 @@ public struct AlloySettings: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case claudePath, lastProjectPath, openProjects, shareKnowledge, shareAcrossProjects, askBeforeSharedNotes, followEdits, paletteShowsDisabled, themeMode, theme, lightTheme, darkTheme, languageServers, appearance, glass, backgroundImages, keybindings, searchMaxResults, searchExcludes, terminal, formatters, git, agents, defaultAgentID, plugins, ownEditTint, recentProjects, remoteClientID
+        case claudePath, lastProjectPath, openProjects, shareKnowledge, shareAcrossProjects, askBeforeSharedNotes, followEdits, paletteShowsDisabled, themeMode, theme, lightTheme, darkTheme, languageServers, appearance, glass, backgroundImages, keybindings, searchMaxResults, searchExcludes, terminal, formatters, git, agents, defaultAgentID, plugins, ownEditTint, recentProjects, remoteClientID, lingerDeclinedHosts
     }
 
     /// Every key is optional, so a file written by an older Alloy still loads with its values intact.
@@ -222,6 +227,7 @@ public struct AlloySettings: Codable, Equatable, Sendable {
         let lossyRecents = (try? c.decodeIfPresent([LossyRecent].self, forKey: .recentProjects)) ?? nil
         recentProjects = Array((lossyRecents ?? []).compactMap(\.value).prefix(Self.maxRecentProjects))
         remoteClientID = (try? c.decodeIfPresent(UUID.self, forKey: .remoteClientID)) ?? nil
+        lingerDeclinedHosts = (try? c.decodeIfPresent([String].self, forKey: .lingerDeclinedHosts)) ?? []
         let lossyPlugins = (try? c.decodeIfPresent([String: LossyPlugin].self, forKey: .plugins)) ?? nil
         plugins = (lossyPlugins ?? [:]).compactMapValues(\.value)
     }

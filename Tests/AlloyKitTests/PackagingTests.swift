@@ -8,6 +8,37 @@ import Testing
     private static let root = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 
+    /// A stand-in for `scripts/build-linux-host.sh` in a fixture's repo: logs its arguments to `linux-build.log` in `tmp` and writes a
+    /// small fake program for each architecture it is given to `build/linux/<arch>/alloy-host`. `FAKE_LINUX_BUILD_FAIL=1` makes it fail.
+    private static func installFakeLinuxBuild(in repo: URL, tmp: URL) throws {
+        let script = repo.appendingPathComponent("scripts/build-linux-host.sh")
+        try """
+            #!/bin/sh
+            echo "$*" >> '\(tmp.appendingPathComponent("linux-build.log").path)'
+            [ "${FAKE_LINUX_BUILD_FAIL:-}" = 1 ] && { echo 'fake linux build: failing' >&2; exit 1; }
+            for arch in "$@"; do
+              mkdir -p "build/linux/$arch"
+              printf '\\177ELF fake %s\\n' "$arch" > "build/linux/$arch/alloy-host"
+            done
+            """.appending("\n").write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+    }
+
+    private static func linuxBuildArguments(_ tmp: URL) -> [String] {
+        ((try? String(contentsOf: tmp.appendingPathComponent("linux-build.log"), encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+    }
+
+    private static func gunzipped(_ url: URL) throws -> Data {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/gzip")
+        p.arguments = ["-dc", url.path]
+        let out = Pipe(); p.standardOutput = out
+        try p.run()
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return data
+    }
+
     private func plist(_ url: URL) throws -> [String: Any] {
         let data = try Data(contentsOf: url)
         return try #require(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
@@ -49,6 +80,7 @@ import Testing
         try fm.copyItem(at: URL(fileURLWithPath: "/bin/echo"), to: bin.appendingPathComponent("Alloy"))
         try fm.copyItem(at: URL(fileURLWithPath: "/bin/echo"), to: bin.appendingPathComponent("alloy-host"))
         try fm.copyItem(at: URL(fileURLWithPath: "/bin/echo"), to: bin.appendingPathComponent("alloy-cli"))
+        try Self.installFakeLinuxBuild(in: repo, tmp: tmp)
         let stubs = tmp.appendingPathComponent("stubs")
         try fm.createDirectory(at: stubs, withIntermediateDirectories: true)
         let stub = stubs.appendingPathComponent("swift")
@@ -79,6 +111,17 @@ import Testing
         #expect(info["CFBundleVersion"] as? String == "7")
         #expect(info["CFBundleIdentifier"] as? String == "com.unicornlabs.Alloy")
         #expect(fm.isExecutableFile(atPath: app.appendingPathComponent("Contents/Helpers/alloy-host").path))
+
+        // Both Linux server programs were built (one call, both architectures) and ship gzip-compressed as resources: no raw ELF.
+        #expect(Self.linuxBuildArguments(tmp) == ["aarch64 x86_64"])
+        for arch in ["aarch64", "x86_64"] {
+            let dir = app.appendingPathComponent("Contents/Resources/linux/\(arch)")
+            let gz = dir.appendingPathComponent("alloy-host.gz")
+            #expect(try Self.gunzipped(gz) == Data("\u{7f}ELF fake \(arch)\n".utf8), "\(arch)")
+            #expect(try fm.contentsOfDirectory(atPath: dir.path) == ["alloy-host.gz"], "\(arch): no raw program beside it")
+            // gzip -9n: flags 0 (no name), modification time 0, so the same bytes give the same file.
+            #expect(try Data(contentsOf: gz).prefix(8) == Data([0x1f, 0x8b, 0x08, 0x00, 0, 0, 0, 0]), "\(arch)")
+        }
 
         let verify = Process()
         verify.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
@@ -134,6 +177,7 @@ import Testing
                 try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: f.path)
             }
 
+            try PackagingTests.installFakeLinuxBuild(in: repo, tmp: tmp)
             stubs = tmp.appendingPathComponent("stubs")
             log = tmp.appendingPathComponent("codesign.log")
             try fm.createDirectory(at: stubs, withIntermediateDirectories: true)
@@ -202,6 +246,9 @@ import Testing
         let calls = try String(contentsOf: log, encoding: .utf8).split(separator: "\n").map(String.init)
         let signs = calls.filter { $0.contains("--sign") }
         #expect(signs.count == 8, "\(signs)")
+        #expect(!signs.contains { $0.contains("linux") }, "the Linux programs are resources, not code to sign: \(signs)")
+        #expect(Self.linuxBuildArguments(fx.tmp) == ["aarch64 x86_64"])
+        #expect(fx.fm.fileExists(atPath: repo.appendingPathComponent("build/Alloy.app/Contents/Resources/linux/x86_64/alloy-host.gz").path))
         #expect(signs.first?.hasSuffix("Contents/Helpers/alloy-host") == true, "the daemon is signed first, before the app seals it: \(signs)")
         #expect(signs[1].hasSuffix("Contents/Helpers/alloy"), "the alloy command is signed second: \(signs)")
         #expect(signs.filter { $0.hasSuffix("Updater.app") }.count == 1, "symlinked .app is signed once, by its real path: \(signs)")
@@ -256,15 +303,16 @@ import Testing
             try fm.copyItem(at: URL(fileURLWithPath: "/bin/echo"), to: bin.appendingPathComponent("alloy-host"))
             try fm.copyItem(at: URL(fileURLWithPath: "/bin/echo"), to: bin.appendingPathComponent("alloy-cli"))
             if withSparkle { try fm.copyItem(at: PackagingTests.sparkleFramework!, to: bin.appendingPathComponent("Sparkle.framework")) }
+            try PackagingTests.installFakeLinuxBuild(in: repo, tmp: tmp)
             try fm.createDirectory(at: stubs, withIntermediateDirectories: true)
             let stub = stubs.appendingPathComponent("swift")
             try "#!/bin/sh\ncase \"$*\" in *--show-bin-path*) echo '\(bin.path)';; esac\n".write(to: stub, atomically: true, encoding: .utf8)
             try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stub.path)
         }
-        func run(env extra: [String: String?]) throws -> (status: Int32, output: String) {
+        func run(env extra: [String: String?], flags: [String] = []) throws -> (status: Int32, output: String) {
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/bin/sh")
-            p.arguments = ["scripts/bundle-macos.sh", "--version", "0.2.3", "--build", "7"]
+            p.arguments = ["scripts/bundle-macos.sh", "--version", "0.2.3", "--build", "7"] + flags
             p.currentDirectoryURL = repo
             var env = ProcessInfo.processInfo.environment
             env["PATH"] = stubs.path + ":" + (env["PATH"] ?? "/usr/bin:/bin")
@@ -294,6 +342,44 @@ import Testing
         #expect(info["SUPublicEDKey"] == nil, "invalid placeholder key must not ship")
         #expect(info["AlloyReleaseBuild"] == nil, "ad hoc builds are not release builds")
         #expect(info["SUFeedURL"] != nil)
+    }
+
+    @Test func noLinuxSkipsTheLinuxProgramsForAQuickBundle() throws {
+        let fx = try BundleFixture(withSparkle: false)
+        defer { try? fx.fm.removeItem(at: fx.tmp) }
+        let r = try fx.run(env: [:], flags: ["--no-linux"])
+        #expect(r.status == 0, "\(r.output)")
+        #expect(Self.linuxBuildArguments(fx.tmp).isEmpty, "the Linux build did not run")
+        #expect(!fx.fm.fileExists(atPath: fx.repo.appendingPathComponent("build/Alloy.app/Contents/Resources/linux").path))
+        #expect(fx.fm.isExecutableFile(atPath: fx.repo.appendingPathComponent("build/Alloy.app/Contents/Helpers/alloy-host").path))
+    }
+
+    @Test func aFailedLinuxBuildFailsTheBundle() throws {
+        let fx = try BundleFixture(withSparkle: false)
+        defer { try? fx.fm.removeItem(at: fx.tmp) }
+        let r = try fx.run(env: ["FAKE_LINUX_BUILD_FAIL": "1"])
+        #expect(r.status != 0, "\(r.output)")
+        #expect(r.output.contains("fake linux build: failing"), "\(r.output)")
+    }
+
+    @Test func theLinuxProgramsAreTheSameBytesEveryTime() throws {
+        let fx = try BundleFixture(withSparkle: false)
+        defer { try? fx.fm.removeItem(at: fx.tmp) }
+        func compressed() throws -> [Data] {
+            let r = try fx.run(env: [:])
+            #expect(r.status == 0, "\(r.output)")
+            return try ["aarch64", "x86_64"].map {
+                try Data(contentsOf: fx.repo.appendingPathComponent("build/Alloy.app/Contents/Resources/linux/\($0)/alloy-host.gz"))
+            }
+        }
+        let first = try compressed()
+        Thread.sleep(forTimeInterval: 1.1)  // a stored modification time would differ now
+        #expect(try compressed() == first)
+    }
+
+    @Test func theBundlerDocumentsNoLinux() throws {
+        let script = try String(contentsOf: Self.root.appendingPathComponent("scripts/bundle-macos.sh"), encoding: .utf8)
+        #expect(script.contains("--no-linux"))
     }
 
     @Test func releaseBundleRequiresPublicKey() throws {

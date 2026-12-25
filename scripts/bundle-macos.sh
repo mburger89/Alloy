@@ -4,9 +4,16 @@
 # Packaging/icon-1024.png exists, any Contents/Frameworks/*.framework signed
 # inside-out. The steps are MetalUI's docs/packaging.md.
 #
-# Usage: scripts/bundle-macos.sh [--version X.Y.Z] [--build N]
-#   --version  CFBundleShortVersionString (default: the value in Info.plist)
-#   --build    CFBundleVersion, a monotonically increasing integer
+# Linux servers: the app installs alloy-host on Linux servers too. scripts/build-linux-host.sh builds the static aarch64 and
+# x86_64 programs, and each is shipped gzip-compressed (gzip -9n, so the same bytes give the same file) as
+# Contents/Resources/linux/<arch>/alloy-host.gz. They are resources, not code: never signed, never run on this Mac, and no raw
+# ELF file is in the bundle. The server version is the hash of the uncompressed program (what the app computes at run time).
+#
+# Usage: scripts/bundle-macos.sh [--version X.Y.Z] [--build N] [--no-linux]
+#   --version   CFBundleShortVersionString (default: the value in Info.plist)
+#   --build     CFBundleVersion, a monotonically increasing integer
+#   --no-linux  skip the Linux server programs (for a quick local bundle; such an app cannot install on a Linux server).
+#               Releases never pass it.
 #
 # Signing: with ALLOY_SIGN_IDENTITY set (CODESIGN_IDENTITY is accepted as a
 # fallback) the app is signed with the hardened runtime, a secure timestamp and
@@ -22,11 +29,13 @@ cd "$(dirname "$0")/.."
 
 VERSION=""
 BUILD=""
+LINUX=1
 while [ $# -gt 0 ]; do
     case "$1" in
         --version) [ $# -ge 2 ] || { echo "error: --version needs a value" >&2; exit 2; }; VERSION=$2; shift 2 ;;
         --build) [ $# -ge 2 ] || { echo "error: --build needs a value" >&2; exit 2; }; BUILD=$2; shift 2 ;;
-        *) echo "usage: $0 [--version X.Y.Z] [--build N]" >&2; exit 2 ;;
+        --no-linux) LINUX=0; shift ;;
+        *) echo "usage: $0 [--version X.Y.Z] [--build N] [--no-linux]" >&2; exit 2 ;;
     esac
 done
 if [ -n "$VERSION" ]; then
@@ -58,6 +67,15 @@ cp "$BIN/alloy-host" "$APP/Contents/Helpers/"
 # Helpers is not MacOS, so the lowercase name does not clash with the app's Alloy executable.
 swift build -c release --arch arm64 --product alloy-cli
 cp "$BIN/alloy-cli" "$APP/Contents/Helpers/alloy"
+# The Linux server programs, compressed, as resources (see the header).
+if [ "$LINUX" = 1 ]; then
+    scripts/build-linux-host.sh aarch64 x86_64
+    for arch in aarch64 x86_64; do
+        [ -f "build/linux/$arch/alloy-host" ] || { echo "bundle-macos: build/linux/$arch/alloy-host was not built" >&2; exit 1; }
+        mkdir -p "$APP/Contents/Resources/linux/$arch"
+        gzip -9n -c "build/linux/$arch/alloy-host" > "$APP/Contents/Resources/linux/$arch/alloy-host.gz"
+    done
+fi
 
 # The linker leaves absolute build-machine paths (the Xcode toolchain, the build directory) as LC_RPATH entries.
 # They are useless in a shipped app and leak local paths, so they are deleted; @executable_path and @loader_path

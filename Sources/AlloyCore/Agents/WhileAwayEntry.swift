@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 
 /// One file write an agent made on the server while no Mac was attached (its `HostACPFiles` served it from the server's disk).
@@ -32,7 +31,7 @@ public struct WhileAwayEntry: Codable, Sendable, Equatable {
 
     /// The lowercase hex SHA-256 of `text`'s UTF-8.
     public static func hash(_ text: String) -> String {
-        SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+        SHA256Digest.hex(Data(text.utf8))
     }
 
     /// The same entry without its texts (what a log past its cap keeps).

@@ -212,7 +212,7 @@ public struct AppearanceStyleFile: Equatable, Sendable {
 
     init(json dict: [String: Any]) {
         func number(_ key: String) -> Double? {
-            guard let n = dict[key] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }
+            guard let n = dict[key] as? NSNumber, !JSONValue.isBoolean(n) else { return nil }
             return n.doubleValue
         }
         gutter = number("gutter")
@@ -221,7 +221,7 @@ public struct AppearanceStyleFile: Equatable, Sendable {
         controlOpacity = number("controlOpacity")
         controlBlur = (dict["controlBlur"] as? String).flatMap { ControlBlur(rawValue: $0) }
         func flag(_ key: String) -> Bool? {
-            guard let n = dict[key] as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else { return nil }
+            guard let n = dict[key] as? NSNumber, JSONValue.isBoolean(n) else { return nil }
             return n.boolValue
         }
         pillButtons = flag("pillButtons")

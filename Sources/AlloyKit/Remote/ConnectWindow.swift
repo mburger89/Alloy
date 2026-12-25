@@ -11,6 +11,8 @@ public enum ConnectFailure: Error, Equatable, Sendable {
     case unreachable(String)
     case notInstalled
     case unsupported(String)
+    /// This copy of Alloy ships no server program for the server's platform ("Linux x86_64").
+    case noServerProgram(String)
     case versionMismatch(String)
     case other(String)
 
@@ -30,6 +32,8 @@ public enum ConnectFailure: Error, Equatable, Sendable {
             return "Alloy isn't installed on \(alias) yet."
         case .unsupported(let uname):
             return "This server isn't supported yet (\(uname))."
+        case .noServerProgram(let platform):
+            return "This copy of Alloy has no server program for \(platform). Install the full Alloy download, then try again."
         case .versionMismatch(let detail):
             return "Alloy on \(alias) is a different version (\(detail)). Update both."
         case .other(let detail):

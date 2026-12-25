@@ -1,3 +1,4 @@
+#if canImport(OSLog)  // macOS only: reads the unified log (OSLogStore, `log show`)
 import AlloyCore
 @testable import AlloyHost
 @testable import AlloyRemote
@@ -164,3 +165,4 @@ import Testing
 
 /// `RemoteConnectionTests.Rig` under a name of its own, so this suite does not depend on that suite's nesting.
 typealias ConnectionRig = RemoteConnectionTests.Rig
+#endif

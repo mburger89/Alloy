@@ -68,6 +68,7 @@ private func samples(_ method: HostRPC.Method) -> (params: any Encodable, result
     case .agentWhileAwayClear: return (R.WhileAwayClearParams(root: "/p", through: 3), R.Empty())
     case .hostSessions: return (R.Empty(), R.SessionsResult(count: 2))
     case .hostStopSessions: return (R.Empty(), R.StopSessionsResult(stopped: 2))
+    case .hostEnableLinger: return (R.Empty(), R.Empty())
     case .ptyStart: return (R.PtyStartParams(root: "/p", paneID: UUID(), executable: "/bin/sh", argv: ["-sh"], cwd: "/p",
                                              envOverrides: ["TERM": "xterm-256color"], cols: 80, rows: 24, scrollbackLines: 10_000),
                             R.PtyStartResult(streamID: UUID(), epoch: 9, processID: 123))

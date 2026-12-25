@@ -4,7 +4,7 @@ import Foundation
 /// so the app asks a running daemon to upgrade only when this is semver-greater than the daemon's `HelloResult.release`.
 /// `scripts/release-macos.sh` refuses to build a release whose version differs from this.
 public enum HostBuild {
-    public static let release = "0.2.1"
+    public static let release = "0.3.0"
 
     /// `a` is semver-greater than `b` (dotted integers; anything unparseable is never newer).
     public static func isNewer(_ a: String, than b: String) -> Bool {

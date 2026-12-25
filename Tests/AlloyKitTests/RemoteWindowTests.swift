@@ -282,7 +282,7 @@ final class RemoteWindowRig {
     /// (adopt, then restore), so the store learns of the restore through `onUIStateRestored`; `windowless` builds neither a store
     /// nor a window (a test makes its own store on the restored workspace).
     func open(make: ((RemoteHost) -> Workspace)? = nil, liveTerminal: Bool = false, storeFirst: Bool = false,
-              windowless: Bool = false) async throws {
+              windowless: Bool = false, terminalSpawner: (any PtySpawner)? = nil) async throws {
         let outcome = await remote.open { host in make?(host) ?? self.makeWorkspace(host) }
         guard case .opened(let ws) = outcome else { Issue.record("not opened: \(outcome)"); throw CancellationError() }
         openWorkspace = ws
@@ -293,12 +293,13 @@ final class RemoteWindowRig {
         let early = storeFirst ? TerminalPanelStore.forWindow(workspace: ws) : nil
         await ws.restore()
         if windowless { return }
-        let store = early ?? (liveTerminal ? nil : TerminalPanelStore(workspace: ws, spawner: spawner))
+        let store = early ?? (liveTerminal ? nil : TerminalPanelStore(workspace: ws, spawner: terminalSpawner ?? spawner))
         let center = center
         openWindow = try TestWindow(size: Size(width: Pixels(1200), height: Pixels(800))) {
             rootView(workspace: ws, themes: nil, center: center, terminal: store)
         }
-        window.installAlloyMenu(ws, center: center)
+        window.installAlloyMenu(model: launcher, center: center)
+        installWindowShutdown(on: window.window, model: launcher)
         tick()
     }
 

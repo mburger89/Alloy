@@ -132,7 +132,7 @@ actor WatchService {
     }
 
     static func fsEvents(grace: Duration, ringCap: Int = WatchService.defaultRingCap) -> WatchService {
-        WatchService(grace: grace, ringCap: ringCap) { FSEventsSource(root: $0).changes() }
+        WatchService(grace: grace, ringCap: ringCap) { FileChangeSources.make(root: $0).changes() }
     }
 
     // Test observation.
@@ -248,7 +248,7 @@ actor WatchService {
 
     /// A new watch on `root` owned by the caller, always queueing one rescan batch (seq 1) when `rescan` is set.
     private func attach(root rawRoot: String, client: UUID, token: UInt64, notify: @escaping HostNotify, rescan: Bool, ready: Bool) -> Watch {
-        let root = FSEventsSource.realPath(URL(fileURLWithPath: rawRoot))
+        let root = FileWatchPaths.realPath(URL(fileURLWithPath: rawRoot))
         nextWatchID += 1
         let watch = Watch(id: nextWatchID, epoch: UInt64.random(in: 0 ..< (1 << 53)), root: root, ringCap: ringCap, pendingByteCap: pendingByteCap)  // exact via JSON doubles
         watch.owner = Subscription(client: client, token: token, notify: notify, ready: ready)

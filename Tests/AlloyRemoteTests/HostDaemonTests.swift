@@ -5,9 +5,28 @@ import AlloyTestSupport
 import Foundation
 import Testing
 
+/// What `host.hello` reports as `os` and `arch` for the machine the tests run on.
+let expectedHostOS: String = {
+    #if os(Linux)
+    "Linux"
+    #else
+    "macOS"
+    #endif
+}()
+let expectedHostArch: String = {
+    var info = utsname()
+    uname(&info)
+    let machine = withUnsafeBytes(of: &info.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+    return machine
+}()
+
+/// `close`/`read` of the C library, for call sites inside types that have members of those names.
+func libcClose(_ fd: Int32) { _ = close(fd) }
+func libcRead(_ fd: Int32, _ buffer: UnsafeMutableRawPointer, _ count: Int) -> Int { read(fd, buffer, count) }
+
 func hostBinary() -> URL {
-    let beside = Bundle.allBundles.first { $0.bundleURL.pathExtension == "xctest" }
-        .map { $0.bundleURL.deletingLastPathComponent().appendingPathComponent("alloy-host") }
+    let beside = TestProducts.directory
+        .map { $0.appendingPathComponent("alloy-host") }
     if let beside, FileManager.default.isExecutableFile(atPath: beside.path) { return beside }
     return URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(".build/debug/alloy-host")
 }
@@ -311,8 +330,12 @@ final class Bridge: @unchecked Sendable {
 
     /// Open descriptors of a process (any pid we are allowed to inspect).
     static func openFDCount(_ pid: pid_t) -> Int {
+        #if canImport(Darwin)
         let bytes = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
         return bytes <= 0 ? -1 : Int(bytes) / MemoryLayout<proc_fdinfo>.size
+        #else
+        return (try? FileManager.default.contentsOfDirectory(atPath: "/proc/\(pid)/fd").count).map { $0 } ?? -1
+        #endif
     }
 
     @Test func handshakeRejectsOtherMajor() async throws {
@@ -345,15 +368,26 @@ final class Bridge: @unchecked Sendable {
         try await Task.sleep(for: .seconds(2))
         let (rssKB2, cpu1) = try Self.usage(pid)
         print("alloy-host idle: rss \(rssKB) KB / \(rssKB2) KB, cpu over 2 s: \((cpu1 - cpu0) * 10) ms")
+        #if os(Linux)
+        // The limit counts the daemon's own data; rss, file and private are only shown.
+        let memory = try ProcRollup.read(pid: pid)
+        print("alloy-host idle: \(memory.summary)")
+        #expect(memory.anonymousKB < 15 * 1024, "idle: \(memory.summary)")
+        #else
         #expect(rssKB2 < 15 * 1024)
+        #endif
         #expect(cpu1 == cpu0)
     }
 
     /// Threads of a process (any pid we are allowed to inspect); -1 when it cannot be read.
     static func threadCount(_ pid: pid_t) -> Int {
+        #if canImport(Darwin)
         var info = proc_taskinfo()
         let size = Int32(MemoryLayout<proc_taskinfo>.size)
         return proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &info, size) == size ? Int(info.pti_threadnum) : -1
+        #else
+        return (try? FileManager.default.contentsOfDirectory(atPath: "/proc/\(pid)/task").count) ?? -1
+        #endif
     }
 
     /// Resident KB and cumulative CPU time (ns) of a process.

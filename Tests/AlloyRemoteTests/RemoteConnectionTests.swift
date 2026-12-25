@@ -293,6 +293,22 @@ final class FakeNetwork: NetworkEvents, @unchecked Sendable {
         #expect(await rig.until { rig.connection.state == .connected })
     }
 
+    @Test func aServerWithNoProgramForItFailsOnceAndDoesNotRetry() async throws {
+        let ssh = try SSHFixture()
+        defer { ssh.shutdown() }
+        ssh.set("FAKE_SSH_UNAME", "Linux x86_64")
+        let clock = ManualClock(), network = FakeNetwork()
+        let connection = RemoteConnection(
+            target: try SSHTarget("fake-\(UUID().uuidString.prefix(8))"), binaries: { $0 == .macOSArm64 ? ssh.binary : nil }, clientID: UUID(),
+            clientName: "Test Mac", clock: clock, network: network, environment: { ssh.environment }, commandTimeout: .seconds(30),
+            probeTimeout: .milliseconds(500))
+        await connection.start()
+        defer { Task { await connection.stop() } }
+        guard case .failed(.noServerProgram("Linux x86_64")) = connection.state else { Issue.record("state \(connection.state)"); return }
+        #expect(clock.requested.isEmpty && clock.sleeping == 0, "no retry timer runs")
+        #expect(ssh.sshCommands.count == 1, "only the probe reaches the server: \(ssh.sshCommands)")
+    }
+
     @Test func hostKeyFailureDoesNotRetry() async throws {
         let rig = try Rig { $0.set("FAKE_SSH_FAIL", "hostkeychanged") }
         defer { rig.ssh.shutdown() }
@@ -344,7 +360,7 @@ final class FakeNetwork: NetworkEvents, @unchecked Sendable {
     }
 
     @Test func errorsThatNeverRetry() {
-        for error in [SSHError.authFailed(""), .hostKey(""), .unsupported(""), .badAlias, .versionMismatch("")] {
+        for error in [SSHError.authFailed(""), .hostKey(""), .unsupported(""), .badAlias, .versionMismatch(""), .noServerProgram("Linux x86_64")] {
             #expect(!RemoteConnection.retries(error))
         }
         for error in [SSHError.timedOut(""), .unreachable(""), .exited(1, ""), .bridgeRefused(""), .notInstalled] {

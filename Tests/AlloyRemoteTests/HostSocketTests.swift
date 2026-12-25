@@ -1,10 +1,10 @@
+import AlloyCore
 import AlloyTestSupport
-import CryptoKit
 import Foundation
 import Testing
 @testable import AlloyRemote
 
-private func hex16(_ data: Data) -> String { SHA256.hash(data: data).prefix(8).map { String(format: "%02x", $0) }.joined() }
+private func hex16(_ data: Data) -> String { String(SHA256Digest.hex(data).prefix(16)) }
 
 private final class Log: @unchecked Sendable {
     private let lock = NSLock()
@@ -68,13 +68,14 @@ private final class ShortTemp: @unchecked Sendable {
             let name = String(repeating: "a", count: n - prefix.utf8.count - ".sock".utf8.count) + ".sock"
             return URL(fileURLWithPath: prefix + name)
         }
-        let tooLong = url(ofLength: 104)
-        #expect(tooLong.path.utf8.count == 104)
+        let capacity = MemoryLayout.size(ofValue: sockaddr_un().sun_path)  // 104 on macOS, 108 on Linux
+        let tooLong = url(ofLength: capacity)
+        #expect(tooLong.path.utf8.count == capacity)
         #expect(throws: HostSocketError.pathTooLong) { try UnixSocket.listen(tooLong) }
         #expect(throws: HostSocketError.pathTooLong) { try UnixSocket.connect(tooLong) }
         #expect(throws: HostSocketError.pathTooLong) { try UnixSocket.connect(url(ofLength: 300)) }
         // One byte shorter fits: nothing listens there, which is a nil, not an error.
-        let fits = url(ofLength: 103)
+        let fits = url(ofLength: capacity - 1)
         #expect(try UnixSocket.connect(fits) == nil)
     }
 
@@ -84,7 +85,7 @@ private final class ShortTemp: @unchecked Sendable {
         while deep.path.utf8.count < 140 { deep = deep.appendingPathComponent("nested-directory-name", isDirectory: true) }
         try FileManager.default.createDirectory(at: deep, withIntermediateDirectories: true)
         let target = deep.appendingPathComponent("host.sock")
-        func cwd() -> String {
+        @Sendable func cwd() -> String {
             var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
             return getcwd(&buffer, buffer.count) == nil ? "?" : String(cString: buffer)
         }
@@ -227,7 +228,7 @@ private final class ShortTemp: @unchecked Sendable {
 
     @Test func fdClosedOnlyAfterReaderEnds() async throws {
         var fds: [Int32] = [0, 0]
-        #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0)
+        #expect(socketpair(AF_UNIX, LibC.sockStream, 0, &fds) == 0)
         let fd = fds[0]
         defer { close(fds[1]) }
         let log = Log()
@@ -246,15 +247,36 @@ private final class ShortTemp: @unchecked Sendable {
         }
         try await Task.sleep(for: .milliseconds(150))
         #expect(log.all.isEmpty, "the descriptor must not be closed while the reader may still read it")
-        shutdown(fd, SHUT_RD)  // what the owner does to wake it
+        shutdown(fd, LibC.shutRD)  // what the owner does to wake it
         await closer.value
         await consumer.value
         #expect(log.all == ["ended", "closing"])
     }
 
+    /// The owner ends the reader before it closes the descriptor, so a reader still waiting for demand cannot read the descriptor
+    /// number's next owner (a new connection that gets the same number, with its handshake reply waiting).
+    @Test func readerEndedBeforeCloseNeverTouchesTheNextOwner() async throws {
+        var a: [Int32] = [0, 0], b: [Int32] = [0, 0]
+        #expect(socketpair(AF_UNIX, LibC.sockStream, 0, &a) == 0)
+        #expect(socketpair(AF_UNIX, LibC.sockStream, 0, &b) == 0)
+        let fd = a[0]
+        defer { close(a[1]); close(b[1]); close(fd) }
+        let reader = FDReader(fd: fd)
+        var chunks = reader.stream().makeAsyncIterator()  // no demand yet: the thread waits for the first `next()`
+        reader.stop()
+        shutdown(fd, LibC.shutRDWR)
+        await reader.waitUntilEnded()
+        #expect(dup2(b[0], fd) == fd)  // the number now belongs to another connection
+        close(b[0])
+        try fdWriteAll(b[1], Data("reply for somebody else".utf8))
+        #expect(await chunks.next() == nil)
+        var byte: UInt8 = 0
+        #expect(read(fd, &byte, 1) == 1, "the new owner still has its bytes")
+    }
+
     @Test func waitUntilEndedReturnsForAReaderThatNeverStarted() async {
         var fds: [Int32] = [0, 0]
-        #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0)
+        #expect(socketpair(AF_UNIX, LibC.sockStream, 0, &fds) == 0)
         defer { close(fds[0]); close(fds[1]) }
         await FDReader(fd: fds[0]).waitUntilEnded()
     }

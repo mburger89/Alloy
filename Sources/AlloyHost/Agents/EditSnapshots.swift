@@ -1,12 +1,6 @@
 import AlloyCore
 import AlloyRemote
-import CryptoKit
 import Foundation
-#if canImport(Darwin)
-import Darwin
-#else
-import Glibc
-#endif
 
 /// Attributes the edits a Claude session makes on this server while no Mac is attached.
 ///
@@ -85,7 +79,7 @@ struct EditSnapshots: Sendable {
     private func directory(_ session: UUID) -> URL { launchFiles.directory(for: session) }
 
     private func file(_ session: UUID, toolUseID: String) -> URL {
-        let name = SHA256.hash(data: Data(toolUseID.utf8)).map { String(format: "%02x", $0) }.joined()
+        let name = SHA256Digest.hex(Data(toolUseID.utf8))
         return directory(session).appendingPathComponent(Self.filePrefix + name)
     }
 
@@ -104,7 +98,7 @@ struct EditSnapshots: Sendable {
         guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { return nil }
         let size = Int(info.st_size)
         guard size <= hashLimit else { return nil }
-        var hasher = SHA256()
+        var hasher = SHA256Digest.Hasher()
         var kept = Data()
         let keep = size <= contentLimit
         var chunk = [UInt8](repeating: 0, count: 1 << 20)
@@ -115,10 +109,10 @@ struct EditSnapshots: Sendable {
             if n == 0 { break }
             total += n
             if total > hashLimit { return nil }
-            hasher.update(data: chunk[0 ..< n])
+            hasher.update(chunk, count: n)
             if keep { kept.append(contentsOf: chunk[0 ..< n]) }
         }
-        let sha = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        let sha = SHA256Digest.hexString(ofDigest: hasher.finalize())
         // A file that grew past the limit while it was read keeps its hash alone.
         return Reading(absent: false, sha256: sha, content: keep && kept.count <= contentLimit ? kept : nil)
     }
@@ -174,7 +168,7 @@ struct EditSnapshots: Sendable {
             Daemon.logger.error("while-away log is full: an edit of \(snapshot.header.path, privacy: .private) is not recorded; the Mac's watcher will see the file change")
             return nil
         } catch {
-            Daemon.logger.error("while-away log: could not record an edit of \(snapshot.header.path, privacy: .private): \(String(describing: error), privacy: .public)")
+            Daemon.logger.error("while-away log: could not record an edit of \(snapshot.header.path, privacy: .private): \(String(describing: error), privacy: .private)")
             return nil
         }
         return entry

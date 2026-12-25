@@ -77,7 +77,7 @@ extension Workspace {
         let real: String
         if host.id == .local {
             // host-local: local twin of the host-aware branch/gitdir lookup; a remote project takes the host variant
-            real = FSEventsSource.realPath(URL(fileURLWithPath: dir))   // no hop: the guard above still holds
+            real = FileWatchPaths.realPath(URL(fileURLWithPath: dir))   // no hop: the guard above still holds
         } else {
             real = await host.fs.realpath(URL.hostPath(dir, isDirectory: true)).path
             // Stopped, shut down or beaten by another call while the host answered.

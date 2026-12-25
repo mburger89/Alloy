@@ -79,7 +79,7 @@ extension JSONValue {
 
     /// `JSONSerialization` hands booleans back as `NSNumber`. Darwin tells them apart by CoreFoundation type; elsewhere
     /// (swift-corelibs-foundation has no `CFGetTypeID`) a boolean's Objective-C type encoding is `c`.
-    private static func isBoolean(_ n: NSNumber) -> Bool {
+    static func isBoolean(_ n: NSNumber) -> Bool {
         #if canImport(Darwin)
         CFGetTypeID(n) == CFBooleanGetTypeID()
         #else

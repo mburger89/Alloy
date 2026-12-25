@@ -1,10 +1,6 @@
 import AlloyRemote
+import CHostSupport
 import Foundation
-#if canImport(Darwin)
-import Darwin
-#else
-import Glibc
-#endif
 
 /// The daemon's low-memory state. It is entered at start-up and whenever the last client leaves while nothing is running.
 /// Event-driven only: no timers, no polling.
@@ -108,7 +104,9 @@ enum Idle {
         #if canImport(Darwin)
         malloc_zone_pressure_relief(nil, 0)
         #else
-        malloc_trim(0)
+        // Linux counterpart: the static musl SDK links mimalloc, which keeps freed pages until its purge delay passes; collect
+        // with force hands them all back now. A no-op where there is no mimalloc (the glibc test build).
+        _ = alloy_allocator_collect()
         #endif
         FileManager.default.createFile(atPath: marker.path, contents: nil, attributes: [.posixPermissions: 0o600])
     }

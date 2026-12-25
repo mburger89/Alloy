@@ -1,0 +1,83 @@
+# What the static Linux alloy-host keeps of the ICU data that ships in the Swift static SDK (icudt76l, about 34 MB).
+# scripts/linux-icu-data.sh removes every item that no line here matches, and links the result as the host's own data.
+# One shell glob per line, matched against the item names `icupkg -l` prints; `*` also matches `/`.
+# The host's text is UTF-8 (every String(data:/contentsOf:) in it is .utf8), so no converter table (*.cnv) is kept.
+# Not kept: other locales, break iteration (brkitr/), transliteration (translit/), number spell-out (rbnf/), collation tailorings.
+#
+# What the trimming breaks, for whoever changes the host next (a LANG other than English falls back to the root locale: wording
+# in English, numbers and dates in the root form; nothing crashes and nothing comes out empty, see AlloyLinuxSmoke):
+#   - Currency text: no currency names or symbols of other locales (curr/ keeps root and English; curr/supplementalData.res,
+#     the rounding digits of currencies, is gone too). Do not format money in the host.
+#   - Number spell-out (NumberFormatter.spellOut, rbnf/): TRAPS, the data is not there.
+#   - Non-UTF-8 text through ICU converters (*.cnv): String.Encoding other than UTF-8, ASCII and Latin-1 gives nil. The host's
+#     text is UTF-8 only.
+#   - Word and line break iteration (brkitr/), transliteration (translit/), zone abbreviation parsing (zone/tzdbNames.res).
+
+# Tables of ICU itself and of the locale machinery: name aliases, normalisation, properties, emoji, locale index and metadata.
+*.icu
+*.nrm
+*.spp
+*.cfu
+res_index.res
+pool.res
+*/pool.res
+icustd.res
+icuver.res
+metadata.res
+keyTypeData.res
+likelySubtags.res
+supplementalData.res
+numberingSystems.res
+plurals.res
+pluralRanges.res
+genderList.res
+grammaticalFeatures.res
+langInfo.res
+dayPeriods.res
+currencyNumericCodes.res
+units.res
+
+# Time zones: rules and the names of the zones. Date formatting with a named zone and Calendar need them.
+zoneinfo64.res
+metaZones.res
+timezoneTypes.res
+windowsZones.res
+
+# Collation: the root rules and English, so String.localizedCompare orders "alpha" before "Beta" under any LANG.
+coll/root.res
+coll/en.res
+coll/en_US.res
+coll/en_US_POSIX.res
+
+# Locales: the root and English only (en_US_POSIX is the one DateFormatter and the host's file formats use). A server's own
+# language falls back to these; nothing crashes and nothing comes out empty.
+root.res
+en.res
+en_001.res
+en_US.res
+en_US_POSIX.res
+lang/root.res
+lang/en.res
+lang/en_001.res
+lang/en_US.res
+lang/en_US_POSIX.res
+region/root.res
+region/en.res
+region/en_001.res
+region/en_US.res
+region/en_US_POSIX.res
+curr/root.res
+curr/en.res
+curr/en_001.res
+curr/en_US.res
+curr/en_US_POSIX.res
+unit/root.res
+unit/en.res
+unit/en_001.res
+unit/en_US.res
+unit/en_US_POSIX.res
+zone/root.res
+zone/en.res
+zone/en_001.res
+zone/en_US.res
+zone/en_US_POSIX.res

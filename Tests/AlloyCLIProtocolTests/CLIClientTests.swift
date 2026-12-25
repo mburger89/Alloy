@@ -22,6 +22,14 @@ final class FakeTransport: CLITransport, @unchecked Sendable {
     }
 }
 
+/// Runs a throwing step inside a transport or launcher callback, which cannot throw: an error fails the test and gives nil.
+private func recorded<T>(_ step: () throws -> T, sourceLocation: SourceLocation = #_sourceLocation) -> T? {
+    do { return try step() } catch {
+        Issue.record(error, sourceLocation: sourceLocation)
+        return nil
+    }
+}
+
 /// Counts pings under a lock (the transport's callback is `@Sendable`).
 final class Rounds: @unchecked Sendable {
     private let lock = NSLock()
@@ -67,12 +75,12 @@ final class FakeLauncher: CLIAppLauncher, @unchecked Sendable {
         let req = request, n = names
         t.onPost = { name, payload, t in
             if name == n.ping {
-                let nonce = try! CLIPing.decode(payload).nonce
-                t.deliver(n.pong, try! CLIPong(nonce: nonce, pid: 50, launched: 200).encode())
-                t.deliver(n.pong, try! CLIPong(nonce: nonce, pid: 70, launched: 100).encode())
-                t.deliver(n.pong, try! CLIPong(nonce: nonce, pid: 60, launched: 100).encode())
+                guard let nonce = recorded({ try CLIPing.decode(payload).nonce }) else { return }
+                if let reply = recorded({ try CLIPong(nonce: nonce, pid: 50, launched: 200).encode() }) { t.deliver(n.pong, reply) }
+                if let reply = recorded({ try CLIPong(nonce: nonce, pid: 70, launched: 100).encode() }) { t.deliver(n.pong, reply) }
+                if let reply = recorded({ try CLIPong(nonce: nonce, pid: 60, launched: 100).encode() }) { t.deliver(n.pong, reply) }
             } else if name == n.open {
-                t.deliver(n.opened, try! CLIAck(id: req.id, outcome: .opened).encode())
+                if let reply = recorded({ try CLIAck(id: req.id, outcome: .opened).encode() }) { t.deliver(n.opened, reply) }
             }
         }
         let result = await CLIClient(transport: t, launcher: l).run(request)
@@ -89,7 +97,7 @@ final class FakeLauncher: CLIAppLauncher, @unchecked Sendable {
     @Test func noPongLaunchesWithEnvironment() async throws {
         let t = FakeTransport(), l = FakeLauncher()
         let req = request, n = names
-        l.onLaunch = { _ in t.deliver(n.opened, try! CLIAck(id: req.id, outcome: .opened).encode()) }
+        l.onLaunch = { _ in if let reply = recorded({ try CLIAck(id: req.id, outcome: .opened).encode() }) { t.deliver(n.opened, reply) } }
         let result = await CLIClient(transport: t, launcher: l).run(request)
         #expect(result == .opened)
         #expect(l.launches.count == 1)
@@ -124,10 +132,10 @@ final class FakeLauncher: CLIAppLauncher, @unchecked Sendable {
         let req = request, n = names
         t.onPost = { name, payload, t in
             if name == n.ping {
-                let nonce = try! CLIPing.decode(payload).nonce
-                t.deliver(n.pong, try! CLIPong(nonce: nonce, pid: 1, launched: 1).encode())
+                guard let nonce = recorded({ try CLIPing.decode(payload).nonce }) else { return }
+                if let reply = recorded({ try CLIPong(nonce: nonce, pid: 1, launched: 1).encode() }) { t.deliver(n.pong, reply) }
             } else if name == n.open {
-                t.deliver(n.opened, try! CLIAck(id: req.id, outcome: .refused("Alloy is quitting")).encode())
+                if let reply = recorded({ try CLIAck(id: req.id, outcome: .refused("Alloy is quitting")).encode() }) { t.deliver(n.opened, reply) }
             }
         }
         #expect(await CLIClient(transport: t, launcher: l).run(request) == .refused("Alloy is quitting"))
@@ -139,8 +147,8 @@ final class FakeLauncher: CLIAppLauncher, @unchecked Sendable {
         let n = names
         t.onPost = { name, payload, t in
             if name == n.ping {
-                let nonce = try! CLIPing.decode(payload).nonce
-                t.deliver(n.pong, try! CLIPong(nonce: nonce, pid: 1, launched: 1).encode())
+                guard let nonce = recorded({ try CLIPing.decode(payload).nonce }) else { return }
+                if let reply = recorded({ try CLIPong(nonce: nonce, pid: 1, launched: 1).encode() }) { t.deliver(n.pong, reply) }
             }
         }
         #expect(await CLIClient(transport: t, launcher: l).run(request) == .noAnswer)
@@ -177,11 +185,11 @@ final class FakeLauncher: CLIAppLauncher, @unchecked Sendable {
         let n = names
         t.onPost = { name, _, t in
             if name == n.ping {
-                t.deliver(n.pong, try! CLIPong(nonce: "someone-else", pid: 1, launched: 1).encode())
+                if let reply = recorded({ try CLIPong(nonce: "someone-else", pid: 1, launched: 1).encode() }) { t.deliver(n.pong, reply) }
             }
         }
         _ = await CLIClient(transport: t, launcher: l).run(request)
-        #expect(t.posted.filter { $0.name == names.open }.isEmpty)
+        #expect(!t.posted.contains { $0.name == names.open })
         #expect(l.launches.count == 1)
     }
 
@@ -190,10 +198,10 @@ final class FakeLauncher: CLIAppLauncher, @unchecked Sendable {
         let n = names
         t.onPost = { name, payload, t in
             if name == n.ping {
-                let nonce = try! CLIPing.decode(payload).nonce
-                t.deliver(n.pong, try! CLIPong(nonce: nonce, pid: 1, launched: 1).encode())
+                guard let nonce = recorded({ try CLIPing.decode(payload).nonce }) else { return }
+                if let reply = recorded({ try CLIPong(nonce: nonce, pid: 1, launched: 1).encode() }) { t.deliver(n.pong, reply) }
             } else if name == n.open {
-                t.deliver(n.opened, try! CLIAck(id: UUID(), outcome: .opened).encode())
+                if let reply = recorded({ try CLIAck(id: UUID(), outcome: .opened).encode() }) { t.deliver(n.opened, reply) }
             }
         }
         #expect(await CLIClient(transport: t, launcher: l).run(request) == .noAnswer)
@@ -211,10 +219,10 @@ final class FakeLauncher: CLIAppLauncher, @unchecked Sendable {
         let req = request, n = names, rounds = Rounds()
         t.onPost = { name, payload, t in
             if name == n.ping {
-                let nonce = try! CLIPing.decode(payload).nonce
-                for pong in script(rounds.next(), nonce) { t.deliver(n.pong, try! pong.encode()) }
+                guard let nonce = recorded({ try CLIPing.decode(payload).nonce }) else { return }
+                for pong in script(rounds.next(), nonce) { if let reply = recorded({ try pong.encode() }) { t.deliver(n.pong, reply) } }
             } else if name == n.open {
-                t.deliver(n.opened, try! CLIAck(id: req.id, outcome: .opened).encode())
+                if let reply = recorded({ try CLIAck(id: req.id, outcome: .opened).encode() }) { t.deliver(n.opened, reply) }
             }
         }
     }
@@ -249,7 +257,7 @@ final class FakeLauncher: CLIAppLauncher, @unchecked Sendable {
         let t = FakeTransport(), l = FakeLauncher()
         l.runningInstancePIDs = [200, 300]
         let req = request, n = names
-        l.onLaunch = { _ in t.deliver(n.opened, try! CLIAck(id: req.id, outcome: .opened).encode()) }
+        l.onLaunch = { _ in if let reply = recorded({ try CLIAck(id: req.id, outcome: .opened).encode() }) { t.deliver(n.opened, reply) } }
         wire(t) { _, nonce in [CLIPong(nonce: nonce, pid: 200, launched: 5, answers: false),
                                CLIPong(nonce: nonce, pid: 300, launched: 6, answers: false)] }
         #expect(await client(t, l).run(request) == .opened)
@@ -283,12 +291,12 @@ final class FakeLauncher: CLIAppLauncher, @unchecked Sendable {
         let t = FakeTransport(), l = FakeLauncher()
         l.runningInstancePIDs = [100]
         let req = request, n = names, rounds = Rounds()
-        l.onLaunch = { _ in t.deliver(n.opened, try! CLIAck(id: req.id, outcome: .opened).encode()) }
+        l.onLaunch = { _ in if let reply = recorded({ try CLIAck(id: req.id, outcome: .opened).encode() }) { t.deliver(n.opened, reply) } }
         t.onPost = { name, payload, t in
             guard name == n.ping else { return }
-            let nonce = try! CLIPing.decode(payload).nonce
+            guard let nonce = recorded({ try CLIPing.decode(payload).nonce }) else { return }
             if rounds.next() == 1 {
-                t.deliver(n.pong, try! CLIPong(nonce: nonce, pid: 100, launched: 1, answers: false, quitting: true).encode())
+                if let reply = recorded({ try CLIPong(nonce: nonce, pid: 100, launched: 1, answers: false, quitting: true).encode() }) { t.deliver(n.pong, reply) }
             } else {
                 l.runningInstancePIDs = []
             }

@@ -8,7 +8,7 @@ public struct LocalHost: ProjectHost {
 
     public init() { fs = LocalFileSystem(); processes = LocalProcesses() }
 
-    public func changes(root: URL) -> any FileChangeSource { FSEventsSource(root: root) }
+    public func changes(root: URL) -> any FileChangeSource { FileChangeSources.make(root: root) }
 
     public func projectStore(root: URL, appSupport: URL) -> URL {
         ProjectLedger.storeURL(projectRoot: root, appSupport: appSupport).deletingLastPathComponent()

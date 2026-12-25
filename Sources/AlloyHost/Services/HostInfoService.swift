@@ -2,11 +2,6 @@ import AlloyCore
 import AlloyRemote
 import AlloyRPC
 import Foundation
-#if canImport(Darwin)
-import Darwin
-#else
-import Glibc
-#endif
 
 enum JSONRPCErrors {
     /// -32602, "invalid params": the request is well formed but cannot be served as asked.
@@ -46,6 +41,39 @@ struct HostInfoService: HostService {
         return agentsAvailable ? ["pty", "agents", "whileAwayCursor"] : ["pty"]
     }
 
+    /// Whether agents can run here. macOS: only under launchd, in the user's login session (the Keychain needs it). Linux: always;
+    /// agents use the server user's own logins and there is no GUI-session Keychain to reach.
+    static func agentsAvailable(underLaunchd: Bool = LaunchAgent.isRunningUnderLaunchd()) -> Bool {
+        #if os(Linux)
+        return true
+        #else
+        return underLaunchd
+        #endif
+    }
+
+    /// What keeps this daemon running: "launchd" (macOS, started by its agent), "systemd" (Linux, the `alloy-host.service` user
+    /// unit) or "none" (started detached by a bridge).
+    static func supervisor() -> String {
+        #if os(Linux)
+        return SystemdUnit.isRunningUnderSystemd() ? "systemd" : "none"
+        #else
+        return LaunchAgent.isRunningUnderLaunchd() ? "launchd" : "none"
+        #endif
+    }
+
+    /// `host.hello`'s `linger`: Linux only (nil on macOS). Asked of loginctl on every call, so it changes at once when the user
+    /// enables it; no lock is held.
+    static func linger() async -> Bool? {
+        #if os(Linux)
+        return await SystemdUnit.lingerAsync()
+        #else
+        return nil
+        #endif
+    }
+
+    /// The `os` of `host.hello`: uname's sysname, with Darwin reported as "macOS" (what clients have always been told).
+    static func osName(sysname: String) -> String { sysname == "Darwin" ? "macOS" : sysname }
+
     func register(on router: RPCRouter) {
         router.register(.ping) { (_, _: HostRPC.Empty) -> String in "pong" }
         router.register(.stop) { (_, _: HostRPC.Empty) -> HostRPC.Empty in
@@ -57,16 +85,32 @@ struct HostInfoService: HostService {
             connection.identity = identity
             projects.connected(connection, identity)
             let home = HostPaths.home()
-            let agentsAvailable = LaunchAgent.isRunningUnderLaunchd()
+            let agentsAvailable = Self.agentsAvailable()
+            let supervisor = Self.supervisor()
+            let linger = await Self.linger()
             var info = utsname()
             uname(&info)
             let arch = withUnsafeBytes(of: &info.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+            let sysname = withUnsafeBytes(of: &info.sysname) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
             return HostRPC.HelloResult(home: home.path, storeRoot: home.appendingPathComponent("projects").path,
-                                       os: "macOS", arch: arch, version: HostPaths.version,
+                                       os: Self.osName(sysname: sysname), arch: arch, version: HostPaths.version,
                                        agentsAvailable: agentsAvailable, release: Self.release,
                                        features: Self.features(agentsAvailable: agentsAvailable,
                                                                streamWindow: connection.mux?.peerWindows.other ?? Handshake.Windows.otherDefault),
-                                       loginShell: PtyService.passwordEntry()?.shell, userHome: Self.userHome())
+                                       loginShell: PtyService.passwordEntry()?.shell, userHome: Self.userHome(),
+                                       supervisor: supervisor, linger: linger)
+        }
+        // Linux only: the app's "Keep running" asks for it; the daemon never turns linger on by itself.
+        router.register(.hostEnableLinger) { (connection, _: HostRPC.Empty) -> HostRPC.Empty in
+            guard connection.identity != nil else { throw JSONRPCErrors.invalid("hello first") }
+            #if os(Linux)
+            do { try await SystemdUnit.enableLingerAsync() } catch let failure as SystemdUnit.LingerFailure {
+                throw JSONRPCErrors.invalid(failure.message)
+            }
+            return HostRPC.Empty()
+            #else
+            throw JSONRPCErrors.invalid("linger is a Linux server setting")
+            #endif
         }
         // Not counted as work: it waits for the work to end, and must not wait for itself.
         router.register(.upgrade, countsAsWork: false) { (_, params: HostRPC.UpgradeParams) -> HostRPC.UpgradeResult in

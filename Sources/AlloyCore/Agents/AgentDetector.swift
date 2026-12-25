@@ -87,7 +87,7 @@ public struct AgentDetector: Sendable {
 
     @Sendable public static func runHelp(_ url: URL) -> String? {
         // host-local: local detection defaults on this Mac; detect(host:) and launchArgs(host:) ask host.processes for a remote project
-        let p = Process()
+        let p = ManagedProcess()
         p.executableURL = url
         p.arguments = ["--help"]
         p.standardInput = FileHandle.nullDevice

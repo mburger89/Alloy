@@ -1,9 +1,5 @@
+import AlloyCore
 import Foundation
-#if canImport(Darwin)
-import Darwin
-#else
-import Glibc
-#endif
 
 /// One `ssh` child process with stdin, stdout and stderr wired for the link and the installer. Follows `ServerProcess`'s
 /// pipe and exit handling, with two differences: stdout is read through an `FDReader` (backpressure, so a slow consumer
@@ -66,7 +62,7 @@ final class SSHProcess: @unchecked Sendable {
                 publishExit(code)
             }
         }
-        do { try process.run() } catch {
+        do { try withDefaultSignalMask { try process.run() } } catch {
             errHandle.readabilityHandler = nil
             for h in [inPipe.fileHandleForReading, inPipe.fileHandleForWriting, outPipe.fileHandleForReading,
                       outPipe.fileHandleForWriting, errHandle, errPipe.fileHandleForWriting] {
@@ -75,7 +71,9 @@ final class SSHProcess: @unchecked Sendable {
             process.terminationHandler = nil
             throw SSHError.exited(-1, "cannot start \(argv[0]): \(error.localizedDescription)")
         }
+        #if canImport(Darwin)
         _ = fcntl(stdinHandle.fileDescriptor, F_SETNOSIGPIPE, 1)
+        #endif // Linux: Task 5 ignores SIGPIPE process-wide in the daemon
         try? inPipe.fileHandleForReading.close()
         try? outPipe.fileHandleForWriting.close()
         try? errPipe.fileHandleForWriting.close()
@@ -247,9 +245,9 @@ enum SSHCommand {
     }
 
     /// Runs `command` on the host (the command string comes only from fixed text and a validated version, see `HostInstaller`),
-    /// optionally feeding `input` (a local file) to its stdin in chunks. Keeps at most `outputLimit` bytes of stdout. Past the
+    /// optionally feeding `input` (a local file, its decompressed bytes when `gunzipInput`) to its stdin in chunks. Keeps at most `outputLimit` bytes of stdout. Past the
     /// deadline the ssh child is ended and `SSHError.timedOut` thrown.
-    static func run(_ target: SSHTarget, command: String, input: URL? = nil, outputLimit: Int = 64 * 1024,
+    static func run(_ target: SSHTarget, command: String, input: URL? = nil, gunzipInput: Bool = false, outputLimit: Int = 64 * 1024,
                     deadline: SSHDeadline = .total(.seconds(30)), environment: [String: String?] = [:]) async throws -> SSHResult {
         let proc = try SSHProcess(argv: SSHLink.argv(target, remoteCommand: command, environment: environment), environment: environment)
         let progress = Progress()
@@ -284,12 +282,20 @@ enum SSHCommand {
             if let input {
                 do {
                     var written = 0
-                    let file = try FileHandle(forReadingFrom: input)
-                    defer { try? file.close() }
-                    while let chunk = try file.read(upToCount: 256 * 1024), !chunk.isEmpty {
-                        try await proc.send(chunk)
-                        written += chunk.count
-                        progress.touch()
+                    if gunzipInput {
+                        try await GzipFile.forEachChunk(of: input) { chunk in
+                            try await proc.send(chunk)
+                            written += chunk.count
+                            progress.touch()
+                        }
+                    } else {
+                        let file = try FileHandle(forReadingFrom: input)
+                        defer { try? file.close() }
+                        while let chunk = try file.read(upToCount: 256 * 1024), !chunk.isEmpty {
+                            try await proc.send(chunk)
+                            written += chunk.count
+                            progress.touch()
+                        }
                     }
                     // Everything is on its way. What the host still has to take in (ssh and the pipes buffer some of it) is
                     // bounded by the data's size at a slow 64 KiB/s plus the stall limit, so a healthy slow upload is not killed.

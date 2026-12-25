@@ -2,11 +2,6 @@ import AlloyCore
 import AlloyRemote
 import AlloyRPC
 import Foundation
-#if canImport(Darwin)
-import Darwin
-#else
-import Glibc
-#endif
 
 /// The first line of a tool connection: what `alloy-host mcp` and `alloy-host hook` send instead of a `Handshake`.
 /// `{"tool":"mcp"|"hook","session":"<uuid>","token":"<64 hex>"}`.
@@ -42,7 +37,7 @@ struct ToolHello: Codable, Sendable {
 /// write queue holds `writeCapacity` bytes, and the remembered `tools/list` answers are `maxCachedLists` of at most
 /// `maxCachedListBytes` each.
 final class ToolService: @unchecked Sendable {
-    static let maxLine = LocalServer.maxBodyBytes
+    static let maxLine = MCPLimits.maxBodyBytes
     static let maxInFlight = 16
     static let maxConnections = 64
     static let writeCapacity = 8 << 20
@@ -137,22 +132,22 @@ final class ToolService: @unchecked Sendable {
     // MARK: Connection
 
     private func run(_ kind: ToolHello.Kind, session: UUID, root: String, fd: Int32, reader: FDReader) async {
-        let writer = ConnectionWriter(fd: fd, capacity: Self.writeCapacity, onFailure: { shutdown(fd, SHUT_RDWR) })
+        let writer = ConnectionWriter(fd: fd, capacity: Self.writeCapacity, onFailure: { shutdown(fd, LibC.shutRDWR) })
         let incoming = reader.stream()
         switch kind {
         case .mcp: await relayMCP(session: session, root: root, incoming: incoming, writer: writer)
         case .hook: await answerHook(session: session, root: root, fd: fd, incoming: incoming, writer: writer)
         }
         // The reader thread must be gone before the descriptor is closed. A reply still queued gets 2 s to reach a reader.
-        let watchdog = DispatchWorkItem { shutdown(fd, SHUT_RDWR) }
+        let watchdog = DispatchWorkItem { shutdown(fd, LibC.shutRDWR) }
         DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(2), execute: watchdog)
         await writer.drain()
         watchdog.cancel()
-        shutdown(fd, SHUT_RD)
+        shutdown(fd, LibC.shutRD)
         reader.stop()
         await reader.waitUntilEnded()
         writer.stop()
-        shutdown(fd, SHUT_RDWR)
+        shutdown(fd, LibC.shutRDWR)
         await writer.waitUntilExited()
         close(fd)
     }
@@ -308,7 +303,7 @@ final class ToolService: @unchecked Sendable {
     /// Reads the hook body to its end (the hook process closes its side), asks the laptop, answers one line and ends.
     private func answerHook(session: UUID, root: String, fd: Int32, incoming: AsyncStream<Data>, writer: ConnectionWriter) async {
         // A body that does not finish is cut off at the deadline (the read ends when the socket's read side is shut down).
-        let cutoff = DispatchWorkItem { shutdown(fd, SHUT_RD) }
+        let cutoff = DispatchWorkItem { shutdown(fd, LibC.shutRD) }
         DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(Self.hookBodyDeadline), execute: cutoff)
         var body = Data()
         var tooLarge = false

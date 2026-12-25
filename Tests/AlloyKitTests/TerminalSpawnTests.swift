@@ -236,4 +236,25 @@ import Testing
         #expect(pids.count >= 1)
         #expect(await settle { pids.allSatisfy { self.isGone($0) } })
     }
+
+    /// The keyboard went to another field and back while the shell was still starting: the request is dropped.
+    @Test func aFocusMoveWhileTheShellStartsDropsTheRequest() async throws {
+        let (rig, store, spawner) = rig()
+        final class Keyboard { var holder: AnyHashable? = "editor" }
+        let keyboard = Keyboard()
+        rig.workspace.focusedElement = { keyboard.holder }
+        // No shell yet: the spawn fails, so the pane has no session.
+        spawner.failure = .openFailed(code: 2)
+        rig.workspace.newTerminalTab()
+        let pane = try #require(rig.workspace.terminalLayout.active?.focusedPane)
+        keyboard.holder = "search"
+        try await Task.sleep(for: .milliseconds(400))
+        keyboard.holder = "editor"
+        #expect(!store.takeFocusOnAppear(pane))
+        // Untouched, the request stands.
+        rig.workspace.newTerminalTab()
+        let next = try #require(rig.workspace.terminalLayout.active?.focusedPane)
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(store.takeFocusOnAppear(next))
+    }
 }

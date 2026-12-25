@@ -21,7 +21,7 @@ import Testing
         let dir = base.appendingPathComponent("node_modules/proj")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: base) }
-        let target = URL(fileURLWithPath: FSEventsSource.realPath(dir)).appendingPathComponent("a.txt").path
+        let target = URL(fileURLWithPath: FileWatchPaths.realPath(dir)).appendingPathComponent("a.txt").path
         let stream = FSEventsSource(root: dir, latency: 0.1).changes()
         let written = dir.appendingPathComponent("a.txt").path
         let seen = await withTaskGroup(of: (String, Bool).self) { group in
@@ -55,7 +55,7 @@ import Testing
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: base) }
         // The root is given in its /var form; events carry the real /private/var path.
-        let target = URL(fileURLWithPath: FSEventsSource.realPath(dir)).appendingPathComponent("a.txt").path
+        let target = URL(fileURLWithPath: FileWatchPaths.realPath(dir)).appendingPathComponent("a.txt").path
         let stream = FSEventsSource(root: dir, latency: 0.1).changes()
         let written = dir.appendingPathComponent("a.txt").path
         let seen = await withTaskGroup(of: (String, Bool).self) { group in

@@ -103,3 +103,88 @@ import Testing
         #expect(try FileManager.default.contentsOfDirectory(atPath: elsewhere.path).isEmpty)
     }
 }
+
+/// Each window is its own process with its own copy of the settings; a save writes only what that copy changed.
+@MainActor
+@Suite struct SettingsAcrossProcessesTests {
+    private func store(_ support: URL) -> Workspace {
+        Workspace(projectRoot: support, appSupport: support, settings: AlloySettings.load(appSupport: support))
+    }
+
+    private func project(_ path: String, _ at: TimeInterval) -> RecentProject {
+        RecentProject(local: path, opened: Date(timeIntervalSinceReferenceDate: at))
+    }
+
+    @Test func aSaveKeepsWhatAnotherProcessChanged() throws {
+        let dir = TempDir("settings-merge")
+        try AlloySettings(recentProjects: [project("/old", 1)]).save(appSupport: dir.url)
+        let a = store(dir.url), b = store(dir.url)
+        var s = a.settings
+        s.lingerDeclinedHosts = ["alloy-linux"]
+        s.keybindings = ["file.save": "cmd-s"]
+        s.terminal.scrollbackLines = 1234
+        try a.updateSettings(s)
+        // B loaded before A's write.
+        var t = b.settings
+        t.recordRecent(project("/new", 2))
+        t.keybindings = ["file.open": "cmd-o"]
+        t.terminal.confirmMultilinePaste = false
+        try b.updateSettings(t)
+        let disk = AlloySettings.load(appSupport: dir.url)
+        #expect(disk.lingerDeclinedHosts == ["alloy-linux"])
+        #expect(disk.recentProjects.map(\.local) == ["/new", "/old"])
+        #expect(disk.keybindings == ["file.save": "cmd-s", "file.open": "cmd-o"])
+        #expect(disk.terminal.scrollbackLines == 1234 && !disk.terminal.confirmMultilinePaste)
+        #expect(b.settings == disk, "the saving process takes on what it merged")
+    }
+
+    @Test func listsBothProcessesChangedKeepBothAndRemovalsStay() throws {
+        let dir = TempDir("settings-merge-lists")
+        try AlloySettings(recentProjects: [project("/old", 1)], lingerDeclinedHosts: ["x"]).save(appSupport: dir.url)
+        let a = store(dir.url), b = store(dir.url)
+        var s = a.settings
+        s.recordRecent(project("/a", 2))
+        s.lingerDeclinedHosts = ["x", "one"]
+        try a.updateSettings(s)
+        var t = b.settings
+        t.recentProjects = [project("/b", 3)]   // records /b and drops /old
+        t.lingerDeclinedHosts = ["two"]         // adds "two" and drops "x"
+        try b.updateSettings(t)
+        let disk = AlloySettings.load(appSupport: dir.url)
+        #expect(disk.recentProjects.map(\.local) == ["/b", "/a"])
+        #expect(disk.lingerDeclinedHosts == ["one", "two"])
+    }
+
+    /// A live drag (`persist: false`) then its end writes the dragged value and nothing else of the old copy.
+    @Test func persistSettingsMergesToo() throws {
+        let dir = TempDir("settings-merge-drag")
+        try AlloySettings().save(appSupport: dir.url)
+        let a = store(dir.url), b = store(dir.url)
+        var t = b.settings
+        t.lingerDeclinedHosts = ["h"]
+        try b.updateSettings(t)
+        var s = a.settings
+        s.glass = false
+        try a.updateSettings(s, persist: false)
+        try a.persistSettings()
+        let disk = AlloySettings.load(appSupport: dir.url)
+        #expect(!disk.glass && disk.lingerDeclinedHosts == ["h"])
+    }
+
+    /// A file that is there but cannot be read is never merged as defaults: the save fails and the file stays.
+    @Test func anUnreadableFileFailsTheSaveAndIsKept() throws {
+        let dir = TempDir("settings-merge-unreadable")
+        try AlloySettings(lingerDeclinedHosts: ["h"]).save(appSupport: dir.url)
+        let a = store(dir.url)
+        let file = dir.url.appendingPathComponent("Alloy/settings.json")
+        let before = try Data(contentsOf: file)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path) }
+        var s = a.settings
+        s.glass = false
+        #expect(throws: (any Error).self) { try a.updateSettings(s) }
+        #expect(a.settings.glass, "nothing took effect")
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        #expect(try Data(contentsOf: file) == before)
+    }
+}

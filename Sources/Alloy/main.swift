@@ -183,15 +183,11 @@ func macName() -> String {
 /// is registered for this window. Nil with the chooser's line when it can't be made.
 @MainActor
 func makeRemoteWindow(_ target: RemoteTarget) -> RemoteWindow? {
-    guard let binary = HostBinary.locate() else {
-        model.notice = RemoteWindow.missingHelper
-        return nil
-    }
     guard let sshTarget = try? SSHTarget(target.alias) else {
         model.notice = ConnectFailure(.badAlias).message(alias: target.alias)
         return nil
     }
-    let connection = RemoteConnection(target: sshTarget, localBinary: binary, clientID: themeController.remoteClientID(),
+    let connection = RemoteConnection(target: sshTarget, binaries: { HostBinary.locate(for: $0) }, clientID: themeController.remoteClientID(),
                                       clientName: macName())
     return RemoteWindow(target: target, connection: connection)
 }
@@ -267,7 +263,7 @@ let connectWindow = ConnectWindowController(
     opener: { title, size, minSize, root in
         try app.openWindow(title: title, size: size, minSize: minSize, windowStyle: .hiddenTitleBar) { connectWindowElement(root) }
     },
-    browsing: LiveRemoteBrowser.live(localBinary: { HostBinary.locate() }, clientID: { themeController.remoteClientID() },
+    browsing: LiveRemoteBrowser.live(binaries: { HostBinary.locate(for: $0) }, clientID: { themeController.remoteClientID() },
                                      clientName: { macName() }),
     sshConfig: { SSHConfigHosts.load(from: SSHConfigHosts.defaultFile) },
     recents: { themeController.currentSettings.recentProjects },
@@ -556,7 +552,8 @@ let cliResponder = CLIResponder(
         guard cliCanOpen() else { return .refused("This window can't open files from the command line") }
         return await withCheckedContinuation { continuation in enqueueExternalOpen(.cli(request, continuation)) }
     })
-for name in cliResponder.listenedNames {
+// The tokens are kept for the app's whole life: the observers are never removed.
+let cliObservers: [NSObjectProtocol] = cliResponder.listenedNames.map { name in
     DistributedNotificationCenter.default().addObserver(forName: Notification.Name(name), object: nil, queue: .main) { note in
         guard let payload = note.userInfo?[CLIChannel.payloadKey] as? String else { return }
         Task { @MainActor in await cliResponder.received(name: name, payload: payload) }

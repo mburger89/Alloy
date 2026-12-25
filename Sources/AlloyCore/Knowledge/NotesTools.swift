@@ -29,7 +29,7 @@ struct NotePath: Sendable, Equatable {
         var tail: [String] = []
         while true {
             // host-local: local twin of the host-aware resolve/stamp functions below; a remote project takes the host variant
-            if let c = Darwin.realpath(current, nil) {
+            if let c = realpath(current, nil) {
                 defer { free(c) }
                 let base = String(cString: c)
                 return tail.isEmpty ? base : (base == "/" ? "" : base) + "/" + tail.reversed().joined(separator: "/")
@@ -122,14 +122,28 @@ enum NotesTools {
         case outside, notRegular, gone
     }
 
+    /// The path an open descriptor refers to: `F_GETPATH` on macOS, the `/proc/self/fd` link on Linux.
+    static func realPath(ofDescriptor fd: Int32) -> String? {
+        #if os(Linux)
+        var buf = [CChar](repeating: 0, count: Int(PATH_MAX) + 1)
+        let n = readlink("/proc/self/fd/\(fd)", &buf, Int(PATH_MAX))
+        guard n > 0 else { return nil }
+        return String(decoding: buf.prefix(n).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        #else
+        var buf = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        guard fcntl(fd, F_GETPATH, &buf) != -1 else { return nil }
+        return String(decoding: buf.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        #endif
+    }
+
     /// The one way the notes tools touch a file: no final symlink, never blocking (a FIFO would hang a thread),
     /// the descriptor's real path must be under the root, and only a regular file qualifies. The stamp is the descriptor's.
     static func openChecked(_ p: NotePath) -> Opened {
+        // host-local: local twin of the host-aware resolve/stamp functions below; a remote project takes the host variant
         let fd = open(p.url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
         guard fd >= 0 else { return .gone }
-        var buf = [CChar](repeating: 0, count: Int(MAXPATHLEN))
-        guard fcntl(fd, F_GETPATH, &buf) != -1 else { close(fd); return .gone }
-        let real = String(decoding: buf.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        // host-local: local twin of the host-aware resolve/stamp functions below; a remote project takes the host variant
+        guard let real = realPath(ofDescriptor: fd) else { close(fd); return .gone }
         guard NotePath.isUnder(real, root: p.root) else { close(fd); return .outside }
         var st = stat()
         // host-local: local twin of the host-aware resolve/stamp functions below; a remote project takes the host variant

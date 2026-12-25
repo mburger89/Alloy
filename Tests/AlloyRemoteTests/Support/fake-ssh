@@ -11,6 +11,11 @@
 #   FAKE_SSH_LINGER=<secs>   after an upload (`cat >`) has been read and stored, waits this long before exiting
 #   FAKE_SSH_PIDFILE=<file>  receives this process's pid (the exec'd remote command keeps it)
 #   FAKE_SSH_GATE=<file>     before running the command (after the pid is recorded), waits until <file> exists (at most 10 s)
+#   FAKE_SSH_NO_SHA256SUM=1  the command runs on a server that has no sha256sum (every other tool on PATH is still there)
+#   FAKE_SSH_FISH=1          the login shell is fish-like: a command that is not wrapped in `/bin/sh -c '...'` and uses POSIX `then`
+#                            is a parse error (exit 127), as with fish or csh
+#   FAKE_SSH_NO_GZIP=1       the command runs on a server that has no gzip (every other tool on PATH is still there)
+#   FAKE_SSH_UPLOAD_COPY=<file>  receives a copy of the bytes piped into an upload (`cat >` or `gzip -dc >`)
 #   FAKE_SSH_CORRUPT=1       appends a byte to anything piped into `cat >` (an upload that arrives damaged)
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -48,6 +53,12 @@ fi
 if [ -n "$FAKE_SSH_SLEEP" ]; then
   case "$cmd" in *"$FAKE_SSH_SLEEP_MATCH"*) exec sleep "$FAKE_SSH_SLEEP" ;; esac
 fi
+if [ "$FAKE_SSH_FISH" = 1 ]; then
+  case "$cmd" in
+    "/bin/sh -c "*) ;;
+    *" then "*|"if "*) echo "fish: Missing end to balance this if statement" >&2; exit 127 ;;
+  esac
+fi
 export HOME="$FAKE_SSH_HOME"
 if [ -n "$FAKE_SSH_UNAME" ]; then
   shim="$(dirname "$0")/uname-shim"
@@ -55,6 +66,27 @@ if [ -n "$FAKE_SSH_UNAME" ]; then
   printf '#!/bin/sh\necho "$FAKE_SSH_UNAME"\n' > "$shim/uname"
   chmod +x "$shim/uname"
   export PATH="$shim:$PATH"
+fi
+# A PATH of links to everything the real PATH has except the tools a test says the server lacks.
+without=""
+[ "$FAKE_SSH_NO_SHA256SUM" = 1 ] && without="$without sha256sum"
+[ "$FAKE_SSH_NO_GZIP" = 1 ] && without="$without gzip gunzip zcat"
+if [ -n "$without" ]; then
+  nodir="$(dirname "$0")/without$(echo "$without" | tr ' ' '-')-bin"
+  if [ ! -d "$nodir" ]; then
+    mkdir -p "$nodir.tmp.$$"
+    oldifs="$IFS"; IFS=:
+    for d in $PATH; do
+      for f in "$d"/*; do
+        b="${f##*/}"
+        case " $without " in *" $b "*) continue ;; esac
+        [ -e "$nodir.tmp.$$/$b" ] || ln -s "$f" "$nodir.tmp.$$/$b" 2>/dev/null
+      done
+    done
+    IFS="$oldifs"
+    mv "$nodir.tmp.$$" "$nodir" 2>/dev/null || rm -rf "$nodir.tmp.$$"
+  fi
+  export PATH="$nodir"
 fi
 if [ -n "$FAKE_SSH_LINGER" ]; then
   case "$cmd" in
@@ -66,4 +98,18 @@ if [ "$FAKE_SSH_CORRUPT" = 1 ]; then
     *"cat >"*) { cat; printf X; } | sh -c "$cmd"; exit $? ;;
   esac
 fi
+if [ -n "$FAKE_SSH_UPLOAD_COPY" ]; then
+  case "$cmd" in
+    *"cat >"*|*"gzip -dc >"*) tee "$FAKE_SSH_UPLOAD_COPY" | sh -c "$cmd"; exit $? ;;
+  esac
+fi
+# Tests SIGKILL the pid recorded above and expect it to be the bridge itself (the real ssh dying ends the link at once). macOS's
+# sh execs the last command of `sh -c`; dash (Linux) forks it, which would leave the bridge alive behind the killed shell.
+case "$cmd" in
+  *" bridge")
+    bin="${cmd% bridge}"
+    case "$bin" in "~/"*) bin="$HOME/${bin#"~/"}" ;; esac
+    # Only an existing binary: a missing one must still be answered by the shell (127, "not installed"), not by a failed exec (126).
+    if [ -x "$bin" ]; then exec "$bin" bridge; fi ;;
+esac
 exec sh -c "$cmd"

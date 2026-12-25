@@ -4,11 +4,6 @@ import AlloyRPC
 import AlloyTerminal
 import Foundation
 import MetalUITerminal
-#if canImport(Darwin)
-import Darwin
-#else
-import Glibc
-#endif
 
 /// `pty.start`, `pty.resize`, `pty.signal` and `pty.list`: shells that run inside the daemon, not inside any connection.
 ///
@@ -49,18 +44,8 @@ struct PtyService: HostService {
         return min(ReplayRing.terminalCap, max(64 << 10, overflow ? Int.max : bytes))
     }
 
-    struct PasswordEntry: Sendable, Equatable {
-        var name: String
-        var home: String
-        var shell: String
-    }
-
-    /// The server user's passwd entry.
-    static func passwordEntry() -> PasswordEntry? {
-        guard let entry = getpwuid(getuid()) else { return nil }
-        func text(_ p: UnsafeMutablePointer<CChar>?) -> String { p.map { String(cString: $0) } ?? "" }
-        return PasswordEntry(name: text(entry.pointee.pw_name), home: text(entry.pointee.pw_dir), shell: text(entry.pointee.pw_shell))
-    }
+    /// The server user's passwd entry (one implementation, shared with the login-shell lookup).
+    static func passwordEntry() -> PasswordEntry? { PasswordEntry.current() }
 
     /// The daemon's environment without `ALLOY_*`, `SHELL`/`HOME`/`USER`/`LOGNAME` filled from the passwd entry when missing,
     /// then `overrides` on top (which win, whatever their names).

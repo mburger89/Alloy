@@ -9,12 +9,17 @@ import MetalUI
 struct RemoteBanner: Component, Equatable {
     let remote: RemoteWindow
     let style: AppearanceStyle
+    @Environment(\.clipboard) var clipboard
 
     nonisolated static func == (a: Self, b: Self) -> Bool { a.remote === b.remote && a.style == b.style }
 
     var content: some ElementGroup {
         let _ = BodyProbe.hit("RemoteBanner")
-        let remote = remote, style = style
+        let remote = remote, style = style, clipboard = clipboard
+        // Copy puts the sudo command on the clipboard; every other button is the window's.
+        let press: (RemoteWindow.Banner.Action) -> Void = { action in
+            if action == .copyCommand { _ = clipboard.write(remote.lingerCommand) } else { remote.perform(action) }
+        }
         if let banner = remote.banner {
             HStack(spacing: Pixels(8)) {
                 Image(systemName: "server.rack").font(.system(size: 11)).foregroundColor(.warningInk).accessibilityHidden(true)
@@ -22,12 +27,12 @@ struct RemoteBanner: Component, Equatable {
                     .accessibilityIdentifier("remote-banner-text")
                 Spacer()
                 if let action = banner.action {
-                    Button(action.title) { remote.perform(action) }
+                    Button(action.title) { press(action) }
                         .buttonStyle(PillButtonStyle(style: style))
                         .accessibilityIdentifier("remote-banner-action")
                 }
                 if let alternate = banner.alternate {
-                    Button(alternate.title) { remote.perform(alternate) }
+                    Button(alternate.title) { press(alternate) }
                         .buttonStyle(PillButtonStyle(style: style))
                         .accessibilityIdentifier("remote-banner-alternate")
                 }

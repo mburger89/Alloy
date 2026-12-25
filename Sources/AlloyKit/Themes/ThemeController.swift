@@ -298,10 +298,10 @@ public final class ThemeController: ThemeWorkshop {
             isApplying = true
             defer { isApplying = false }
             try workspace.updateSettings(s)
+            unboundSettings = workspace.settings
         } else {
-            try s.save(appSupport: appSupport)
+            unboundSettings = try s.saveMerging(base: unboundSettings, appSupport: appSupport)
         }
-        unboundSettings = s
         apply()
     }
 

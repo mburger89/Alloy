@@ -1,11 +1,21 @@
 import AlloyCore
 import AlloyRemote
 import AlloyRPC
+import CHostSupport
 import Foundation
-#if canImport(Darwin)
-import Darwin
+
+// The allocator's options (Linux, where mimalloc is linked in) are set by a constructor in CHostSupport that runs before `main`,
+// before mimalloc makes its first arena. In a debug build a mimalloc other than the one the option numbers were checked
+// against, option defaults that read back wrong, or a constructor that did not run, stops here instead of leaving the daemon
+// holding a session's memory. (`assert` is compiled out of the -O debug build the VM tests run, so this is a plain check.)
+#if DEBUG
+if alloy_allocator_tuning_result() < 0 { fatalError("mimalloc options not applied (\(alloy_allocator_tuning_result()))") }
 #else
-import Glibc
+// A release build keeps running (the daemon works without the tuning, only with a larger idle footprint), but says so once.
+do {
+    let tuning = alloy_allocator_tuning_result()
+    if tuning < 0 { AlloyLog.logger(.host).error("allocator tuning not applied (code \(tuning, privacy: .public))") }
+}
 #endif
 
 // alloy-host daemon | bridge | stop | mcp --session <id> | hook --session <id> | --version
@@ -27,13 +37,19 @@ default:
 enum Stop {
     static func run() -> Int32 {
         signal(SIGPIPE, SIG_IGN)
-        // One budget for everything below (launchctl calls included): a hung daemon or launchctl must not hang `stop`
+        // One budget for everything below (launchctl and systemctl calls included): a hung daemon or launchctl must not hang `stop`
         // (or whoever waits for it). Give up after 5 s.
         DispatchQueue.global().asyncAfter(deadline: .now() + 5) { exit(1) }
         // Delete the plist first, so the stop holds across logins even when a slow launchctl below runs out the budget; then
         // boot the launchd agent out.
+        #if os(Linux)
+        // The systemd user service: disable and stop it without waiting for the daemon to end, remove the unit, reload. Then
+        // wait for the socket to close below. Nothing is called with ALLOY_HOST_LAUNCHD=0 or when there is no unit.
+        if LaunchAgent.isEnabled() { SystemdUnit.disableAndRemove() }
+        #else
         if LaunchAgent.isEnabled() { LaunchAgent.removePlist() }
         LaunchAgent.bootOut()
+        #endif
         let fd: Int32
         do {
             guard let connected = try UnixSocket.connect(HostPaths.socket()) else { return 0 }

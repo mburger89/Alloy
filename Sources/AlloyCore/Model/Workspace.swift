@@ -1,7 +1,6 @@
 import Foundation
 import MetalUICodeBuffer
 import Observation
-import os
 
 private enum PendingControlKind { case initialize, setModel(String), setMode(String), setEffort(String?) }
 
@@ -124,8 +123,12 @@ public final class Workspace {
     public internal(set) var treePrompt: TreePrompt?
     /// Moves an item of this Mac's disk to the Trash. Tests replace it, so no test touches the real Trash.
     @ObservationIgnored public var trashLocalItem: @Sendable (URL) async throws -> Void = { url in
+        #if os(macOS)
         // host-local: only a project on this Mac moves to the Trash (a remote host deletes after a question)
         try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+        #else
+        throw CocoaError(.featureUnsupported)
+        #endif
     }
     /// The project search's model. Nothing but the Search tab observes it.
     @ObservationIgnored public let search = SearchModel()
@@ -247,6 +250,10 @@ public final class Workspace {
         set { focusedCodePane = newValue ? .chat : nil }
     }
 
+    /// What holds the keyboard in this workspace's window, as an opaque identity; nil for nothing. Set by the UI layer, so
+    /// something that takes the keyboard late (a terminal whose shell is still starting) can tell that the user moved on.
+    @ObservationIgnored public var focusedElement: (@MainActor () -> AnyHashable?)?
+
     /// A code view of `pane` gained (`true`) or lost focus. A loss clears the flag only while it still names `pane`,
     /// so a blur arriving after another view's gain leaves that view focused.
     public func codeFocusChanged(_ focused: Bool, pane: PaneID) {
@@ -314,7 +321,9 @@ public final class Workspace {
     @ObservationIgnored public private(set) var notesTools: [MCPTool] = []
     /// The shared knowledge pool (notes and reads across projects); nil until the first load, and for good when it
     /// could not open (knowledge then stays in memory for the run).
+    #if canImport(SQLite3)
     @ObservationIgnored var pool: KnowledgePool?
+    #endif
     /// The projects whose files this workspace's notes tools may name, refreshed with the view.
     @ObservationIgnored var knowledgeScope: KnowledgeScope
     /// The pool's `data_version` at the last load, and what the pool held for the rows in view (the diff baselines).
@@ -326,7 +335,9 @@ public final class Workspace {
     @ObservationIgnored var dirtyReads: Set<ReadGroup> = []
     @ObservationIgnored var poolErrorReported = false
     /// The loopback MCP server; nil until the workspace has loaded, or when it could not start.
+    #if canImport(Network)
     @ObservationIgnored var localServer: LocalServer?
+    #endif
     @ObservationIgnored private var serverStart: Task<Void, Never>?
     /// Where sessions reach the local server, once it runs. Task 5 builds `--mcp-config` from this and `mcpToken(for:)`.
     public internal(set) var serverURL: URL?
@@ -599,7 +610,9 @@ public final class Workspace {
         _ = await ledgerWrite?.value
         await sessionsWrite?.value
         await generationsWrite?.value
+        #if canImport(SQLite3)
         pool?.flush()
+        #endif
         await toldWrite?.value
         await overlapToldWrite?.value
         await claimsWrite?.value
@@ -621,6 +634,8 @@ public final class Workspace {
 
     @ObservationIgnored package let appSupport: URL
     public private(set) var settings: AlloySettings
+    /// The settings as this process last read or wrote them: a save writes only what changed since (`saveMerging`).
+    @ObservationIgnored private var settingsBase: AlloySettings
     @ObservationIgnored package private(set) var settingsGeneration = 0
     /// The `claude` path auto-detection finds, once `detectClaude()` has run.
     public private(set) var detectedClaudePath: String?
@@ -728,7 +743,7 @@ public final class Workspace {
     /// Launches between their start and end; `stopAll()` waits for them to drain.
     @ObservationIgnored private var launchesInFlight = 0
     @ObservationIgnored var sessionLaunchFiles: SessionLaunchFiles { SessionLaunchFiles(supportDirectory: appSupport) }
-    private static let sweptLaunchRoots = OSAllocatedUnfairLock(initialState: Set<String>())
+    private static let sweptLaunchRoots = UnfairLock(initialState: Set<String>())
     /// Clears a crashed run's leftovers once per process and support directory, before this process writes any.
     static func sweepLaunchFilesOnce(_ files: SessionLaunchFiles) {
         if sweptLaunchRoots.withLock({ $0.insert(files.root.path).inserted }) { files.removeAll() }
@@ -771,7 +786,7 @@ public final class Workspace {
         // host-local: guarded by host.id == .local (a project on another host takes the host branch)
         self.home = home ?? (host.id == .local ? FileManager.default.homeDirectoryForCurrentUser : host.processes.home)
         self.fileIndex = FileIndex(root: projectRoot, host: host)
-        self.projectRoot = projectRoot; self.appSupport = appSupport; self.settings = settings
+        self.projectRoot = projectRoot; self.appSupport = appSupport; self.settings = settings; settingsBase = settings
         self.locate = locate ?? Self.hostLocate(host); self.loginPATH = loginPATH; self.makeTransport = makeTransport; self.now = now; self.writeFile = writeFile ?? Self.hostWriteFile(host)
         self.makeACPTransport = makeACPTransport; self.baseAgentDefinitions = agentDefinitions
         self.agentSecrets = agentSecrets; self.agentDetector = agentDetector
@@ -817,13 +832,17 @@ public final class Workspace {
 
     public func setPluginMCPTools(_ tools: [any MCPTool]) async {
         pluginMCPTools = tools
+        #if canImport(Network)
         await localServer?.setPluginTools(tools)
+        #endif
     }
 
     /// Takes `.plugin(id)` from every live token at once.
     public func revokePluginScope(_ id: String) async {
         for session in Array(remoteLaunchScopes.keys) { remoteLaunchScopes[session]?.remove(.plugin(id)) }
+        #if canImport(Network)
         await localServer?.removeScope(.plugin(id))
+        #endif
     }
 
     /// Test seam: makes the next server start fail, as a busy or denied listener would.
@@ -833,6 +852,7 @@ public final class Workspace {
     func startServer() async {
         if let serverStart { await serverStart.value; return }
         guard !isShuttingDown else { return }
+        #if canImport(Network)
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             let server = LocalServer(tools: allMCPTools, onListenerFailure: { [weak self] error in
@@ -857,6 +877,10 @@ public final class Workspace {
         }
         serverStart = task
         await task.value
+        #else
+        // No Network.framework here: the loopback MCP listener is the laptop's, a Linux host never starts one.
+        report("Shared notes are unavailable: no local MCP server on this platform")
+        #endif
     }
 
     /// The listener died after it was ready. Its port is free again, so nothing may keep pointing sessions at it: a
@@ -864,21 +888,29 @@ public final class Workspace {
     /// calls. New launches go without sharing; sessions already running keep a dead URL until their next relaunch.
     package func listenerFailed(_ error: Error) async {
         report("Shared notes stopped working: \(error.localizedDescription)")
+        #if canImport(Network)
         let server = localServer
         localServer = nil
+        #endif
         serverURL = nil
         mcpTokens.removeAll()
+        #if canImport(Network)
         await server?.stop()
+        #endif
     }
 
     /// The bearer token for a session, minted on first use. Nil when the server is not running.
     func mcpToken(for id: UUID, scopes: Set<MCPToolScope>) async -> String? {
         await startServer()
         await revocations[id]?.value
+        #if canImport(Network)
         guard !isShuttingDown, let server = localServer else { return nil }
         let token = await server.token(for: id, scopes: scopes)
         mcpTokens[id] = token
         return token
+        #else
+        return nil
+        #endif
     }
 
     /// Revocations in flight; a relaunch of the same session waits for its own, so a new token is never revoked.
@@ -887,6 +919,7 @@ public final class Workspace {
     private func revokeToken(for id: UUID) {
         remoteLaunchScopes.removeValue(forKey: id)
         remoteReplayFilters.removeValue(forKey: id)
+        #if canImport(Network)
         guard mcpTokens.removeValue(forKey: id) != nil, let server = localServer else { return }
         let previous = revocations[id]
         revocations[id] = track { [weak self] in
@@ -894,6 +927,7 @@ public final class Workspace {
             await server.revoke(session: id)
             if self?.mcpTokens[id] == nil { self?.revocations.removeValue(forKey: id) }
         }
+        #endif
     }
 
     // MARK: Sessions
@@ -970,9 +1004,12 @@ public final class Workspace {
 
     /// Saves to Alloy's own settings file and applies to launches from now on. Running sessions are untouched.
     /// With `persist: false` the settings take effect in memory only (a slider drag's live steps); call ``persistSettings()`` when the edit ends.
-    public func updateSettings(_ s: AlloySettings, persist: Bool = true) throws {
+    /// A save keeps what other processes wrote meanwhile, and those values take effect here too.
+    public func updateSettings(_ new: AlloySettings, persist: Bool = true) throws {
+        var s = new
         if persist {
-            try s.save(appSupport: appSupport)
+            s = try s.saveMerging(base: settingsBase, appSupport: appSupport)
+            settingsBase = s
             settingsSaveCount += 1
             settingsUnsaved = false
         } else {
@@ -1009,6 +1046,13 @@ public final class Workspace {
         if persist { onSettingsSaved?(s) }
     }
 
+    /// Settings another workspace of this process has just saved: they take effect here without a write.
+    public func adoptSavedSettings(_ s: AlloySettings) throws {
+        settingsBase = s
+        try updateSettings(s, persist: false)
+        settingsUnsaved = false
+    }
+
     /// How many times the settings were written to disk; tests count drag saves with it.
     @ObservationIgnored public private(set) var settingsSaveCount = 0
     @ObservationIgnored private var settingsUnsaved = false
@@ -1016,10 +1060,7 @@ public final class Workspace {
     /// Writes settings changed with `persist: false` to disk, once. Nothing to write is a no-op.
     public func persistSettings() throws {
         guard settingsUnsaved else { return }
-        try settings.save(appSupport: appSupport)
-        settingsSaveCount += 1
-        settingsUnsaved = false
-        onSettingsSaved?(settings)
+        try updateSettings(settings)
     }
 
     /// Replaces the session's process with a fresh `--resume` one carrying the current settings, once the session
@@ -1260,10 +1301,10 @@ public final class Workspace {
         }
         let exe: URL
         do { exe = try await resolveExecutable() } catch let e as ClaudeNotFound {
-            failLaunch(s, "claude not found. Tried: \(e.tried.joined(separator: ", ")). Set a path in Alloy settings or ALLOY_CLAUDE_PATH.", hint: Self.claudeInstallHint)
+            failLaunch(s, claudeNotFoundMessage(tried: e.tried), hint: claudeHint)
             return
         } catch {
-            failLaunch(s, "Could not locate claude: \(error.localizedDescription)", hint: Self.claudeInstallHint)
+            failLaunch(s, "Could not locate claude: \(error.localizedDescription)", hint: claudeHint)
             return
         }
         // The scopes the session had before this launch froze today's (a session that turns out to be running keeps the ones it launched with).
@@ -1333,7 +1374,7 @@ public final class Workspace {
         }
         let stream: AsyncStream<ProcessEvent>
         do { stream = try await transport.start() } catch {
-            failLaunch(s, "Could not start claude: \(error.localizedDescription)", hint: Self.claudeInstallHint)
+            failLaunch(s, "Could not start claude: \(error.localizedDescription)", hint: claudeHint)
             return
         }
         if stoppedDuringLaunch.contains(s.id) || isShuttingDown {
@@ -1479,6 +1520,22 @@ public final class Workspace {
 
     /// What to do when Claude cannot be found or started; shown with every Claude launch failure.
     public static let claudeInstallHint = "Install Claude Code and run `claude` once to sign in, or set its path in Settings"
+
+    /// The server's name in a remote project; nil on this Mac.
+    private var claudeServer: String? { if case .remote(let alias) = host.id { alias } else { nil } }
+
+    /// ``claudeInstallHint``, or for a remote project what to do on its server.
+    private var claudeHint: String {
+        guard let server = claudeServer else { return Self.claudeInstallHint }
+        return "Install Claude Code on \(server) and run `claude` there once to sign in"
+    }
+
+    private func claudeNotFoundMessage(tried: [String]) -> String {
+        let list = tried.filter { !$0.isEmpty }.joined(separator: ", ")
+        let listed = list.isEmpty ? "" : " Tried: \(list)."
+        if let server = claudeServer { return "claude not found on \(server).\(listed)" }
+        return "claude not found.\(listed) Set a path in Alloy settings or ALLOY_CLAUDE_PATH."
+    }
 
     /// Marks the launch failed. The reason (with `hint`, when given) is the session's status text, an error notice in
     /// its transcript, and the chat's failure row, whether or not a message was waiting.
@@ -2040,7 +2097,12 @@ public final class Workspace {
     /// SIGKILL, bounded at about 3 s) concurrently, and this returns only once they have exited.
     public func stopAll() async {
         isShuttingDown = true
-        if servedFlush != nil { flushServedNotes(); pool?.flush() }
+        if servedFlush != nil {
+            flushServedNotes()
+            #if canImport(SQLite3)
+            pool?.flush()
+            #endif
+        }
         for id in Set(acpFsApprovals.values.map(\.session)) { cancelACPFsApprovals(session: id) }
         search.shutdown()
         await flushUIState()
@@ -2049,8 +2111,10 @@ public final class Workspace {
         stopWatching()
         await serverStart?.value
         mcpTokens.removeAll()
+        #if canImport(Network)
         if let server = localServer { await server.stop() }
         localServer = nil
+        #endif
         let entries = live
         live.removeAll()
         for entry in entries.values { entry.task.cancel() }

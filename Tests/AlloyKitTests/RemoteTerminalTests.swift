@@ -85,6 +85,91 @@ import Testing
         await rig.close()
     }
 
+    /// A remote shell starts after the host answered, so the command's focus request comes before the terminal view exists.
+    /// The new terminal still takes the keyboard once it does, from the palette and from the strip's "+". Scripted ptys.
+    @Test func aNewRemoteTerminalTakesTheKeyboardOnceItExists() async throws {
+        let rig = try RemoteWindowRig()
+        defer { rig.ssh.shutdown() }
+        let ptys = ScriptedPtySpawner()
+        try await rig.open(terminalSpawner: ptys)
+        rig.workspace.setMode(.code)
+        rig.tick()
+        let store = try #require(rig.workspace.terminalHooksOwner as? TerminalPanelStore)
+        func typed(_ text: String, into index: Int) async {
+            await rig.until("focus") { store.hasFocus }
+            rig.window.typeText(text)
+            await rig.until("\(text) at the pty") { String(decoding: ptys.spawned[index].written, as: UTF8.self).contains(text) }
+        }
+        // The usual state: a file is open and its editor has the keyboard when the palette opens.
+        await rig.workspace.open("a.swift")
+        rig.tick()
+        rig.workspace.pendingEditorFocus = .group(rig.workspace.codeLayout.focusedGroupID)
+        await rig.until("editor focus") { rig.workspace.focusedCodePane != nil }
+        rig.window.typeKey("p", modifierFlags: [.command, .shift])
+        await rig.until("palette") { rig.exists("command-palette-field") }
+        rig.window.typeText("View: New Terminal")
+        rig.tick()
+        rig.window.typeKey(.return)
+        await rig.until("first shell") { ptys.spawned.count == 1 }
+        await typed("ls", into: 0)
+        // "+" with the keyboard in the editor: the new tab's terminal takes it.
+        rig.workspace.pendingEditorFocus = .group(rig.workspace.codeLayout.focusedGroupID)
+        await rig.until("editor focus") { rig.workspace.focusedCodePane != nil && !store.hasFocus }
+        try rig.click("terminal-new")
+        await rig.until("second shell") { ptys.spawned.count == 2 }
+        await typed("pwd", into: 1)
+        await rig.close()
+    }
+
+    /// The user went to the editor while the remote shell was starting: the terminal does not take the keyboard back.
+    @Test func aStartingRemoteTerminalDoesNotStealTheKeyboardFromTheEditor() async throws {
+        let rig = try RemoteWindowRig()
+        defer { rig.ssh.shutdown() }
+        let ptys = ScriptedPtySpawner()
+        try await rig.open(terminalSpawner: ptys)
+        rig.workspace.setMode(.code)
+        await rig.workspace.open("a.swift")
+        rig.tick()
+        let store = try #require(rig.workspace.terminalHooksOwner as? TerminalPanelStore)
+        rig.workspace.newTerminalTab()
+        // No await: the shell cannot have started yet.
+        #expect(ptys.spawned.isEmpty)
+        rig.workspace.pendingEditorFocus = .group(rig.workspace.codeLayout.focusedGroupID)
+        rig.tick()
+        #expect(rig.workspace.focusedCodePane != nil)
+        await rig.until("shell") { ptys.spawned.count == 1 }
+        rig.tick(6)
+        #expect(!store.hasFocus)
+        #expect(rig.workspace.focusedCodePane != nil)
+        await rig.close()
+    }
+
+    /// Any other field counts too: what is typed there never reaches the remote shell.
+    @Test func aStartingRemoteTerminalLeavesTheKeyboardInQuickOpen() async throws {
+        let rig = try RemoteWindowRig()
+        defer { rig.ssh.shutdown() }
+        let ptys = ScriptedPtySpawner()
+        try await rig.open(terminalSpawner: ptys)
+        rig.workspace.setMode(.code)
+        await rig.workspace.open("a.swift")
+        rig.tick()
+        let store = try #require(rig.workspace.terminalHooksOwner as? TerminalPanelStore)
+        rig.workspace.newTerminalTab()
+        // No await until the field has the keyboard, so the shell cannot have started.
+        rig.window.typeKey("p", modifierFlags: .command)
+        rig.tick()
+        #expect(ptys.spawned.isEmpty && rig.exists("quick-open-field"))
+        await rig.until("shell") { ptys.spawned.count == 1 }
+        rig.tick(6)
+        #expect(!store.hasFocus)
+        rig.window.typeText("zz")
+        rig.tick()
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(ptys.spawned[0].written.isEmpty)
+        #expect(rig.exists("quick-open-field"))
+        await rig.close()
+    }
+
     @Test func quitDetachesAndReopenReattachesTheSameShell() async throws { try await quitAndReopen(storeFirst: false) }
 
     /// `main.swift` adopts the window (building its store) before `restore()`: the store learns of the restore from the workspace.
@@ -254,10 +339,10 @@ import Testing
         await rig.until("session") { manager.session(for: pane) != nil }
         manager.write(pane, Array("echo BEFORE-$((1+1))\n".utf8))
         _ = await waitForScreen(rig, store, pane, "first output") { $0.contains("BEFORE-2") }
-        // A command that prints while the link is down.
-        manager.write(pane, Array("sleep 2; echo DURING-$((2+2))\n".utf8))
-        // The link is cut only once the shell has the typed line (its echo is on the screen): a fixed sleep lost the line under load.
-        _ = await waitForScreen(rig, store, pane, "the typed line") { $0.filter { !$0.isWhitespace }.contains("sleep2;echoDURING-$((2+2))") }
+        // A command that prints while the link is down. The link is cut only once the shell is running the line (its first output is
+        // on the screen): a fixed sleep lost the line under load, and the typed line's echo is redrawn by the line editor.
+        manager.write(pane, Array("echo GOT-$((1+2)); sleep 2; echo DURING-$((2+2))\n".utf8))
+        _ = await waitForScreen(rig, store, pane, "the running line") { $0.contains("GOT-3") }
         try rig.killLink()
         await rig.until("backing off") { if case .reconnecting = rig.connection.state { rig.clock.sleeping > 0 } else { false } }
         #expect(rig.label("remote-banner-text") == "Reconnecting to \(rig.alias)\u{2026}")

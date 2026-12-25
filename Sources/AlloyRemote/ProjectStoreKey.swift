@@ -1,4 +1,4 @@
-import CryptoKit
+import AlloyCore
 import Foundation
 
 /// The name of a project's shared store directory on a host, `<hello.storeRoot>/<key>`. The daemon's store-ownership rule
@@ -9,7 +9,7 @@ public enum ProjectStoreKey {
 
     /// The first 16 hex characters of the SHA-256 of `path`, as given.
     public static func hash(_ path: String) -> String {
-        SHA256.hash(data: Data(path.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+        SHA256Digest.hexString(ofDigest: Array(SHA256Digest.hash(Data(path.utf8)).prefix(8)))
     }
 
     /// An absolute path with `.`, `..` and repeated slashes resolved, lexically (no symlink is followed); a relative path stays

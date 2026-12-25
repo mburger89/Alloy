@@ -51,7 +51,7 @@ public actor ClaudeProcess: LocalProcessTransport {
     private let configuration: LaunchConfiguration
     private let environment: [String: String]
     private let argumentsPrefix: [String]
-    private var process: Process?
+    private var process: ManagedProcess?
     private var stdin: FileHandle?
     private let writeQueue = DispatchQueue(label: "alloy.claude.stdin")
     private var started = false
@@ -82,7 +82,7 @@ public actor ClaudeProcess: LocalProcessTransport {
         started = true
 
         // host-local: spawns the claude CLI on this Mac; Workspace refuses this transport for a remote project (LocalProcessTransport)
-        let p = Process()
+        let p = ManagedProcess()
         p.executableURL = configuration.executable
         p.arguments = argumentsPrefix + configuration.arguments()
         p.currentDirectoryURL = configuration.projectDirectory
@@ -108,7 +108,7 @@ public actor ClaudeProcess: LocalProcessTransport {
             statusCont.finish()
         }
 
-        do { try p.run() } catch {
+        do { try withDefaultSignalMask { try p.run() } } catch {
             started = false
             AlloyLog.logger(.agents).error("claude failed to launch: \(error.localizedDescription)")
             outHandle.readabilityHandler = nil
@@ -121,7 +121,9 @@ public actor ClaudeProcess: LocalProcessTransport {
         }
         process = p
         let writer = inPipe.fileHandleForWriting
+        #if canImport(Darwin)
         _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
+        #endif   // Linux: the daemon ignores SIGPIPE process-wide and writes see EPIPE
         stdin = writer
         // Close our copies of the child's ends.
         try? inPipe.fileHandleForReading.close()

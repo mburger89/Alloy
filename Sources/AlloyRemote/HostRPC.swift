@@ -62,6 +62,8 @@ public enum HostRPC {
         case agentWhileAway = "agent.whileAway", agentWhileAwayClear = "agent.whileAwayClear"
         // every pty and agent session of this user
         case hostStopSessions = "host.stopSessions", hostSessions = "host.sessions"
+        // Linux: `loginctl enable-linger` for the daemon's own user, which the app offers (never the daemon on its own)
+        case hostEnableLinger = "host.enableLinger"
         // ptys run in the daemon; their output is a resumable stream
         case ptyStart = "pty.start", ptyResize = "pty.resize", ptySignal = "pty.signal", ptyList = "pty.list"
         // lifecycle
@@ -102,7 +104,7 @@ public enum HostRPC {
             case .agentList: AgentListParams.self
             case .agentWhileAway: WhileAwayParams.self
             case .agentWhileAwayClear: WhileAwayClearParams.self
-            case .hostStopSessions, .hostSessions: Empty.self
+            case .hostStopSessions, .hostSessions, .hostEnableLinger: Empty.self
             case .ptyStart: PtyStartParams.self
             case .ptyResize: PtyResizeParams.self
             case .ptySignal: PtySignalParams.self
@@ -123,7 +125,7 @@ public enum HostRPC {
             case .walkFiles: WalkFilesResult.self
             case .stamp, .lstamp: StampResult.self
             case .replaceAtomically: ReplaceAtomicallyResult.self
-            case .write, .append, .remove, .move, .createDirectory, .stop, .ping, .watchAck, .watchStop, .searchCancel, .streamAck, .streamClose, .agentSend, .agentStop, .agentWhileAwayClear, .ptyResize, .ptySignal:
+            case .write, .append, .remove, .move, .createDirectory, .stop, .ping, .watchAck, .watchStop, .searchCancel, .streamAck, .streamClose, .agentSend, .agentStop, .agentWhileAwayClear, .ptyResize, .ptySignal, .hostEnableLinger:
                 Empty.self
             case .list: ListResult.self
             case .kind: KindResult.self
@@ -232,15 +234,24 @@ public enum HostRPC {
         /// The server user's own home (`$HOME` of the daemon, else its passwd entry): where `claude` keeps `~/.claude`, and what a
         /// terminal or a command lookup means by `~`. `home` is the daemon's own folder (`~/.alloy/host`). Nil from an older daemon.
         public var userHome: String?
+        /// What keeps this daemon running: "launchd" (macOS), "systemd" (a Linux `systemd --user` service) or "none" (started
+        /// detached by a bridge). Nil from an older daemon. A client ignores it when absent.
+        public var supervisor: String?
+        /// Linux: whether the user's systemd instance outlives their last login (`loginctl enable-linger`), which a daemon under
+        /// systemd needs to keep running after the ssh session ends. Asked again on each hello. Nil on macOS and from an older daemon.
+        public var linger: Bool?
         public init(home: String, storeRoot: String, os: String, arch: String, version: String, agentsAvailable: Bool,
-                    release: String = "0.0.0", features: [String] = [], loginShell: String? = nil, userHome: String? = nil) {
+                    release: String = "0.0.0", features: [String] = [], loginShell: String? = nil, userHome: String? = nil,
+                    supervisor: String? = nil, linger: Bool? = nil) {
             self.userHome = userHome
+            self.supervisor = supervisor
+            self.linger = linger
             self.home = home; self.storeRoot = storeRoot; self.os = os; self.arch = arch
             self.version = version; self.agentsAvailable = agentsAvailable; self.release = release
             self.features = features; self.loginShell = loginShell
         }
 
-        private enum CodingKeys: String, CodingKey { case home, storeRoot, os, arch, version, agentsAvailable, release, features, loginShell, userHome }
+        private enum CodingKeys: String, CodingKey { case home, storeRoot, os, arch, version, agentsAvailable, release, features, loginShell, userHome, supervisor, linger }
 
         public init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -254,6 +265,8 @@ public enum HostRPC {
             features = try c.decodeIfPresent([String].self, forKey: .features) ?? []
             loginShell = try c.decodeIfPresent(String.self, forKey: .loginShell)
             userHome = try c.decodeIfPresent(String.self, forKey: .userHome)
+            supervisor = try c.decodeIfPresent(String.self, forKey: .supervisor)
+            linger = try c.decodeIfPresent(Bool.self, forKey: .linger)
         }
     }
 

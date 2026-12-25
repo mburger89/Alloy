@@ -11,6 +11,7 @@ extension ConnectFailure {
         case .unreachable(let detail), .timedOut(let detail): self = .unreachable(detail)
         case .notInstalled: self = .notInstalled
         case .unsupported(let uname): self = .unsupported(uname)
+        case .noServerProgram(let platform): self = .noServerProgram(platform)
         case .versionMismatch(let detail): self = .versionMismatch(detail)
         case .badAlias: self = .other("that isn't a host name ssh can use.")
         case .bridgeRefused, .exited: self = .other(String(describing: error))
@@ -43,12 +44,11 @@ public final class LiveRemoteBrowser: RemoteBrowsing {
 
     /// The production browser: the bundled helper, through the user's own ssh. Each value is read at the first connect,
     /// so a launch that never connects looks nothing up.
-    public static func live(localBinary: @escaping @Sendable () -> URL?, clientID: @escaping @MainActor @Sendable () -> UUID,
+    public static func live(binaries: @escaping HostBinary.Lookup, clientID: @escaping @MainActor @Sendable () -> UUID,
                             clientName: @escaping @MainActor @Sendable () -> String) -> LiveRemoteBrowser {
         LiveRemoteBrowser { target in
-            guard let binary = localBinary() else { throw ConnectFailure.other(RemoteWindow.missingHelper) }
             let id = await clientID(), name = await clientName()
-            let remote = try await HostInstaller.ensureInstalled(target, localBinary: binary)
+            let remote = try await HostInstaller.ensureInstalled(target, binaries: binaries)
             return try await SSHLink.open(target, remoteBinary: remote, clientID: id, clientName: name)
         }
     }

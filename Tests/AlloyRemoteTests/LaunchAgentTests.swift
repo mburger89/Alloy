@@ -87,6 +87,8 @@ private func installCurrent(_ host: HostFixture) throws {
         await mux.close()
     }
 
+    // launchd only: on Linux the bridge uses the systemd user service (SystemdUnitTests), never launchctl.
+    #if os(macOS)
     @Test func bridgeFallsBackToSetsidWithoutGUISession() async throws {
         let host = HostFixture()
         defer { host.shutdown() }
@@ -261,6 +263,7 @@ private func installCurrent(_ host: HostFixture) throws {
             await mux.close()
         }
     }
+    #endif
 
     @Test func sigtermCleansUpAndExitsZero() async throws {
         let host = HostFixture()

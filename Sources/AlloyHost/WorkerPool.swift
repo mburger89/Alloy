@@ -113,7 +113,11 @@ final class WorkerPool: @unchecked Sendable {
             guard let job else { return }
             // A thread of our own has no autorelease pool: without one, buffers Foundation hands back autoreleased (a
             // `FileHandle` read) are never freed.
+            #if canImport(ObjectiveC)
             autoreleasepool { job() }
+            #else
+            job()
+            #endif
             condition.withLock { running -= 1 }
         }
     }

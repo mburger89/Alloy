@@ -9,7 +9,7 @@ public enum ConnectionState: Equatable, Sendable {
     case connected
     /// The link is down and attempt `attempt` (1-based) is waiting out its backoff or running.
     case reconnecting(attempt: Int)
-    /// An error that retrying cannot fix (`authFailed`, `hostKey`, `unsupported`, `badAlias`, `versionMismatch`). No timer runs;
+    /// An error that retrying cannot fix (`authFailed`, `hostKey`, `unsupported`, `badAlias`, `versionMismatch`, `noServerProgram`). No timer runs;
     /// `retryNow()` starts over (the user fixed their key, say).
     case failed(SSHError)
     /// `stopServer()` is running. It ends in `.stopped(serverStopped: true)`, or in `.failed` when the host could not be reached
@@ -66,7 +66,7 @@ public final class RemoteConnection {
     public private(set) var failedAttempts = 0
 
     @ObservationIgnored private let target: SSHTarget
-    @ObservationIgnored private let localBinary: URL
+    @ObservationIgnored private let binaries: HostBinary.Lookup
     @ObservationIgnored private let clientID: UUID
     @ObservationIgnored private let clientName: String
     @ObservationIgnored private let clock: any AutosaveClock
@@ -109,18 +109,26 @@ public final class RemoteConnection {
     static let stableAfter = 30.0
     static let stopServerDeadline = 15.0
 
-    public convenience init(target: SSHTarget, localBinary: URL, clientID: UUID, clientName: String,
+    public convenience init(target: SSHTarget, binaries: @escaping HostBinary.Lookup, clientID: UUID, clientName: String,
                 clock: any AutosaveClock = SystemAutosaveClock(), network: any NetworkEvents = SystemNetworkEvents()) {
-        self.init(target: target, localBinary: localBinary, clientID: clientID, clientName: clientName, clock: clock, network: network,
+        self.init(target: target, binaries: binaries, clientID: clientID, clientName: clientName, clock: clock, network: network,
                   environment: { [:] }, commandTimeout: .seconds(30), probeTimeout: .seconds(3))
     }
 
-    /// Tests pass the fake ssh's environment (read at each attempt, so a test can change it between attempts).
-    init(target: SSHTarget, localBinary: URL, clientID: UUID, clientName: String, clock: any AutosaveClock,
+    /// Tests pass the fake ssh's environment (read at each attempt, so a test can change it between attempts), and one binary
+    /// for every platform.
+    convenience init(target: SSHTarget, localBinary: URL, clientID: UUID, clientName: String, clock: any AutosaveClock,
+                     network: any NetworkEvents, environment: @escaping @Sendable () -> [String: String?], commandTimeout: Duration,
+                     probeTimeout: Duration) {
+        self.init(target: target, binaries: { _ in localBinary }, clientID: clientID, clientName: clientName, clock: clock,
+                  network: network, environment: environment, commandTimeout: commandTimeout, probeTimeout: probeTimeout)
+    }
+
+    init(target: SSHTarget, binaries: @escaping HostBinary.Lookup, clientID: UUID, clientName: String, clock: any AutosaveClock,
          network: any NetworkEvents, environment: @escaping @Sendable () -> [String: String?], commandTimeout: Duration,
          probeTimeout: Duration) {
         self.target = target
-        self.localBinary = localBinary
+        self.binaries = binaries
         self.clientID = clientID
         self.clientName = clientName
         self.clock = clock
@@ -144,7 +152,7 @@ public final class RemoteConnection {
     /// install after a reinstall attempt) retries with backoff.
     static func retries(_ error: SSHError) -> Bool {
         switch error {
-        case .authFailed, .hostKey, .unsupported, .badAlias, .versionMismatch: false
+        case .authFailed, .hostKey, .unsupported, .badAlias, .versionMismatch, .noServerProgram: false
         case .unreachable, .notInstalled, .bridgeRefused, .exited, .timedOut: true
         }
     }
@@ -320,14 +328,14 @@ public final class RemoteConnection {
         let env = environment()
         var remote = remoteBinary
         if firstConnect || remote == nil {
-            remote = try await HostInstaller.ensureInstalled(target, localBinary: localBinary, environment: env, commandTimeout: commandTimeout)
+            remote = try await HostInstaller.ensureInstalled(target, binaries: binaries, environment: env, commandTimeout: commandTimeout)
             remoteBinary = remote
         }
         do {
             return try await SSHLink.open(target, remoteBinary: remote ?? "", clientID: clientID, clientName: clientName, environment: env)
         } catch SSHError.notInstalled where !firstConnect {
             // The server lost its install (wiped, or never finished): put it back and try the open once more.
-            let reinstalled = try await HostInstaller.ensureInstalled(target, localBinary: localBinary, environment: env,
+            let reinstalled = try await HostInstaller.ensureInstalled(target, binaries: binaries, environment: env,
                                                                       commandTimeout: commandTimeout)
             remoteBinary = reinstalled
             return try await SSHLink.open(target, remoteBinary: reinstalled, clientID: clientID, clientName: clientName, environment: env)

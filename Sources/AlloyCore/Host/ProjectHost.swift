@@ -99,7 +99,7 @@ public protocol HostFileSystem: Sendable {
     /// Creates the last folder of `url` (and any parents) and says whether it made it: false when it already existed. A local
     /// host does it in one step, so two processes racing for a name cannot both win; another host checks, then creates.
     func createDirectoryExclusively(_ url: URL) async throws -> Bool
-    func realpath(_ url: URL) async -> URL                           // FSEventsSource.realPath semantics
+    func realpath(_ url: URL) async -> URL                           // FileWatchPaths.realPath semantics
 }
 
 /// The outcome of one process run; mirrors `GitResult`.

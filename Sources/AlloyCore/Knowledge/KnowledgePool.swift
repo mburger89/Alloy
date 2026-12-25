@@ -1,14 +1,6 @@
+#if canImport(SQLite3)
 import Foundation
 import SQLite3
-
-/// A project Alloy has opened on this Mac.
-public struct KnownProject: Sendable, Equatable {
-    /// A real path.
-    public var root: String
-    /// The root's last path component.
-    public var name: String
-    public init(root: String, name: String) { self.root = root; self.name = name }
-}
 
 /// Notes and read records shared by every project window, kept in one SQLite file. Each pool owns one connection
 /// guarded by a serial queue; reads are synchronous and writes queue behind earlier ones, so a read on the same pool
@@ -581,13 +573,4 @@ public final class KnowledgePool: @unchecked Sendable {
         failureLock.withLock { failedInserts.formUnion(inserts); failedDeletes.formUnion(deletes) }
     }
 }
-
-/// One session's reads of one file, to be written as a group; empty `entries` deletes the group.
-public struct ReadGroupWrite: Sendable {
-    public var session: UUID
-    public var path: String
-    public var entries: [ReadEntry]
-    public init(session: UUID, path: String, entries: [ReadEntry]) {
-        self.session = session; self.path = path; self.entries = entries
-    }
-}
+#endif

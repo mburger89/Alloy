@@ -210,7 +210,7 @@ import Testing
         e.ws.startWatching()
         await e.ws.settle()
         let gitDir = try #require(e.ws.externalGitDir)
-        #expect(gitDir.hasPrefix(FSEventsSource.realPath(base) + "/main/.git/worktrees/"))
+        #expect(gitDir.hasPrefix(FileWatchPaths.realPath(base) + "/main/.git/worktrees/"))
         await gitEvent(e, via: gitSource, paths: [gitDir + "/index"])
         #expect(e.ws.changedFiles.isEmpty)
     }
@@ -231,8 +231,8 @@ import Testing
         try git(e.root, "commit", "-q", "-am", "work")
         e.ws.startWatching()
         await e.ws.settle()
-        #expect(e.ws.externalGitDir == FSEventsSource.realPath(base) + "/.git")
-        await gitEvent(e, via: gitSource, paths: [FSEventsSource.realPath(base) + "/.git/refs/heads/main"])
+        #expect(e.ws.externalGitDir == FileWatchPaths.realPath(base) + "/.git")
+        await gitEvent(e, via: gitSource, paths: [FileWatchPaths.realPath(base) + "/.git/refs/heads/main"])
         #expect(e.ws.changedFiles.isEmpty)
     }
 

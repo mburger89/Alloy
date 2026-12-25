@@ -14,6 +14,12 @@
 #                         pinned in Package.swift). The EdDSA private key is never passed on a
 #                         command line: generate_appcast reads it from the login keychain.
 #
+# The bundle holds the Linux server programs (alloy-host for aarch64 and x86_64, gzip-compressed, never signed) under
+# Contents/Resources/linux/<arch>/alloy-host.gz. Before any build step the Mac is checked for what building them needs
+# (scripts/linux-preflight.sh); after the bundle each program is unpacked into a temporary file, checked to be an ELF 64-bit
+# program for its architecture and no larger than LINUX_HOST_SIZE_CEILING (scripts/linux-toolchain.env), and its sizes are
+# printed in the log.
+#
 # Steps: preconditions, bundle (scripts/bundle-macos.sh), notarise + staple the app,
 # build + sign + notarise + staple Alloy.dmg, verify (including the app inside the
 # finished DMG), write build/release/<version>/ (Alloy.dmg and Alloy-<version>.dmg,
@@ -204,6 +210,10 @@ else
     IDENTITY=-
 fi
 [ ! -e "$VOLUMES_DIR/Alloy" ] || die "a volume named Alloy is mounted at $VOLUMES_DIR/Alloy; eject it first"
+# The Linux server programs need a toolchain this Mac may not have yet: say so before anything is built.
+scripts/linux-preflight.sh || exit 1
+# shellcheck source=linux-toolchain.env
+. scripts/linux-toolchain.env
 
 BUILD_NUMBER=$(git rev-list --count HEAD)
 APP="build/Alloy.app"
@@ -225,6 +235,33 @@ step "verify helper signature" codesign --verify --strict "$APP/$HELPER"
 CLI_HELPER="Contents/Helpers/alloy"
 [ -x "$APP/$CLI_HELPER" ] || die "step 'bundle' failed: $APP/$CLI_HELPER missing"
 step "verify alloy command signature" codesign --verify --strict "$APP/$CLI_HELPER"
+
+# verify_linux_hosts <app>: the two Linux server programs are in the bundle as .gz (and nowhere as a raw ELF), and each, unpacked into
+# a temporary file that is deleted at once, is an ELF 64-bit program for its architecture within the size ceiling. Prints both
+# sizes. Not signed: they are resources, uploaded to servers and never run here.
+verify_linux_hosts() {
+    local app=$1 arch want gz raw rel bytes gzbytes
+    for arch in aarch64 x86_64; do
+        case "$arch" in aarch64) want="ELF 64-bit.*ARM aarch64" ;; x86_64) want="ELF 64-bit.*x86-64" ;; esac
+        rel="Contents/Resources/linux/$arch/alloy-host"
+        gz="$app/$rel.gz"
+        [ -f "$gz" ] || { echo "$gz missing" >&2; return 1; }
+        [ ! -e "$app/$rel" ] || { echo "$app/$rel is shipped uncompressed; only $rel.gz belongs in the bundle" >&2; return 1; }
+        raw=$(mktemp "${SCRATCH:-${TMPDIR:-/tmp}}/alloy-host-check.XXXXXX") || return 1
+        if ! gzip -dc "$gz" > "$raw"; then rm -f "$raw"; echo "$gz does not unpack" >&2; return 1; fi
+        bytes=$(wc -c < "$raw" | tr -d ' ')
+        if ! file -b "$raw" | grep -Eq "$want"; then
+            rm -f "$raw"; echo "linux/$arch/alloy-host.gz is not an $(echo "$want" | sed 's/\.\*/ /') program" >&2; return 1
+        fi
+        rm -f "$raw"
+        if [ "$bytes" -gt "$LINUX_HOST_SIZE_CEILING" ]; then
+            echo "linux/$arch/alloy-host.gz is $bytes bytes uncompressed, over the ceiling of $LINUX_HOST_SIZE_CEILING (LINUX_HOST_SIZE_CEILING in scripts/linux-toolchain.env)" >&2; return 1
+        fi
+        gzbytes=$(wc -c < "$gz" | tr -d ' ')
+        echo "linux/$arch/alloy-host.gz: $gzbytes bytes compressed, $bytes bytes uncompressed"
+    done
+}
+step "verify linux server programs" verify_linux_hosts "$APP"
 
 # json_field <key>: reads JSON on stdin.
 json_field() { plutil -extract "$1" raw -o - - 2>/dev/null; }
@@ -310,6 +347,10 @@ verify_dmg_app() {
     codesign --verify --deep --strict "$vm/Alloy.app" || rc=1
     [ -x "$vm/Alloy.app/$HELPER" ] || { echo "image has no $HELPER" >&2; rc=1; }
     codesign --verify --strict "$vm/Alloy.app/$HELPER" || rc=1
+    # What users get holds both Linux programs too (their contents were checked above).
+    for arch in aarch64 x86_64; do
+        [ -f "$vm/Alloy.app/Contents/Resources/linux/$arch/alloy-host.gz" ] || { echo "image has no linux/$arch/alloy-host.gz" >&2; rc=1; }
+    done
     if [ "$DRY" = 0 ]; then
         spctl -a -t exec -vv "$vm/Alloy.app" || rc=1
         xcrun stapler validate "$vm/Alloy.app" || rc=1

@@ -27,6 +27,8 @@ public final class RemoteWindow {
     public struct Banner: Equatable, Sendable {
         public enum Action: Equatable, Sendable {
             case retryNow, retry, reconnect, reopenHere, retryStop, retrySessions, dismiss
+            /// The offer to keep sessions running after logout (Linux servers): turn it on, decline it, or copy the sudo command.
+            case keepRunning, notNow, copyCommand
 
             public var title: String {
                 switch self {
@@ -35,6 +37,9 @@ public final class RemoteWindow {
                 case .dismiss: "Dismiss"
                 case .reconnect: "Reconnect"
                 case .reopenHere: "Reopen here"
+                case .keepRunning: "Keep running"
+                case .notNow: "Not now"
+                case .copyCommand: "Copy"
                 }
             }
         }
@@ -59,8 +64,6 @@ public final class RemoteWindow {
         case cancelled
     }
 
-    /// The error when the app has no `alloy-host` to install.
-    public nonisolated static let missingHelper = "Alloy's server helper (alloy-host) is missing from this copy of Alloy. Reinstall Alloy, then try again."
     /// Connect attempts `open` makes before it shows the last error instead (an error that retrying cannot fix stops at once).
     public static let openAttempts = 3
 
@@ -552,7 +555,7 @@ public final class RemoteWindow {
             }
             if sessionsFailure != nil { return Banner(text: sessionsFailureText, action: .retrySessions, alternate: .dismiss) }
             if let notice = featureNotice { return Banner(text: notice, action: .dismiss) }
-            return nil
+            return lingerBanner
         default: return nil
         }
     }
@@ -582,7 +585,99 @@ public final class RemoteWindow {
         case .dismiss:
             sessionsFailure = nil
             featureNoticeDismissed = true
+        case .keepRunning:
+            Task { await keepRunning() }
+        case .notNow:
+            declineLinger()
+        case .copyCommand:
+            break  // the banner view puts `lingerCommand` on the clipboard
         }
+    }
+
+    // MARK: Keeping sessions running after logout
+
+    /// Where the offer stands. `failed`: the daemon could not turn linger on (polkit said no, an older daemon, no answer), so the
+    /// banner gives the command to run on the server by hand.
+    public enum LingerPhase: Equatable, Sendable { case offered, enabling, failed }
+    public private(set) var lingerPhase = LingerPhase.offered
+    /// "Keep running" worked in this window: the offer is gone (the next hello says `linger` is on).
+    public private(set) var lingerEnabled = false
+
+    #if DEBUG
+    /// TEST SEAMS (debug builds only): stand in for the daemon's hello facts (OS, supervisor, linger) and for `host.enableLinger`.
+    /// Nothing in the app sets them.
+    @ObservationIgnored var serverFactsOverride: (os: String, supervisor: String?, linger: Bool?)?
+    @ObservationIgnored var enableLingerOverride: (@MainActor (RemoteHost) async throws -> Void)?
+    #endif
+
+    private var serverFacts: (os: String, supervisor: String?, linger: Bool?)? {
+        #if DEBUG
+        if let serverFactsOverride { return serverFactsOverride }
+        #endif
+        guard let host = connection.host else { return nil }
+        return (host.serverOS, host.serverSupervisor, host.serverLinger)
+    }
+
+    /// Whether the user chose "Not now" for this server (remembered in the settings, per host name).
+    public var lingerDeclined: Bool { workspace?.settings.lingerDeclinedHosts.contains(alias) ?? false }
+
+    /// The command to run on the server by hand: `sudo loginctl enable-linger <user>`. The user is the one the host name names
+    /// (`user@host`), else `$USER`, which the server's own shell fills in.
+    public var lingerCommand: String { Self.lingerCommand(alias: alias) }
+
+    static func lingerCommand(alias: String) -> String {
+        var user = "$USER"
+        if let at = alias.firstIndex(of: "@"), at != alias.startIndex {
+            let name = String(alias[..<at])
+            let plain = name.utf8.allSatisfy { ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x41 && $0 <= 0x5A) || ($0 >= 0x61 && $0 <= 0x7A) || $0 == 0x2E || $0 == 0x5F || $0 == 0x2D }
+            user = plain ? name : "'" + name.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        }
+        return "sudo loginctl enable-linger \(user)"
+    }
+
+    /// The banner for a Linux server whose sessions would stop at logout; nil for anything else. Never turns anything on by
+    /// itself: only "Keep running" does.
+    private var lingerBanner: Banner? {
+        guard let facts = serverFacts, facts.os == "Linux" else { return nil }
+        if facts.supervisor == "none" {
+            return Banner(text: "Sessions on \(alias) stop when you log out (no systemd user session)", action: nil)
+        }
+        guard facts.supervisor == "systemd", facts.linger == false, !lingerEnabled, !lingerDeclined else { return nil }
+        switch lingerPhase {
+        case .offered:
+            return Banner(text: "Sessions on \(alias) stop when you log out. Keep them running?", action: .keepRunning, alternate: .notNow)
+        case .enabling:
+            return Banner(text: "Turning on keep-running for \(alias)\u{2026}", action: nil)
+        case .failed:
+            return Banner(text: "Run this on \(alias): \(lingerCommand)", action: .copyCommand, alternate: .notNow)
+        }
+    }
+
+    /// "Keep running": asks the daemon, over this link, to run `loginctl enable-linger`.
+    public func keepRunning() async {
+        guard lingerPhase != .enabling, !closed, let host = connection.host else { return }
+        lingerPhase = .enabling
+        do {
+            #if DEBUG
+            if let enableLingerOverride { try await enableLingerOverride(host) } else { try await host.enableLinger() }
+            #else
+            try await host.enableLinger()
+            #endif
+            lingerEnabled = true
+            lingerPhase = .offered
+            Self.log.notice("linger turned on")
+        } catch {
+            lingerPhase = .failed
+            Self.log.error("linger could not be turned on")
+        }
+    }
+
+    /// "Not now": the offer is gone for this server, now and in later windows.
+    public func declineLinger() {
+        guard let workspace, !lingerDeclined else { return }
+        var s = workspace.settings
+        s.lingerDeclinedHosts.append(alias)
+        do { try workspace.updateSettings(s) } catch { Self.log.error("could not save the choice not to keep sessions running") }
     }
 
     /// "Reopen here": takes the project back from the other Mac. Online once the attach succeeded. With the link down it
@@ -764,6 +859,7 @@ extension ConnectFailure {
         case .unreachable: "unreachable"
         case .notInstalled: "notInstalled"
         case .unsupported: "unsupported"
+        case .noServerProgram: "noServerProgram"
         case .versionMismatch: "versionMismatch"
         case .other: "other"
         }

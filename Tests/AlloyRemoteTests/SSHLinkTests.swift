@@ -12,8 +12,8 @@ import Testing
         let link = try await fixture.open()
         #expect(link.hello.version == fixture.remoteVersion)
         #expect(link.hello.release == HostBuild.release)
-        #expect(link.hello.os == "macOS")
-        #expect(link.hello.arch == "arm64")
+        #expect(link.hello.os == expectedHostOS)
+        #expect(link.hello.arch == expectedHostArch)
         await link.close()
     }
 
@@ -191,10 +191,16 @@ import Testing
         let commands = fixture.sshCommands
         #expect(commands.count == 4, "\(commands)")
         guard commands.count == 4 else { return }
-        #expect(commands[0] == "/bin/sh -c 'test -x \(bin) && \(bin) --version || echo MISSING; uname -sm'")
+        // The fixture has one binary for every platform, so each platform maps to the same hex version: the probe is these fixed
+        // words, the local versions, and nothing the server said.
+        let cases = ["Darwin arm64", "Linux x86_64", "Linux aarch64"].map { "\"\($0)\") v=\(v);;" }.joined(separator: " ")
+        // The probe also asks whether the server has gzip (a compressed program is unpacked there): a fixed command, no server text.
+        #expect(commands[0] == "/bin/sh -c 'if command -v gzip >/dev/null 2>&1; then echo GZIP; else echo NOGZIP; fi; "
+            + "case \"$(uname -sm)\" in \(cases) *) v=;; esac; b=~/.alloy/host/$v/alloy-host; "
+            + "if [ -n \"$v\" ] && test -x \"$b\"; then \"$b\" --version </dev/null; else echo MISSING; fi; uname -sm'")
         let upload = try #require(commands[1].wholeMatch(of: Regex("umask 077; mkdir -p \(NSRegularExpression.escapedPattern(for: dir)) && cat > (\(NSRegularExpression.escapedPattern(for: dir))/\\.alloy-host\\.tmp\\.[0-9a-f]{16})")))
         let temp = String(try #require(upload.output[1].substring))
-        #expect(commands[2] == "shasum -a 256 \(temp)")
+        #expect(commands[2] == "/bin/sh -c 'if command -v sha256sum >/dev/null 2>&1; then sha256sum \(temp); else shasum -a 256 \(temp); fi'")
         #expect(commands[3] == "chmod 0755 \(temp) && mv -f \(temp) \(bin)")
         #expect(!commands.contains { $0.contains(fixture.fakeHome.url.path) })
         #expect(!FileManager.default.fileExists(atPath: pwn.path))

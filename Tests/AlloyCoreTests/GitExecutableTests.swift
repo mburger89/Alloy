@@ -33,4 +33,14 @@ import Testing
     @Test func notFound() {
         #expect(resolve(executable: []) == .notFound)
     }
+
+    @Test func gitOnLinuxSkipsXcodeSelect() {
+        var probed = false
+        let r = GitExecutable.resolve(gitPath: nil, environment: ["PATH": "/usr/bin"], os: .linux,
+                                      isExecutable: { $0 == "/usr/bin/git" },
+                                      xcodeSelectOK: { probed = true; return false },
+                                      versionOf: { _ in "git version 2.39.3" })
+        #expect(r == .usable(path: "/usr/bin/git", version: [2, 39, 3]))
+        #expect(!probed)
+    }
 }

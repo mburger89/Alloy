@@ -128,7 +128,7 @@ final class TerminalPanelStore {
             self.manager = manager
             // A remote window's shells survive its close, so there is nothing to confirm on quit.
             if remote == nil { workspace.busyTerminalCount = { manager.busyPanes().count } }
-            workspace.onTerminalHidden = { [weak self] in self?.focusedPanes = []; self?.hasFocus = false }
+            workspace.onTerminalHidden = { [weak self] in self?.focusedPanes = []; self?.hasFocus = false; self?.dropFocusRequest() }
             workspace.onTerminalFocusRequested = { [weak self] in self?.requestTerminalFocus() }
             workspace.terminalFocusActions = TerminalFocusActions(
                 isFocused: { [weak self] in self.map { $0.workspace.mode == .code && $0.hasFocus } ?? false },
@@ -428,24 +428,56 @@ final class TerminalPanelStore {
     private(set) var findFocusToken = 0
     /// Bumped to hand keyboard focus back to the terminal.
     private(set) var terminalFocusToken = 0
-    /// The pane a command just showed or opened: a view that mounts after the request sees no token change, so it takes
-    /// focus on appearing instead (`takeFocusOnAppear`).
+    /// The pane a command just showed or opened: a terminal view that mounts after the request sees no token change, so it
+    /// takes focus on appearing instead (`takeFocusOnAppear`). A remote shell starts only after the host answered.
     private var focusOnAppearPane: UUID?
+    /// What held the keyboard when the request was made (`Workspace.focusedElement`).
+    @ObservationIgnored private var focusAtRequest: AnyHashable?
+    /// Watches the keyboard while the requested pane's shell is still starting.
+    @ObservationIgnored private var focusWatch: Task<Void, Never>?
 
     /// A command showed the terminal or opened a tab: the focused pane takes keyboard focus, whether its view exists
     /// already (token) or mounts in the coming frame (appear).
     func requestTerminalFocus() {
+        dropFocusRequest()
         focusOnAppearPane = workspace.terminalLayout.active?.focusedPane
+        focusAtRequest = workspace.focusedElement?()
         terminalFocusToken &+= 1
+        if let pane = focusOnAppearPane, snapshotSource(of: pane) == nil { watchFocus() }
     }
 
     func isFocusedPane(_ pane: UUID) -> Bool { workspace.terminalLayout.active?.focusedPane == pane }
 
-    /// True once, for the pane `requestTerminalFocus` named, when its view appears.
+    /// True once, for the pane `requestTerminalFocus` named, when its terminal view appears, unless the keyboard has moved
+    /// to something else since: typing meant for a field must never reach a shell.
     func takeFocusOnAppear(_ pane: UUID) -> Bool {
         guard focusOnAppearPane == pane else { return false }
+        defer { dropFocusRequest() }
+        return !keyboardMoved
+    }
+
+    /// Something other than what had it at the request holds the keyboard. Nothing holding it is not a move.
+    private var keyboardMoved: Bool {
+        guard let now = workspace.focusedElement?() else { return false }
+        return now != focusAtRequest
+    }
+
+    /// A shell can take a while to start (a remote one), and the keyboard can leave and come back meanwhile. The window does
+    /// not report focus changes, so it is sampled, only until the request is answered or dropped.
+    private func watchFocus() {
+        focusWatch = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(100))
+                guard !Task.isCancelled, let self else { return }
+                if keyboardMoved { dropFocusRequest() }
+            }
+        }
+    }
+
+    private func dropFocusRequest() {
         focusOnAppearPane = nil
-        return true
+        focusWatch?.cancel()
+        focusWatch = nil
     }
     @ObservationIgnored private var findTask: Task<Void, Never>?
     @ObservationIgnored private var findIsFresh = true
@@ -600,6 +632,8 @@ final class TerminalPanelStore {
     func paneDidChangeFocus(_ pane: UUID, focused: Bool, view: UUID = UUID(uuid: UUID_NULL)) {
         let mounted = MountedPane(pane: pane, view: view)
         if focused {
+            // The keyboard is in a terminal: a request still waiting for a shell is done with.
+            dropFocusRequest()
             if workspace.terminalLayout.active?.focusedPane != pane { focusPane(pane) }
             focusedPanes.insert(mounted)
             if !hasFocus { hasFocus = true }

@@ -19,11 +19,11 @@ import Testing
     /// its own entry. `Process()` must not match `beginProcess()`.
     static let patterns: [String] = [
         #"FileManager\.default"#, #"FileHandle\("#, #"Data\(contentsOf"#, #"String\(contentsOf"#, #"\.write\(to:"#,
-        #"(?<![A-Za-z])Process\(\)"#, #"Darwin\.rename"#, #"Darwin\.realpath\("#, #"resolvingSymlinksInPath"#,
+        #"(?<![A-Za-z])Process\(\)"#, #"(?<![\w.])(?<!func )(?<!case )((Darwin|Glibc|Musl)\.)?rename\([^\n]*,"#, #"(?<![\w.])(?<!func )((Darwin|Glibc|Musl)\.)?(?=open\()open\([^\n]*\bO_[A-Z]"#, #"Darwin\.realpath\("#, #"resolvingSymlinksInPath"#,
         #"(?<![.\w])(?<!func )realpath\("#,
         // Any call of a `realPath(` wrapper (`Self.`, `NotePath.`, `FSEventsSource.` or unqualified), not its declaration.
         #"(?<!func )realPath\("#,
-        #"(?<![\w.])l?stat\([^)]"#, #"Darwin\.open\("#, #"resourceValues\(forKeys:"#,
+        #"(?<![\w.])l?stat\([^)]"#, #"resourceValues\(forKeys:"#,
         #"FileStamp\.read\("#, #"NotePath\.realPath\("#, #"FSEventsSource\.realPath\("#, #"\.standardizedFileURL"#,
         #"NSHomeDirectory\("#, #"attributesOfItem\("#, #"contentsOfDirectory\("#, #"fileExists\("#,
         // URL construction: `URL(fileURLWithPath:)` stats the path (to pick a directory hint) and `.appendingPathComponent(`
@@ -141,6 +141,27 @@ import Testing
         let hits = try Self.violations()
         #expect(hits.isEmpty, Comment(rawValue: "Direct disk or process access outside the host seam:\n"
                                       + hits.map(\.description).joined(separator: "\n")))
+    }
+
+    /// The libc `rename` / `open` patterns match the bare and the `Darwin.`/`Glibc.` forms, never a member call, a
+    /// declaration or an identifier that merely ends in the name.
+    @Test func libcPatternsMatchBareAndQualifiedCallsOnly() throws {
+        let regexes = try Self.patterns.map { try NSRegularExpression(pattern: $0) }
+        func hits(_ line: String) -> Bool {
+            regexes.contains { $0.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) != nil }
+        }
+        #expect(hits("let fd = open(path, O_RDONLY | O_CLOEXEC)"))
+        #expect(hits("let fd = Glibc.open(path, O_RDWR)"))
+        #expect(hits("let fd = Darwin.open(path, O_RDWR)"))
+        #expect(hits("guard rename(a, b) == 0 else {"))
+        #expect(hits("_ = Musl.rename(a, b)"))
+        #expect(!hits("try file.open(path, O_RDONLY)"))
+        #expect(!hits("func open(_ path: String, flags: Int32 = O_RDONLY)"))
+        #expect(!hits("let h = reopen(path, O_RDONLY)"))
+        #expect(!hits("FileHandle.open(path, O_RDONLY)"))
+        #expect(!hits("await open(path, in: pane)"))
+        #expect(!hits("case rename(path: String, x: Int)"))
+        #expect(!hits("func rename(a, b)"))
     }
 
     @Test func allowlistEntriesStillExist() {

@@ -1,4 +1,3 @@
-import Darwin
 import Foundation
 
 /// The project machine's file system when that machine is this one: today's file code, called directly. The async
@@ -87,7 +86,7 @@ public struct LocalFileSystem: HostFileSystem {
             guard let base = malloc(capacity) else { failure = ENOMEM; return nil }
             var count = 0
             while count < capacity {
-                let n = Darwin.read(fd, base + count, capacity - count)
+                let n = libcRead(fd, base + count, capacity - count)
                 if n < 0 {
                     if errno == EINTR { continue }
                     failure = errno
@@ -106,7 +105,7 @@ public struct LocalFileSystem: HostFileSystem {
                 if count >= want { break }
                 // The buffer is full: one byte tells whether the file ends here (the usual case, no reallocation) or grew.
                 var probe: UInt8 = 0
-                let n = Darwin.read(fd, &probe, 1)
+                let n = libcRead(fd, &probe, 1)
                 if n < 0 {
                     if errno == EINTR { continue }
                     failure = errno
@@ -118,7 +117,7 @@ public struct LocalFileSystem: HostFileSystem {
                 out.count = min(want, max(count * 2, 65_536))
                 continue
             }
-            let n = out.withUnsafeMutableBytes { raw in raw.baseAddress.map { Darwin.read(fd, $0 + count, raw.count - count) } ?? 0 }
+            let n = out.withUnsafeMutableBytes { raw in raw.baseAddress.map { libcRead(fd, $0 + count, raw.count - count) } ?? 0 }
             if n < 0 {
                 if errno == EINTR { continue }
                 failure = errno
@@ -157,7 +156,7 @@ public struct LocalFileSystem: HostFileSystem {
             count = 0
             guard let base = buffer.baseAddress else { return }
             while count < size {
-                let n = Darwin.read(fd, base + count, size - count)
+                let n = libcRead(fd, base + count, size - count)
                 if n > 0 { count += n } else if n < 0 && errno == EINTR { continue } else { failed = n < 0; break }
             }
         }
@@ -292,12 +291,12 @@ public struct LocalFileSystem: HostFileSystem {
     }
     public func createDirectoryExclusively(_ url: URL) async throws -> Bool {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if Darwin.mkdir(url.path, 0o755) == 0 { return true }
+        if mkdir(url.path, 0o755) == 0 { return true }
         if errno == EEXIST { return false }
         throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
     }
     public func realpath(_ url: URL) async -> URL { realpathBlocking(url) }
-    public func realpathBlocking(_ url: URL) -> URL { URL(fileURLWithPath: FSEventsSource.realPath(url)) }
+    public func realpathBlocking(_ url: URL) -> URL { URL(fileURLWithPath: FileWatchPaths.realPath(url)) }
 
     public func readForEditingBlocking(_ url: URL, limit: Int) -> EditorFileRead { Self.readForEditingSync(url, limit: limit) }
     public func walkFilesBlocking(under root: URL, skipping: Set<String>, maxPaths: Int) -> (paths: [String], truncated: Bool) {
@@ -316,7 +315,7 @@ public struct LocalFileSystem: HostFileSystem {
             try data.write(to: temp)
             if let mode { try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: temp.path) }
             if let stop = abortIf() { try? FileManager.default.removeItem(at: temp); return stop }
-            guard Darwin.rename(temp.path, target.path) == 0 else {
+            guard rename(temp.path, target.path) == 0 else {
                 throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno),
                               userInfo: [NSLocalizedDescriptionKey: String(cString: strerror(errno))])
             }
@@ -396,7 +395,7 @@ public struct LocalFileSystem: HostFileSystem {
             count = 0
             guard let base = buffer.baseAddress else { return }
             while count < first {
-                let r = Darwin.read(descriptor, base + count, first - count)
+                let r = libcRead(descriptor, base + count, first - count)
                 if r < 0 { if errno == EINTR { continue }; failed = true; return }
                 if r == 0 { return }
                 count += r
@@ -407,7 +406,7 @@ public struct LocalFileSystem: HostFileSystem {
         if out.count == first, first < limit {
             var chunk = [UInt8](repeating: 0, count: 65_536)
             while out.count < limit {
-                let r = Darwin.read(descriptor, &chunk, min(chunk.count, limit - out.count))
+                let r = libcRead(descriptor, &chunk, min(chunk.count, limit - out.count))
                 if r < 0 { if errno == EINTR { continue }; return nil }
                 if r == 0 { break }
                 out.append(contentsOf: chunk[0..<r])
@@ -416,3 +415,6 @@ public struct LocalFileSystem: HostFileSystem {
         return out
     }
 }
+
+/// libc `read(2)` by a name no member of `LocalFileSystem` shadows.
+private func libcRead(_ fd: Int32, _ buffer: UnsafeMutableRawPointer, _ count: Int) -> Int { read(fd, buffer, count) }

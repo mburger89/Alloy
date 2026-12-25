@@ -9,8 +9,11 @@ import Foundation
 /// Guard: `proc.run`, and `proc.git` with `readOnly: false`, fail with `takenOver` when the working directory is under a root
 /// that another client owns (`Projects.checkProcess`; checked at start only).
 ///
-/// Children start with default signal dispositions: `Foundation.Process` resets the signals the daemon ignores (SIGTERM, for
-/// its dispatch-source handler), so the deadline kill in `ProcessRunner` works (`daemonChildrenGetDefaultSigterm`).
+/// Children start with default signal dispositions and an empty signal mask, so the deadline kill in `ProcessRunner` works
+/// (`daemonChildrenGetDefaultSigterm`). macOS: `Foundation.Process` resets what the daemon ignores (SIGTERM, for its
+/// dispatch-source handler). Linux: Foundation resets neither, so the daemon handles SIGTERM instead of ignoring it (a handler is
+/// reset by exec; `Daemon.installTermHandler`) and spawns with the mask cleared (`withDefaultSignalMask`; dispatch workers block
+/// nearly every signal).
 struct ProcService: HostService {
     let projects: Projects
     let processes = LocalProcesses()

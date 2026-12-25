@@ -46,6 +46,8 @@ public enum SSHError: Error, Equatable, Sendable {
     case unsupported(String)
     case versionMismatch(String)
     case bridgeRefused(String)
+    /// This copy of Alloy has no server program for the server's platform (the string names it: "Linux x86_64"). Retrying cannot fix it.
+    case noServerProgram(String)
     case exited(Int32, String)
     /// A command or the handshake got no answer in time; the string is the end of ssh's stderr.
     case timedOut(String)
@@ -84,6 +86,7 @@ public enum SSHError: Error, Equatable, Sendable {
         case .unsupported: "unsupported"
         case .versionMismatch: "versionMismatch"
         case .bridgeRefused: "bridgeRefused"
+        case .noServerProgram: "noServerProgram"
         case .exited(let status, _): "exited(\(status))"
         case .timedOut: "timedOut"
         }

@@ -23,7 +23,7 @@ public final class ACPProcess: @unchecked Sendable {
     /// Raw stdout chunks; finishes at EOF.
     public let stdout: AsyncStream<Data>
 
-    private let process: Process
+    private let process: ManagedProcess
     private let stdin: FileHandle
     private let writeQueue = DispatchQueue(label: "alloy.acp.stdin")
     private let lock = NSLock()
@@ -46,7 +46,7 @@ public final class ACPProcess: @unchecked Sendable {
             throw ACPProcessError.notInstalled(command: command)
         }
         // host-local: spawns the ACP agent on this Mac; Workspace refuses this transport for a remote project (LocalProcessTransport)
-        let p = Process()
+        let p = ManagedProcess()
         // host-local: launches the agent executable on this Mac
         p.executableURL = URL(fileURLWithPath: resolved)
         p.arguments = arguments
@@ -99,7 +99,7 @@ public final class ACPProcess: @unchecked Sendable {
                 owner.publishExit(code)
             }
         }
-        do { try p.run() } catch {
+        do { try withDefaultSignalMask { try p.run() } } catch {
             outHandle.readabilityHandler = nil
             errHandle.readabilityHandler = nil
             for h in [inPipe.fileHandleForReading, inPipe.fileHandleForWriting, outHandle,
@@ -109,7 +109,9 @@ public final class ACPProcess: @unchecked Sendable {
             AlloyLog.logger(.agents).error("agent failed to launch: \(error.localizedDescription)")
             throw ACPProcessError.launchFailed(error.localizedDescription)
         }
+        #if canImport(Darwin)
         _ = fcntl(stdin.fileDescriptor, F_SETNOSIGPIPE, 1)
+        #endif // Linux: Task 5 ignores SIGPIPE process-wide in the daemon
         try? inPipe.fileHandleForReading.close()
         try? outPipe.fileHandleForWriting.close()
         try? errPipe.fileHandleForWriting.close()

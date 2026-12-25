@@ -1,3 +1,4 @@
+#if canImport(Network)
 import Foundation
 import Network
 import Security
@@ -5,7 +6,7 @@ import Security
 /// A loopback-only HTTP/1.1 listener that serves the MCP endpoint `/mcp`.
 /// Each Alloy session gets its own bearer token; the token identifies the caller of every tool.
 public actor LocalServer {
-    public static let maxBodyBytes = 4 * 1024 * 1024
+    public static let maxBodyBytes = MCPLimits.maxBodyBytes
     private static let maxHeadBytes = 16 * 1024
     private static let maxDrainBytes = 32 * 1024 * 1024
 
@@ -19,7 +20,7 @@ public actor LocalServer {
         /// How long an error reply waits for the client to finish uploading before the connection is closed.
         public var drainDeadline: TimeInterval = 5
         /// How long a hook handler may take before the CLI is answered `{}` and proceeds.
-        public var hookDeadline: Duration = .seconds(1)
+        public var hookDeadline: Duration = MCPLimits.hookDeadline
         public init() {}
     }
 
@@ -525,3 +526,4 @@ private final class ResumeOnce<T: Sendable>: @unchecked Sendable {
         return true
     }
 }
+#endif

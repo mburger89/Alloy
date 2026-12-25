@@ -11,11 +11,23 @@ public enum GitExecutable {
         case tooOld(String)
     }
 
+    /// The platform the resolution runs for. Only macOS has the `/usr/bin/git` shim that needs `xcode-select`.
+    public enum OS: Sendable {
+        case macOS, linux
+        public static var current: OS {
+            #if os(Linux)
+            return .linux
+            #else
+            return .macOS
+            #endif
+        }
+    }
+
     /// The oldest supported git.
     public static let minimumVersion = [2, 23]
 
     /// Pure resolution over injected probes. A configured path wins, else the first `git` on `PATH`, else `/usr/bin`.
-    public static func resolve(gitPath: String?, environment: [String: String], isExecutable: (String) -> Bool,
+    public static func resolve(gitPath: String?, environment: [String: String], os: OS = .current, isExecutable: (String) -> Bool,
                                xcodeSelectOK: () -> Bool, versionOf: (String) -> String?) -> Resolution {
         var candidate: String?
         if let gitPath, !gitPath.isEmpty, isExecutable(gitPath) { candidate = gitPath }
@@ -35,7 +47,7 @@ public enum GitExecutable {
             }
         }
         guard let path = candidate else { return .notFound }
-        if path == "/usr/bin/git", environment["DEVELOPER_DIR"] == nil, !xcodeSelectOK() { return .shimWithoutTools }
+        if os == .macOS, path == "/usr/bin/git", environment["DEVELOPER_DIR"] == nil, !xcodeSelectOK() { return .shimWithoutTools }
         guard let output = versionOf(path), let version = parseVersion(output) else { return .notFound }
         let shown = version.map(String.init).joined(separator: ".")
         if !atLeastMinimum(version) { return .tooOld(shown) }
@@ -82,13 +94,13 @@ public enum GitExecutable {
 
     private static func liveVersion(_ path: String) -> String? {
         // host-local: locates and version-probes this Mac's git; a remote project runs git through host.processes.git
-        let p = Process()
+        let p = ManagedProcess()
         // host-local: the git executable runs on this Mac
         p.executableURL = URL(fileURLWithPath: path)
         p.arguments = ["--version"]
         let out = Pipe()
         p.standardOutput = out; p.standardError = FileHandle.nullDevice; p.standardInput = FileHandle.nullDevice
-        guard (try? p.run()) != nil else { return nil }
+        guard (try? withDefaultSignalMask { try p.run() }) != nil else { return nil }
         let data = out.fileHandleForReading.readDataToEndOfFile()
         // 10 s: `git --version` answers at once; anything slower is a stuck child, and the probe fails instead of hanging.
         guard p.waitUntilExit(timeout: 10) else { return nil }
@@ -106,12 +118,12 @@ public enum DeveloperDirectory {
 
     static func liveSelected() -> Bool {
         // host-local: locates and version-probes this Mac's git; a remote project runs git through host.processes.git
-        let p = Process()
+        let p = ManagedProcess()
         // host-local: the git/Xcode tools run on this Mac
         p.executableURL = URL(fileURLWithPath: "/usr/bin/xcode-select")
         p.arguments = ["-p"]
         p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice; p.standardInput = FileHandle.nullDevice
-        guard (try? p.run()) != nil else { return false }
+        guard (try? withDefaultSignalMask { try p.run() }) != nil else { return false }
         // 10 s: `xcode-select -p` answers at once; a stuck one counts as no toolchain selected.
         guard p.waitUntilExit(timeout: 10) else { return false }
         return p.terminationStatus == 0

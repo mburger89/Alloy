@@ -90,6 +90,18 @@ import Testing
 
     /// A first save to a new name while the link has just dropped (the connection has not said so yet): `kind` answers
     /// "unknown", which is not "a file is there". It says the host is unreachable, and writes nothing.
+    @Test func claudeMissingOnTheServerSaysToInstallItThere() async {
+        let (inner, v, _) = TranslatingHost.make()
+        let transports = ScriptedTransports()
+        let ws = Workspace(projectRoot: v, appSupport: TempFiles.directory("alloy-remote-claude"), settings: AlloySettings(),
+                           host: inner, locate: { _ in throw ClaudeNotFound(tried: []) },
+                           makeTransport: { _ in transports.make() })
+        let s = await ws.newSession(name: "A")
+        guard case .failedToLaunch(let why) = s.status else { Issue.record("status \(s.status)"); return }
+        #expect(why == "claude not found on tripwire. Install Claude Code on tripwire and run `claude` there once to sign in")
+        await ws.stopAll()
+    }
+
     @Test func newFileSaveWithTheLinkDownSaysReconnectingNotExists() async throws {
         let rig = Rig()
         defer { rig.cleanUp() }

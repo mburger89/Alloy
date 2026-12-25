@@ -15,6 +15,9 @@ struct TerminalPaneView: Component, Equatable {
     var notice: String?
     var appearance: TerminalAppearance
     var store: TerminalPanelStore?
+    /// The pane's session as the parent saw it. In `==`: a shell that started after the pane appeared (a remote one) reruns
+    /// the pane, though nothing else about it changed.
+    var session: ObjectIdentifier?
     /// True while any focusable descendant (the `TerminalView`) holds focus (MetalUI focus-within on a plain container).
     @FocusState private var paneFocused: Bool
     static let padX = Pixels(6)
@@ -26,6 +29,7 @@ struct TerminalPaneView: Component, Equatable {
     nonisolated static func == (a: Self, b: Self) -> Bool {
         a.paneID == b.paneID && a.title == b.title && a.state == b.state && a.notice == b.notice
             && a.appearance == b.appearance && a.store === b.store
+            && a.session == b.session
     }
 
     /// The source of a running pane; nil when the pane has exited or has no session (lazy restore, spawn failure).
@@ -90,6 +94,7 @@ struct TerminalPaneView: Component, Equatable {
             if let source {
                 // Ghostty-like inner padding; the grid (and so the pty's cols and rows) is measured inside it.
                 terminal(source)
+                    .onAppear { if store?.takeFocusOnAppear(paneID) == true { paneFocused = true } }
             } else {
                 overlay()
             }
@@ -101,7 +106,6 @@ struct TerminalPaneView: Component, Equatable {
         .focused($paneFocused)
         .onAppear {
             store?.clipboard = clipboard
-            if store?.takeFocusOnAppear(paneID) == true { paneFocused = true }
         }
         .onChange(of: store?.terminalFocusToken ?? 0) { _, _ in
             // Only the layout's focused pane takes a focus request (with a split, every mounted pane sees the token).

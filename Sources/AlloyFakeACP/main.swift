@@ -20,7 +20,9 @@ import Foundation
 // After the last step the agent exits 0.
 // FAKE_ACP_LOG: file that receives every received line.
 
-setvbuf(stdout, nil, _IOFBF, 1 << 16)
+// A FILE of our own on fd 1: glibc's `stdout` is a mutable global, which Swift 6 rejects.
+nonisolated(unsafe) let output: UnsafeMutablePointer<FILE> = fdopen(1, "w")
+setvbuf(output, nil, _IOFBF, 1 << 16)
 let env = ProcessInfo.processInfo.environment
 guard let scriptPath = env["FAKE_ACP_SCRIPT"], let scriptText = try? String(contentsOfFile: scriptPath, encoding: .utf8) else {
     FileHandle.standardError.write(Data("FAKE_ACP_SCRIPT missing\n".utf8))
@@ -32,8 +34,8 @@ let logHandle: FileHandle? = env["FAKE_ACP_LOG"].flatMap { path in
 }
 
 func write(_ line: String) {
-    fputs(line + "\n", stdout)
-    fflush(stdout)
+    fputs(line + "\n", output)
+    fflush(output)
 }
 
 func substitute(_ value: Any, id: Any?) -> Any {
@@ -96,12 +98,12 @@ for raw in scriptText.split(separator: "\n") {
     } else if step["hang"] != nil {
         while true { sleep(3600) }
     } else if step["closeStdout"] != nil {
-        fflush(stdout)
+        fflush(output)
         close(1)
     } else if let code = step["exit"] as? Int {
-        fflush(stdout)
+        fflush(output)
         exit(Int32(code))
     }
 }
-fflush(stdout)
+fflush(output)
 exit(0)

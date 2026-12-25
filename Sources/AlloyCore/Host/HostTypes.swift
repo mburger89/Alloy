@@ -31,8 +31,12 @@ public struct FileStamp: Equatable, Sendable, Codable {
 
     init(_ st: stat) {
         func date(_ t: timespec) -> Date { Date(timeIntervalSince1970: TimeInterval(t.tv_sec) + TimeInterval(t.tv_nsec) / 1e9) }
-        self.init(modified: date(st.st_mtimespec), size: Int(st.st_size), inode: UInt64(st.st_ino),
-                  changed: date(st.st_ctimespec))
+        #if os(Linux)
+        let modified = st.st_mtim, changed = st.st_ctim
+        #else
+        let modified = st.st_mtimespec, changed = st.st_ctimespec
+        #endif
+        self.init(modified: date(modified), size: Int(st.st_size), inode: UInt64(st.st_ino), changed: date(changed))
     }
 }
 

@@ -171,6 +171,16 @@ key-based login first. If Alloy says it couldn't sign in, run `ssh <host>` in Te
 without asking for anything. For an unknown or changed host key, connect once with `ssh <host>` to check the
 fingerprint and accept it (the window's "Open Terminal" button does this).
 
+The server can be another Mac (Apple silicon) or a Linux machine (x86_64 or arm64). Alloy puts its server program on the
+machine the first time you connect, under `~/.alloy/host`, over the same ssh connection; nothing else is installed.
+
+On Linux the machine needs `sha256sum` (or `shasum`) to check the upload. `gzip` is optional: without it the upload is
+larger. A systemd user session is optional too; with one, the server program runs as a user service so your sessions
+survive a disconnect. Linux stops user services when you log out unless *linger* is on (`loginctl enable-linger`), so
+Alloy offers a "Keep running" button that turns it on for you, and a command to copy if that isn't allowed. Very large
+project trees can exhaust the watch limit; raise it on the server with
+`sudo sysctl fs.inotify.max_user_watches=524288` (add the line to `/etc/sysctl.d/` to keep it).
+
 ## Command line
 
 Choose **Install 'alloy' Command…** in the Alloy menu. It links `/usr/local/bin/alloy` to the copy inside the app and asks for your password only if that folder needs it. It never replaces a file that isn't Alloy's.
