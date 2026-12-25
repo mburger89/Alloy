@@ -3,6 +3,35 @@
     <channel>
         <title>Alloy</title>
         <item>
+            <title>0.2.1</title>
+            <pubDate>Fri, 25 Dec 2026 00:28:01 -0800</pubDate>
+            <link>https://mburger89.github.io/Alloy/</link>
+            <sparkle:version>1498</sparkle:version>
+            <sparkle:shortVersionString>0.2.1</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="markdown"><![CDATA[# Alloy 0.2.1
+
+A small update to 0.2.0 that makes Ctrl-C and resizing work in terminals, and fixes two rare hangs in remote workspaces and a file permission problem in the server program.
+
+## Fixes
+
+- Terminals: in zsh, the shell most Macs use, Ctrl-C didn't stop a running command, and resizing a terminal never reached the shell, so long lines and line editing could come out garbled. The shell now gets a proper terminal, so both work. This was in every earlier version, local and remote. bash wasn't affected.
+- Remote workspaces, project search: changing your search while results from the other Mac were still arriving could, with unlucky timing, leave Alloy and the connection waiting on each other for good. Anything that needed the other Mac then stopped responding until you quit Alloy. It no longer does.
+- Remote workspaces, file changes: the same hang could happen when Alloy stopped watching for file changes on the other Mac, such as when closing the window, while changes were still arriving. It is fixed too.
+- The server program on the other Mac: while it started up, it briefly changed a permission setting that applies to everything the program does, so a folder created at that exact moment could come out unusable. It now makes only its own connection file private and leaves the setting alone. We don't know of this causing a problem in Alloy itself.
+
+## Updating a server
+
+Alloy updates `alloy-host` on the other Mac when you connect to it. If agents or terminals are busy there, the update waits until they are done.
+
+## Reporting problems
+
+Open an issue at https://github.com/mburger89/Alloy/issues.
+]]></description>
+            <enclosure url="https://github.com/mburger89/Alloy/releases/download/v0.2.1/Alloy-0.2.1.dmg" length="24994268" type="application/octet-stream" sparkle:edSignature="sGZ/jAi1I68BLXHeBRLWgvItunqSeNfvmhodRazMnrVXdy7sH2jBkpDP6EPMi2xr9Tp9QCQRfv5f81NE4OWUCA=="/>
+        </item>
+        <item>
             <title>0.2.0</title>
             <pubDate>Sun, 20 Dec 2026 08:33:17 -0800</pubDate>
             <link>https://mburger89.github.io/Alloy/</link>
